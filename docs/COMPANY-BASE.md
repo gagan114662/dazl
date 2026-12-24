@@ -18,8 +18,10 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
    ready leads.
 6. `GET /api/scan/companies` gives one page of 50. The page never holds more than that.
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
-   and unchecked. It reads the search host 400 companies at a time; an answer that fails part-way breaks the download instead of
-   leaving it shorter than the list.
+   and unchecked. It reads the whole list in one answer (`GET /companies/{id}/rows`: the kept file as it is, still compressed). A page
+   re-reads the list from its start, so reading a whole list in pages takes time that grows with its square: 92,122 companies took
+   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A search host without that answer is read in pages of 400.
+   An answer that fails part-way breaks the download instead of leaving it shorter than the list.
 
 ## Where it runs, and why
 
@@ -93,6 +95,135 @@ Readings take about 89 MB a million domains; the annotated file about 514 MB a m
 
 Seven listed values were not one whole address and were refused. A mail server for the domain says nothing about the mailbox itself.
 
+## Held-out quality measure (#2550 step 5)
+
+`web/scripts/held-out.mts` judges a held-out sample of the base on each company's own website, with the crawl's own site reader (robots,
+the home page, contact and team pages, two seconds between pages of one site), from `web/lib/people/held-out.ts`:
+
+- **Right company:** the home page names the company, by the crawl's own name rule.
+- **Working contact:** a contact the base holds is printed on the site now: an email whose domain has a mail server, or the phone.
+- **Named person:** the base holds a person's own address for it, and the site prints both that address and the person's name.
+
+A site that cannot be read is unknown on all three and records the crawl's reason. A rate is passes over sites read. Only each company's
+own site is opened, and nothing is sent to anybody. The sample, its seed and the judged file stay in
+`~/.local/share/dazl-company-base/held-out` on the search host. Nobody tuning the base sees the seed, and the published table holds counts
+only.
+
+Draw N companies with a website for each top-level category and country (here 8, in five countries):
+
+```sh
+H=~/.local/share/dazl-company-base/held-out; mkdir -p -m 700 $H; [ -f $H/seed ] || (umask 077; openssl rand -hex 8 > $H/seed)
+~/.local/share/dazl-company-base/venv/bin/python -I - ~/.cache/dazl-company-base/places-2026-12-16.0 $H/seed 8 CA,US,GB,DE,AE \
+  $H/sample-2026-12-16.0.jsonl <<'EOF'
+import duckdb, json, sys
+base, seed, n, countries, out = sys.argv[1], open(sys.argv[2]).read().strip(), int(sys.argv[3]), sys.argv[4].split(','), sys.argv[5]
+c = duckdb.connect(); c.execute("set memory_limit='1200MB'; set threads=2")
+rows = c.execute(f"""select id, name, website, country, kinds[1], email, phone from (select *, row_number() over
+  (partition by kinds[1], country order by hash(id || ?)) k from read_parquet('{base}/*.parquet') where website is not null
+  and len(kinds) > 0 and country in (select unnest(?::varchar[]))) where k <= ? order by kinds[1], country, k""", [seed, countries, n]).fetchall()
+listing = {'source': 'overture 2026-12-16.0 listing', 'seen_at': 1797379200}
+with open(out, 'w') as f:
+  for id, name, website, country, segment, email, phone in rows:
+    f.write(json.dumps({'company_id': id, 'name': name, 'website': website, 'country': country, 'segment': segment,
+      'contacts': [dict(listing, email=email)] * bool(email) + [dict(listing, phone=phone)] * bool(phone)}) + '\n')
+EOF
+cd web && node --experimental-strip-types --no-warnings scripts/held-out.mts judge $H/sample-2026-12-16.0.jsonl $H/judged-2026-12-16.0.jsonl 16
+node --experimental-strip-types --no-warnings scripts/held-out.mts rates $H/judged-2026-12-16.0.jsonl
+```
+
+The draw takes about 8 minutes under `~/bin/heavy`. Judging 523 companies, 16 at once, takes about 6 minutes. A stopped run judges only
+what it has no line for.
+
+Measured 2026-12-23 on release 2026-12-16.0: 523 companies, 8 for each of 13 categories in each country, plus three rare categories with
+one each. The rates are passes over the 271 sites read. Repeat runs of the same sample agreed on 511 and 512 of 523 verdicts.
+
+| Country | Companies | Site read | Right company | Working contact | Named person |
+|---|---|---|---|---|---|
+| AE | 104 | 57 | 36 (63%) | 31 (54%) | 0 (0%) |
+| CA | 104 | 55 | 43 (78%) | 30 (55%) | 0 (0%) |
+| DE | 104 | 61 | 34 (56%) | 35 (57%) | 0 (0%) |
+| GB | 104 | 49 | 29 (59%) | 27 (55%) | 0 (0%) |
+| US | 107 | 49 | 30 (61%) | 27 (55%) | 0 (0%) |
+| All | 523 | 271 | 172 (63%) | 150 (55%) | 0 (0%) |
+
+| Category | Companies | Site read | Right company | Working contact |
+|---|---|---|---|---|
+| arts_and_entertainment | 40 | 19 | 14 (74%) | 12 (63%) |
+| community_and_government | 40 | 20 | 12 (60%) | 10 (50%) |
+| cultural_and_historic | 40 | 18 | 10 (56%) | 10 (56%) |
+| education | 40 | 20 | 14 (70%) | 11 (55%) |
+| food_and_drink | 40 | 18 | 10 (56%) | 6 (33%) |
+| geographic_entities | 40 | 24 | 12 (50%) | 10 (42%) |
+| health_care | 40 | 18 | 8 (44%) | 11 (61%) |
+| lifestyle_services | 40 | 23 | 14 (61%) | 11 (48%) |
+| lodging | 40 | 26 | 18 (69%) | 17 (65%) |
+| services_and_business | 40 | 22 | 18 (82%) | 16 (73%) |
+| shopping | 40 | 18 | 13 (72%) | 10 (56%) |
+| sports_and_recreation | 40 | 24 | 17 (71%) | 16 (67%) |
+| travel_and_transportation | 40 | 21 | 12 (57%) | 10 (48%) |
+
+The `rates` command also prints each category in each country. Eight companies a cell are too few to compare one cell with another.
+
+- **Named person** is 0% because the base names nobody. A contact file that names people, such as the contact crawler's, is judged the
+  same way.
+- **Right company** is a lower bound. A hand check of 8 fails found 4 were the right company: the name in another word order, one more word,
+  or extra words in the listing name. The other 4 were other pages, such as an encyclopedia article, a parent site or another club.
+- **Sites not read** were 252: robots file unreachable 142, home page unreachable 87, robots refused 11, robots error 8, no usable website 4.
+  A hand check of 30 of them found 6 down or with no domain. Of the other 24, 6 answered only over `http`, 7 redirected, 7 refused
+  automatic readers (403 or 401), and 4 answered with another error or did not answer the crawl in time. The crawl's reader opens only
+  `https` pages and follows at most two redirects, so the site-read rate also measures that reader.
+
+## Reading a listed company's own pages: the accuracy set (#2550)
+
+A fixed set of companies from the base whose own pages were saved once and labelled, so any reader of those pages is scored on the
+same pages: the product's site reader (`crawlSite` in `web/lib/connectors/sitecrawl.ts`, run as crawlJob runs it, with a search's buyer
+roles when given, the strict own-card rule for a person's address and the shared-mailbox rule) and the fast read of #2550 (branch `spike/fast-company-read`: the home page and up to three team, about or contact
+pages, one small-model call for eight companies).
+
+- **Drawn:** `set-2026-12-23` holds 90 companies: three a cell, six categories by five places in five countries, chosen by a seeded
+  order among the companies with their own website in the first 400 of each list (lists are sorted best first). The held-out email quality sample is left out, so it stays unseen.
+- **Saved:** every answer the site reader asked for, robots.txt included, and every page the fast read asks for, once. 66 companies had
+  at least one readable page (366 pages); the other 24 did not answer or showed no readable page.
+- **Labelled:** from plain-text copies of the saved pages only, before any reader ran, by six Claude labellers. A label lists the
+  company's current staff the pages name (title and own address as printed), every address that reaches the company, and other
+  addresses printed there (a web designer, a platform). `check` fails if a labelled name or whole address is not printed on a saved page; it passes on this set.
+  After both readers ran, every disagreement was read against the pages. One label changed: a short first name the page also prints
+  for the same person is now an alias.
+- **Where:** on the search host, under `~/.local/share/dazl-company-base/read-accuracy/` (mode 0700). Pages, labels and rows hold names
+  and addresses, so they are never committed, attached to CI or posted. Only counts are published.
+
+```sh
+cd web
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts save <draw.json> <set-dir>     # fetches; once
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts sheets <set-dir>               # text copies to label
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts check <set-dir> <labels.jsonl>
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts old <set-dir> <rows.jsonl> [concurrency] ['role; role']
+python3 ../ops/fast_read_replay.py <fast_company_read.py> <set-dir> <rows.jsonl>                        # no fetch; model calls
+node --experimental-strip-types --no-warnings scripts/read-accuracy.mts score <set-dir> <labels.jsonl> old=<rows> fast=<rows>
+```
+
+A reader that is neither writes one JSON line a company (`company_id`, `people` [{`name`, `title`, `email`}], `emails`) and is scored by
+`score`. Replays fetch nothing and make no model call except the fast read's own, so they measure what a reader finds, not how fast. A
+replay that reports pages asked for but never saved read less than a live run would, so its scores are not comparable. The site
+reader's rows are what it finds on the pages (three people and every company mailbox), before crawlJob keeps one buyer and one company
+route for a lead.
+
+Measured 2026-12-23 on the 66 companies (site reader as of #2559; the fast read made 8 model calls, 53,679 tokens in and 5,525 out, on
+the operator's Claude plan). "Found" is the share of companies whose pages print one that the reader returned at least once; "right /
+returned" is the share of what it returned that the label holds. A title counts only where the label has one. "Not on any page" counts
+returned names and addresses no saved page prints.
+
+| Reader | Right person found | Right people / returned | Right titles | Person email found | Right person emails / returned | Right email found | Right emails / returned | Not on any page |
+|---|---|---|---|---|---|---|---|---|
+| Site reader | 8 of 45 (18%) | 10 of 10 (100%) | 7 of 8 (88%) | 0 of 9 (0%) | 0 of 0 | 42 of 53 (79%) | 46 of 46 (100%) | 0 |
+| Fast read | 33 of 45 (73%) | 57 of 58 (98%) | 40 of 47 (85%) | 3 of 9 (33%) | 5 of 6 (83%) | 37 of 53 (70%) | 40 of 41 (98%) | 0 |
+
+The fast read finds people at four times the site reader's rate, with one wrong person (a firm's name read as a person). It finds a
+company address slightly less often. Of the 12 companies where it found nobody, 8 name their people only on pages it does not open
+(mostly a legal notice page), 3 on its pages but outside its 3,500-character excerpt, and 1 by a first name only. Of the 16 where it
+found no company address, 14 print it only on pages it does not open or behind Cloudflare's address hiding, which it does not decode
+(8 of those 14 sites use it), and 2 show no text. It also reads pages without asking robots.txt; the site reader asks.
+
 ## Licence and attribution
 
 Overture's own page: https://docs.overturemaps.org/attribution/ . Places data is under CDLA Permissive 2.0 (Meta, Microsoft and others),
@@ -117,6 +248,11 @@ curl -s 127.0.0.1:48904/companies/categories | head -c 100            # a releas
 Then move both gateway services to this release, with no search running: `dazl-buyer-gateway` (`ops/transport_launcher.py`, which passes
 `/companies` on) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers `buyer_company_kinds`). Until both are
 moved, searches work as before without a list.
+
+A release that changes `ops/company_base.py` or `ops/transport_launcher.py` needs both installed and restarted the same way:
+`install` the file as above and `systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
+running. `curl -s 127.0.0.1:48903/companies/000000000000000000000000/rows` answers `{"error": "list_not_kept"}` once both have the
+whole-list answer, and `404: Not Found` before; until then a download is read in pages.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the
 list off, set `DAZL_COMPANY_LIST=0` and restart.
