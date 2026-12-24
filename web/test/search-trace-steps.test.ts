@@ -168,7 +168,8 @@ const attr = (s: OtlpSpan, key: string) => {
 test('the TrajectDB copy has a span for the run and one for each step, linked, timed and priced as the steps were', async () => {
   const { w, rows, trace } = await captured()
   assert.ok(trace)
-  const spans = trajectSpans(rows[0], trace)
+  // lead decisions are further children of the run, covered by trace-lead-decisions.test.ts
+  const spans = trajectSpans(rows[0], trace).filter(s => s.name !== 'lead.decision')
   const [root, ...steps] = spans
   assert.equal(steps.length, trace.spans.length)
   assert.equal(new Set(spans.map(s => s.spanId)).size, spans.length)
@@ -303,7 +304,7 @@ test('the copy script sends each stored row to TrajectDB with its key and prints
   assert.equal(got.length, 1)
   assert.equal(got[0].path, '/v1/traces')
   assert.equal(got[0].auth, `Bearer ${STORE_KEY}`)
-  assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.length, trace.spans.length + 1)
+  assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.filter((s: { name: string }) => s.name !== 'lead.decision').length, trace.spans.length + 1)
   assert.match(out, new RegExp(`"rows":2,"copied":1,"steps":${trace.spans.length},"failed_steps":0,"refused":1`))
   assert.ok(!out.includes(STORE_KEY) && !out.includes(trace.input.request), out)
 })
