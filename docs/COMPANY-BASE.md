@@ -8,7 +8,10 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 
 1. `web/lib/search/company-base.ts` asks the model one short question beside the search plan: which of the data's own categories are the
    buyers, which are the seller's rivals, which places, and whether chains are unwanted. The answer is held to the names in the data.
-   No category is ever chosen by a table in the code.
+   No category is ever chosen by a table in the code. Once the list is made, the model is asked once more, in the same answer shape,
+   with the first eight businesses of the list under each chosen kind (#2672). A kind whose businesses shown are mostly not the
+   customer the request names is dropped and the list is made again without it; with no kind left there is no list. A kind with no
+   business among the list's first 400 stays as chosen.
 2. Each place is resolved by the existing OpenStreetMap lookup (`resolvePlace`, `free-buyer-lanes.ts`) to its real boundary and country.
 3. `ops/company_base.py` on the search host reads every business inside that boundary, however many, merges duplicates, leaves out the
    seller, its rivals, known companies and permanently closed places, sorts them and keeps the list as one file. The list is made in

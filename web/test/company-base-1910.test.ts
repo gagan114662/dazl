@@ -11,7 +11,7 @@ import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { readCompanyList } from '../lib/scan/company-list-store.ts'
 import { saveCompanyList, saveLiveProgress } from '../lib/scan/runner.ts'
-import { chosenKinds, companyList, companyPage, findCompanies, kindsPrompt, type CompanyList } from '../lib/search/company-base.ts'
+import { chosenKinds, companyList, companyPage, findCompanies, kindSamples, kindsCheckPrompt, kindsPrompt, type CompanyList } from '../lib/search/company-base.ts'
 import { resolvePlace } from '../lib/search/free-buyer-lanes.ts'
 import { companyEventDayPlan } from '../lib/discover/company-event-plan.ts'
 
@@ -69,6 +69,77 @@ test('no list is made for private buyers, an unstated place, or a same-named tow
     const { got, sent } = await find(reply, {}, where)
     assert.equal(got, null); assert.equal(sent, null)
   }
+})
+
+// #2672: "Every company shown is a software (SaaS) company: no IT repair or IT services shops." Live, a request for funded software
+// companies in Toronto that are hiring took the directory kinds for IT companies and software development, and the list the search
+// host made for it put 40 businesses of the IT companies kind first, most of them managed IT service shops. The tree is the
+// release's own path for each kind (2026-12-16.0); the businesses are in that list's order and kinds, with names and websites replaced.
+const SAAS = { query: 'Series A SaaS companies in Toronto that are hiring', offer: 'Outbound marketing for B2B software firms', location: null, market: { country: 'CA' } }
+const SAAS_TREE = 'health_care(outpatient_care_facility(dental_clinic(general_dentistry))),services_and_business(corporate_or_business_office(information_technology_company,telecommunications_company),technical_service(it_service_and_computer_repair(it_consultant),software_development))'
+const business = (category: string, n: number) => ({ id: `${category}-${n}`, name: `${category.replace(/_/g, ' ')} ${n}`, category, website: `https://${category.replace(/_/g, '-')}-${n}.example/`, own_site: true,
+  listed_email: null, listed_phone: null, address: null, city: 'Toronto', region: 'ON', country: 'CA', locations: 1, sources: ['meta'], site: null, team: null })
+const saasRows = [...Array.from({ length: 40 }, (_, i) => business('information_technology_company', i + 1)), ...Array.from({ length: 12 }, (_, i) => business('software_development', i + 1))]
+
+// first: how many of its rows the search host sends with a list (FOR_RESEARCH in company-base.ts asks it for 400).
+async function findChecked(answers: unknown[], first = 400) {
+  const asked: string[] = [], hostAsked: string[][] = []
+  const got = await quiet(() => findCompanies(SAAS, { ask: async prompt => { asked.push(prompt); return answers[asked.length - 1] }, fetch: async (url, init) => {
+    const u = new URL(String(url))
+    if (u.hostname.includes('nominatim')) return Response.json([place])
+    if (u.pathname === '/companies/categories') return Response.json({ release: '2026-12-16.0', tree: SAAS_TREE })
+    const categories = JSON.parse(String(init!.body)).categories as string[]
+    hostAsked.push(categories)
+    const kept = saasRows.filter(r => categories.includes(String(r.category)))
+    return Response.json({ id: String(hostAsked.length).repeat(24), release: '2026-12-16.0', total: kept.length, kept: kept.length, with_website: kept.length, with_email: 0, rows: kept.slice(0, first) })
+  } }))
+  return { got, asked, hostAsked }
+}
+const chosenLive = { buyer_categories: ['information_technology_company', 'software_development'], seller_categories: [], independent_only: false, places: ['Toronto, Ontario, Canada'] }
+
+test('a chosen kind whose first businesses are not the customer asked for leaves the list before it is shown (#2672)', async () => {
+  const { got, asked, hostAsked } = await findChecked([chosenLive, { ...chosenLive, buyer_categories: ['software_development'] }])
+  assert.equal(asked.length, 2, 'the choice is checked once')
+  const shown = JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]) as { kind: string; businesses: string[] }[]
+  assert.deepEqual(shown, [
+    { kind: 'information_technology_company', businesses: Array.from({ length: 8 }, (_, i) => `information technology company ${i + 1} (information-technology-company-${i + 1}.example)`) },
+    { kind: 'software_development', businesses: Array.from({ length: 8 }, (_, i) => `software development ${i + 1} (software-development-${i + 1}.example)`) },
+  ], 'each kind is checked by its own first businesses, best first, however many of another kind come before them')
+  assert.ok(asked[1].includes(JSON.stringify(SAAS.query)), 'the check holds the request')
+  assert.deepEqual(hostAsked, [['information_technology_company', 'software_development'], ['software_development']])
+  assert.deepEqual(got!.list.kinds, ['software_development'])
+  assert.equal(got!.list.total, 12)
+  assert.deepEqual(new Set(got!.best.map(c => c.category)), new Set(['software_development']), 'no business of the refused kind is shown or researched')
+})
+
+test('no list is shown when no chosen kind is the customer asked for, and a kept choice reads the list once (#2672)', async () => {
+  const none = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }])
+  assert.equal(none.got, null)
+  assert.equal(none.hostAsked.length, 1)
+  const unreadable = await findChecked([chosenLive, 'not an answer'])
+  assert.equal(unreadable.got, null, 'an answer that is not a choice keeps no kind')
+  const kept = await findChecked([chosenLive, chosenLive])
+  assert.deepEqual(kept.hostAsked, [chosenLive.buyer_categories])
+  assert.equal(kept.got!.list.total, saasRows.length)
+})
+
+test('a kind none of whose businesses the host sent with the list stays chosen, as it cannot be checked (#2672)', async () => {
+  const { got, asked, hostAsked } = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }], 40)
+  assert.deepEqual(JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]).map((s: { kind: string }) => s.kind), ['information_technology_company'])
+  assert.deepEqual(hostAsked, [chosenLive.buyer_categories, ['software_development']])
+  assert.equal(got!.list.total, 12)
+})
+
+test('a business filed under a kind below a chosen one is checked as one of the chosen kind (#2672)', () => {
+  const rows = [business('general_dentistry', 1), business('dental_clinic', 2), business('it_consultant', 3), business('not_in_the_tree', 4)]
+  assert.deepEqual(kindSamples(rows, ['dental_clinic', 'software_development'], SAAS_TREE).map(s => [s.kind, s.businesses.map(b => b.id)]), [['dental_clinic', ['general_dentistry-1', 'dental_clinic-2']]])
+})
+
+test('the check fits the gateway with the most kinds and the longest names a list can give (#2672)', () => {
+  const long = Array.from({ length: 60 }, (_, k) => ({ kind: `kind_${k}`.padEnd(80, 'x'), businesses: Array.from({ length: 8 }, (_, i) => ({ ...business('software_development', i), name: 'é'.repeat(200), website: `https://${'a'.repeat(60)}.example/` })) }))
+  const prompt = kindsCheckPrompt({ query: 'q'.repeat(500), offer: 'o'.repeat(300), skip: ['s'.repeat(300)] }, long)
+  assert.ok(Buffer.byteLength(prompt) <= 32_000)
+  assert.equal(JSON.parse(/\nKINDS: (.*)$/.exec(prompt)![1])[59].kind, long[59].kind, 'every kind is still checked')
 })
 
 test('a listed company carries its email only as listed: no field says it is verified, ready, dated or a person\'s', async () => {
