@@ -59,7 +59,7 @@ Span  { id, seq, kind: 'model'|'http'|'page'|'source_http'|'search'|'page_read'|
 
 Never recorded: the provider's API key argument, request headers (TinyFish's key is a header). Prompts, pages and replies
 ARE recorded by the `RunDeps` seams, so a trace of a real run is PII until redacted. The buyer search's own steps record
-sizes, counts, codes and costs, never a prompt, page text or reply; they record only when capture is on, and are not replayed. `totals(trace)` gives model calls, HTTP calls, page fetches,
+sizes, counts, codes and costs, never a prompt, page text or reply; they record only when capture is on, and are not replayed. `totals(trace)` gives model calls (the seams' and the buyer search's own), HTTP calls, page fetches,
 errors, cost (with `cost_complete` when every call was priced) and wall time.
 
 Production capture is built and **OFF by default**; see "Production capture" below.
@@ -532,12 +532,13 @@ anything a module fetches without `fetchImpl` other than the buyer search's step
 
 `scripts/traces-to-trajectdb.mts` copies stored traces into TrajectDB (the trajectory store on the search service's
 host) as OTLP spans (`lib/evals/trajectdb.ts`): service `dazl-scan`, one root span per attempt (path, job, attempt,
-the redacted request, outcome, lead count, step and failed-step counts, total cost) and one span per step, linked as the
+an id derived from the request, outcome, lead count, step and failed-step counts, total cost) and one span per step, linked as the
 steps ran, with its kind, name, time, status, cost, tokens, counts and codes. Only model calls fill the store's cost column,
 so it sums to what the run spent; the run's and each company's research totals are `dazl.cost_usd`. A web address is copied as its host only, and
 a search's queries only when the plan asked them, never inside a company's research. No page text, prompt, reply, lead,
 contact, company name or tenant id is copied, whatever the stored span holds, and an unredacted real trace is refused. The
-request and the plan's queries are copied as redaction left them, so a name redaction missed in a request is copied too. It
+request is never copied: redaction learns names only from model replies and saved leads, so a request can still hold one. Runs
+of one request share the derived id instead. The plan's queries are copied as redaction left them. It
 reads `scan_traces` rows as JSON lines on standard input and posts to `TRAJECTDB_URL` (default `http://127.0.0.1:4318`)
 with the key in the file `TRAJECTDB_KEY_FILE`; it prints counts only. Span ids come from the trace id, so a row copied
 again replaces its earlier copy in the store instead of adding a second one.

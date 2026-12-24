@@ -3,9 +3,10 @@
 // The copy holds what each step did and nothing a page or a person said: its kind and name, its time, whether it worked, its
 // cost and token use, its counts and codes, and a web address only as its host. A search's queries are copied only when the
 // plan asked them; a company's research may search for a person by name, so its queries are counted, not copied. No page text,
-// prompt, reply, lead, contact, company name or tenant id is copied, whatever the stored span holds. The root span carries the
-// run's request as the store keeps it, so the runs of one request can be grouped. The request and the plan's queries are only as
-// clean as capture's redaction (capture.ts) left them: a name it did not catch in a request is copied.
+// prompt, reply, lead, contact, company name or tenant id is copied, whatever the stored span holds. The request is never
+// copied: redaction (capture.ts) learns names only from model replies and saved leads, so a name in the request of a search that
+// failed early is still in it. The root span carries an id derived from the request instead, so the runs of one request can be
+// grouped. The plan's queries are only as clean as that redaction left them.
 import { createHash } from 'node:crypto'
 import type { Span, Trace } from './trace.ts'
 
@@ -99,7 +100,7 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
   const root: OtlpSpan = {
     traceId, spanId: rootId, name: t.path, kind: 1, startTimeUnixNano: ns(0), endTimeUnixNano: ns(endMs),
     attributes: attrs({
-      'fi.trace.name': t.path, 'session.id': row.job_id, 'dazl.attempt': row.attempt, 'dazl.trace_id': t.id, 'dazl.request': request || undefined,
+      'fi.trace.name': t.path, 'session.id': row.job_id, 'dazl.attempt': row.attempt, 'dazl.trace_id': t.id,
       'trajectdb.rollout_group_id': request ? hex(request.trim().toLowerCase(), 12) : undefined,
       'deployment.environment': code(t.agent.label), 'service.version': t.agent.commit && /^[0-9a-f]{7,64}$/.test(t.agent.commit) ? t.agent.commit : undefined, 'dazl.outcome': code(t.output?.status),
       'dazl.leads': t.output ? t.output.leads.length : undefined, 'dazl.steps': t.spans.length, 'dazl.failed_steps': failed,

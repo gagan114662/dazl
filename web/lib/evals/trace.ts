@@ -172,7 +172,8 @@ async function readCapped(res: Response, cap: number, live: Set<ReadableStreamDe
 }
 
 export function totals(t: Pick<Trace, 'spans'>): { spans: number; model_calls: number; http_calls: number; page_fetches: number; errors: number; cost_usd: number | null; cost_complete: boolean; duration_ms: number } {
-  const model = t.spans.filter(s => s.kind === 'model')
+  // Both kinds of model span: a recorded seam's call (model) and a buyer search question (model_call, lib/evals/steps.ts).
+  const model = t.spans.filter(s => s.kind === 'model' || s.kind === 'model_call')
   const priced = model.filter(s => typeof s.cost_usd === 'number')
   return {
     spans: t.spans.length,
