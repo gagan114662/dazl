@@ -4,7 +4,8 @@ import { atsPostingRef } from '../sources/ats-posting.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
 import type { DiscoveredLead, SeenPage } from './agent.ts'
-import { directEmployerConflict } from './enrich.ts'
+import { directEmployerConflict, siteNamesCompany } from './enrich.ts'
+import { pageReadings } from './page-copies.ts'
 import { emailsInText } from '../outreach/published-email.ts'
 import { revealEmails } from '../people/email-reveal.ts'
 import { fetchPageDetailed, htmlToText } from '../scan/fetch-page.ts'
@@ -257,7 +258,7 @@ function publicUrl(raw: string): URL | null {
 }
 
 // A citation from the model is a candidate. Only the text of that exact page can prove it.
-export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'> & Partial<Pick<DiscoveredLead, 'company' | 'person' | 'title'>>>(
+export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 'email_source_url'> & Partial<Pick<DiscoveredLead, 'company' | 'domain' | 'person' | 'title'>>>(
   lead: T, seen: SeenPage[], read: (url: string) => Promise<({ text: string } & Partial<SeenPage>) | null> = readEmailPage,
 ): Promise<T> {
   const { email, email_source_url: source } = lead
@@ -269,7 +270,13 @@ export async function checkEmailSource<T extends Pick<DiscoveredLead, 'email' | 
       const fetched = await read(url.href).catch(() => null)
       if (fetched?.text && emailInPageText(email, fetched.text)) page = { url: source!, title: null, page_age: null, ...fetched }
     }
-    if (page && (!lead.company || !lead.person || !directEmployerConflict(lead.company, lead.person, lead.title ?? null, email, page))) return lead
+    // Every reading of the cited page this run holds is checked, not only the one that proves the address (lib/discover/page-copies.ts).
+    const readings = page ? [page, ...seen.filter(item => item !== page && emailPageKey(item.url) === key)].flatMap(pageReadings) : []
+    // The buyer's own staff heading shields a contact only on an established buyer website, one whose address spells the buyer's
+    // name, as verifyContact's established domain: a model-proposed domain is not proof of the buyer's own site.
+    const { company, domain, person } = lead
+    const own = company && domain && siteNamesCompany(company, domain, '') ? domain : null
+    if (page && (!company || !person || !directEmployerConflict(company, person, lead.title ?? null, email, { ...page, copies: readings.slice(1) }, own))) return lead
   }
   return { ...lead, email: null, email_source_url: null }
 }
@@ -803,8 +810,8 @@ async function readLead(lead: DiscoveredLead, seen: SeenPage[], fetchImpl: typeo
       const r = await fetchImpl(u, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'user-agent': 'Mozilla/5.0 (compatible; dazl/1.0; +https://dazl.ai)', accept: 'text/html,application/xhtml+xml' } })
       if (r.ok) {
         const html = (await r.text()).slice(0, 1_500_000), body = text(html)
-        const { title, text: visible, lined, structured } = htmlToText(html, true)
-        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured) }
+        const { title, text: visible, lined, structured, heading_sections } = htmlToText(html, true)
+        const emailPage = { url: r.url || u.href, title, page_age: null, text: visible, lined, structured_contacts: publicPeople(structured), ...(heading_sections ? { heading_sections } : {}) }
         lead = await checkEmailSource(lead, [...seen, emailPage])
         // A read that landed on the site's home page gives the page's own markup nothing to state (movedHome).
         return fromPage(await settle(judge(lead, body, 'dazl', hit?.page_age ?? null, now, title), body, ask), movedHome(r.url, u) ? '' : html, u, fetchImpl, timeoutMs, now)

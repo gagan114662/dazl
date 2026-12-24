@@ -21,6 +21,8 @@ export const PRIVACY_REQUIRES_ENV = {
   DAZL_PAID_VENDORS: '',            // lib/paid-vendors.ts: OpenAI, Apollo, People Data Labs, ZeroBounce, Jina
   DAZL_DISCOVER_LANE: '',           // lib/scan/runner.ts laneSwitchedOn: '0' would run the older engine (TinyFish, Jina, key enrichment)
   AUTOPILOT_AVAILABLE: '',          // lib/beta.ts: sending without a person's approval
+  DAZL_SOCIAL_SIGNALS: '',          // lib/search/social-posts.ts socialSignalsEnabled: reading public Reddit and X posts (#2591)
+  MICROSOFT_CLIENT_ID: '',          // lib/email/microsoft-sign-in.ts microsoftConfigured: Microsoft mailbox sign-in; the policy names Microsoft before it is set
 } as const
 // The one sentence about price, used by the terms and by the homepage's free-beta card, so the two cannot differ.
 export const FREE_BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
@@ -74,6 +76,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'www.googleapis.com': { name: 'Google', role: 'provider' },
   'gmail.googleapis.com': { name: 'Google', role: 'provider' },
   'api.stripe.com': { name: 'Stripe', role: 'provider' },
+  'login.microsoftonline.com': { name: 'Microsoft (mailbox sign-in)', role: 'provider', off: 'MICROSOFT_CLIENT_ID' }, // #2402 lib/email/microsoft-sign-in.ts: the sign-in code and refresh token of a mailbox the user connects
   'api.anthropic.com': { name: 'Anthropic', role: 'provider' },
   'us.i.posthog.com': { name: 'PostHog', role: 'provider' }, // #1616 lib/analytics/track.ts: funnel step names with counts and internal ids only; off without NEXT_PUBLIC_POSTHOG_KEY
   'api.openai.com': { name: 'OpenAI', role: 'customer_provider', off: 'DAZL_PAID_VENDORS' },
@@ -116,12 +119,18 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'overpass.private.coffee': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
   'overpass.kumi.systems': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
   'maps.vk.com': { name: 'OpenStreetMap Overpass servers (mapped businesses in an area)', role: 'public_source' },
+  // #2591 lib/search/social-posts.ts: one signed-out GET per public post, sending only the post's own id. The policy's
+  // mention of Reddit and X is the advanced connector, which reads through the customer's own session, not this reader.
+  // www.reddit.com is also named as static SEO directory data (lib/seo/directories.ts).
+  'www.reddit.com': { name: 'Reddit public post data', role: 'public_source', off: 'DAZL_SOCIAL_SIGNALS' },
+  'publish.x.com': { name: 'X public post embeds', role: 'public_source', off: 'DAZL_SOCIAL_SIGNALS' },
 }
 
 // Hosts the code names but NEVER calls, each with the reason. test/legal-policy.test.ts fails on any https://host
 // literal in lib/ or app/ that is in neither this list nor API_HOSTS - so every new host is classified explicitly.
 export const NON_REQUEST_HOSTS: Record<string, string> = {
   'mail.google.com': 'Gmail inbox link opened by the user. Dazl sends no request or account details to this host.',
+  'outlook.office.com': 'part of the Microsoft permission names (SMTP.Send, IMAP.AccessAsUser.All) dazl asks for at sign-in; mail goes over SMTP and IMAP, never to this host',
   'dazl.ai': 'own domain (user-agent string, links)',
   'staging.dazl.ai': 'own domain',
   'docs.github.com': 'documentation link',
@@ -136,6 +145,7 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'blog.gdeltproject.org': 'documentation link in a comment',
   'www.linkedin.com': 'constructed profile/company links; LinkedIn pages are read only in the customer\'s own browser by the dazl Connect extension, never by this server',
   'docs.overturemaps.org': 'attribution link shown under the company list; the data itself (Overture Maps places, public S3 bucket overturemaps-us-west-2, CDLA Permissive 2.0 / Apache 2.0 / CC0) is copied whole by ops/company_base.py on the search host, so nothing about a search or an account is ever sent to it',
+  'x.com': 'links to X posts shown on leads; the posts are read through publish.x.com',
   'wa.me': 'WhatsApp click-to-chat link the customer opens and sends from their own WhatsApp, one at a time; dazl requests nothing there',
   'www.youtube.com': 'evidence links to videos; data comes from the YouTube Data API (www.googleapis.com)',
   'news.ycombinator.com': 'evidence and directory links; search goes through hn.algolia.com',
@@ -154,7 +164,6 @@ export const NON_REQUEST_HOSTS: Record<string, string> = {
   'www.softwareadvice.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.sideprojectors.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.showmelocal.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
-  'www.reddit.com': 'static SEO directory suggestion data (lib/seo/directories.ts); the optional advanced connector reads Reddit through the customer\'s own session',
   'www.producthunt.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
   'www.openstreetmap.org': 'static SEO directory suggestion data (lib/seo/directories.ts), and the attribution link for area boundaries under the company list',
   'www.nextdoor.com': 'static SEO directory suggestion data (lib/seo/directories.ts)',
