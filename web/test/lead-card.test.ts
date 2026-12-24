@@ -32,7 +32,7 @@ test('without a rationale the why line is the saved signal claim; unknowns stay 
 // period of "Dr." and at the 220-character cap mid-word. The wording below is that search's research, names replaced.
 const whyLine = (why: string) => leadCardSummary({ ...base, why }).why
 
-test('#2610 the why line does not end at a title, company or street abbreviation', () => {
+test('#2610 the why line does not end at a title, company, street or month abbreviation', () => {
   const coOwner = 'As co-owner of a dental clinic in Oakville, Dr. Okafor would be the decision-maker for purchasing outbound B2B SaaS sales services targeting dental clinics.'
   assert.equal(whyLine(coOwner), coOwner)
   const ownerDentist = 'Harbourview Dental is an owner-operated dental clinic in Oakville, ON; Dr. Sam Okafor is co-owner and dentist, making him the decision-maker for any outbound sales or B2B SaaS services the practice might procure.'
@@ -43,6 +43,12 @@ test('#2610 the why line does not end at a title, company or street abbreviation
     'Lakeshore Dental opened a second clinic in St. Catharines in October.')
   assert.equal(whyLine('The hiring post comes from Lakeshore Dental Group Inc. (three clinics), which is adding a hygienist. It was posted this week.'),
     'The hiring post comes from Lakeshore Dental Group Inc. (three clinics), which is adding a hygienist.')
+  assert.equal(whyLine('Lakeshore Dental posted the receptionist opening on Dec. 10 and is interviewing this month. The post names the office manager.'),
+    'Lakeshore Dental posted the receptionist opening on Dec. 10 and is interviewing this month.')
+  assert.equal(whyLine('The clinic has one owner-dentist—Dr. Okafor—who signs every hiring post. The post is two weeks old.'),
+    'The clinic has one owner-dentist—Dr. Okafor—who signs every hiring post.')
+  assert.equal(whyLine('The careers page is signed "Dr. Okafor, practice owner" and lists two openings. It was updated this week.'),
+    'The careers page is signed "Dr. Okafor, practice owner" and lists two openings.')
 })
 
 test('#2610 an initial or a dotted degree does not end the why line, and a long line ends on a whole word', () => {

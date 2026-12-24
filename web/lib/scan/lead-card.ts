@@ -41,10 +41,11 @@ export interface LeadCardSummary {
   linkedin: { name: string; profile: string } | null
 }
 
-// #2610: the period of a title, company or address word (Dr. Lee, Group Inc. (Ohio), St. Catharines), of an initial or a
-// dotted degree (J. Lee, D.D.S.), or one followed by a lowercase word (approx. three) does not end the sentence. A lone
-// capital also reads as an initial, so "a Series A. It" runs on to the next sentence end: a longer line, never a cut one.
-const NOT_SENTENCE_END = /(?:^|[\s(])(?:dr|mr|mrs|ms|mx|prof|rev|sr|jr|st|mt|ft|ave|blvd|rd|inc|ltd|corp|co|llc|plc|dept|no|vs|etc|approx|ph\.d|[a-z](?:\.[a-z])*)\.$/i
+// #2610: the period of a title, company, address or month word (Dr. Lee, Group Inc. (Ohio), St. Catharines, Dec. 10,
+// owner—Dr. Lee), of an initial or a dotted degree (J. Lee, D.D.S.), or one followed by a lowercase word (approx. three)
+// does not end the sentence. A lone capital also reads as an initial, so "a Series A. It" runs on to the next sentence
+// end: a longer line, never a cut one.
+const NOT_SENTENCE_END = /(?:^|[\s(\["'“‘—–/-])(?:dr|mr|mrs|ms|mx|prof|rev|sr|jr|st|mt|ft|ave|blvd|rd|inc|ltd|corp|co|bros|llc|plc|dept|no|vs|etc|approx|est|ste|hwy|univ|gov|sen|capt|lt|col|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|ph\.d|[a-z](?:\.[a-z])*)\.$/i
 const WHY_MAX = 220
 // A line over the cap ends on its last whole word with an ellipsis, never mid-word.
 const clipWords = (t: string) => t.length <= WHY_MAX ? t : `${t.slice(0, WHY_MAX + 1).replace(/\s+\S*$/, '').replace(/[\s,;:–—-]+$/, '')}…`

@@ -52,6 +52,7 @@ await ctx.route('**/*', async route => {
   if (u.origin !== base) return route.abort()
   if (!p.startsWith('/api/')) return route.continue()
   const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  // /api/track records the page's funnel step (search viewed), not a lead write.
   if (m !== 'GET' && p !== '/api/track') writes.push({ m, p, body: req.postData() ? JSON.parse(req.postData()) : null })
   if (p === '/api/scan/status') return json({ status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location', quality: { candidates: 5, passed: 3, needs_review: 0, dropped: 2, drop_reasons: { stale: 2 } } })
   if (p === '/api/leads') return json({ job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS })

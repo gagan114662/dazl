@@ -74,8 +74,8 @@ test("#1038 review fixes: unreadable drafts never read as a decision, and the ap
   const cantLoad = table.indexOf('couldn&apos;t load'); const pill = table.indexOf('<LeadHeatBadge lead={l} />')
   assert.ok(cantLoad !== -1, "the honest 'couldn't load' state exists")
   assert.ok(pill !== -1 && cantLoad < pill, "couldn't load is the branch before the ready pill")
-  // the approval states: Rejected wins. Approved and Draft written (#2611) are read on the rendered rows in
-  // test/ui/lead-cards.ui.mjs.
+  // the approval states: Rejected wins. Approved and Draft written (#2611) are read on the rendered table in
+  // test/leads-table-status-2611.test.ts.
   assert.match(table, /quarantined_at[\s\S]{0,120}?Rejected/, 'quarantined reads Rejected')
 })
 
