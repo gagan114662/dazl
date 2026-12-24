@@ -44,6 +44,7 @@ test('#2606 the address stays refused when it may be someone else\'s, is a desk,
   const refused = (what: string, email: string, seen = pages(email), candidate = proposed(email)) =>
     assert.equal(verifyContact(lead, candidate, seen).email, null, what)
   refused('another person on the site has the same first name', `alex@${domain}`, pages(`alex@${domain}`, '<h2>Alex Chen</h2><p>Alex Chen is our hygienist.</p>'))
+  refused('the namesake\'s first name also written in lower case', `alex@${domain}`, pages(`alex@${domain}`, '<h2>Alex Chen</h2><p>Questions about whitening? Just ask alex.</p>'))
   refused('a shared desk', `info@${domain}`)
   refused('a desk word beside the name', `alex.reception@${domain}`)
   refused('another person\'s name', `sam.patel@${domain}`)

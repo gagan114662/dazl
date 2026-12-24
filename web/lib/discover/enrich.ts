@@ -307,13 +307,13 @@ const ownSurnameBusiness = (first: string, buyer: string) => {
 }
 const addressFits = (local: string, name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
 // Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
-// Only a name printed first name first, of words the text never writes in lower case, is read here: in prose "Lakeside, Alex is" and
-// "Meet Alex" name no one else.
+// Only a name printed first name first is read here, and its words the address does not spell must be ones the text never writes in
+// lower case: in prose "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
-  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, '')
   const lower = new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
   return printedPeople(source).some(p => !p.reversed && !p.names.some(n => samePerson(buyer, n)) && !ownSurnameBusiness(p.first, buyer) &&
-    p.names.some(n => addressFits(local, n) && n.split(' ').every(w => !lower.has(w.toLowerCase()))))
+    p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
 }
 function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
