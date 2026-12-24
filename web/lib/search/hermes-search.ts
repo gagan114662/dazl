@@ -157,6 +157,7 @@ export const readableSite = (website: string): string => {
 export const listedLead = (c: ListedCompany): CheckedLead => ({ company: c.name, domain: null, listed_site: accountHost(c.website) ?? undefined, signal: '', signal_date: null, evidence_url: readableSite(c.website!), evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: '', proof: 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null, ...(c.filings?.length ? { listed_filings: c.filings } : {}) })
 const MODEL = 'claude-sonnet-4-6'
 const MAX_TOKENS = 4096
+const MAX_PROMPT_BYTES = 32000
 // prod's private search tunnel (127.0.0.1:18902 forwards to the search app, ops/transport_launcher.py :48903). Port 8001 on
 // the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
@@ -312,7 +313,7 @@ async function analyze(prompt: string, signal: AbortSignal | undefined, usage: D
     try { return await reserveScanSpend('llm.anthropic', () => worstCase) } catch (error) { release(); throw error }
   }
   try {
-    if (Buffer.byteLength(prompt, 'utf8') > 32000) throw new Error('model_input_too_large')
+    if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) throw new Error('model_input_too_large')
     url = endpoint()
     hold = await reserve()
   } catch (error) { void together?.(); throw error }
@@ -1133,10 +1134,30 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
     let allowanceReached=false
     const questionRoom = (found: boolean) => {
-      if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
       const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
+      return Math.min(allowanceRoom(found, each, held), moneyRoom(each, held))
+    }
+    // #2608: a priced search admits a company the same way, by money: while its research, at what a research question has cost so
+    // far, fits in what is left of the limit beside what is held for the companies being researched or waiting, less the worst case
+    // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
+    // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
+    // to its end. With nothing being researched or waiting, no answer still to come can make room, so the limit itself decides, as
+    // before: one more company or group of pages goes ahead until a question no longer fits.
+    const moneyRoom = (each: number, held: number) => {
+      const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
+      const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
+      const answered = research.reduce((n, s) => n + s.requests, 0)
+      const perQuestion = answered ? research.reduce((u, s) => u + s.usd, 0) / answered : usage.requests ? usage.usd / usage.requests : 0
+      // nothing is priced on the flat plan, and an owner account named by the operator has no limit
+      if (!Number.isFinite(maxUsd) || !(perQuestion > 0)) return Infinity
+      const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
+      const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
+      return room > 0 ? room : backlog || active.size ? 0 : 1
+    }
+    const allowanceRoom = (found: boolean, each: number, held: number) => {
+      if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
       // Until one company is taken on, the first company found is researched even past the allowance, and sorting may go on while any
       // of it is left: a low setting, or a first company found by the question that spent the allowance, would otherwise end the search
       // with no company researched. Sorting that finds no company still ends at the allowance.

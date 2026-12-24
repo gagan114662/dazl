@@ -143,7 +143,7 @@ for (const [name, parallel, turns] of [['one company at a time', '1', 0], ['thre
 // what it really cost. The account's first such search is given back (once per account, ever: test/empty-search-giveback-1910.test.ts),
 // so a new account whose first search finds nothing does not lose a free search; the next one uses a free search, so it cannot be
 // started again and again for nothing. (Before #1910 it ended failed, and a failed search gives its place back and counts nothing.)
-for (const [name, pages, kept] of [['every company it researched was dropped', () => null, 12], ['no company was researched at all', null, 0]] as const) {
+for (const [name, pages, kept] of [['every company it researched was dropped', () => null, 13], ['no company was researched at all', null, 0]] as const) {
   test(`a free search that ends finished and partial with no lead is given back once, at what it cost: ${name}`, async () => {
     const w = world({ companies: 60, usage: pages ? asProduction : call => call.kind === 'buyer_candidates' ? costing(0.59) : costing(0.003) })
     const real = globalThis.fetch
