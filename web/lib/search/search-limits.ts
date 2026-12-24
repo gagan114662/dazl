@@ -20,10 +20,11 @@ export interface SearchLimits {
   flatPlanQuestions: number
 }
 export function searchLimits(env: Record<string, string | undefined> = process.env): SearchLimits {
+  // #2607: the operator's own plans take the same setting as every other account. A cap of two there held a list of 192
+  // companies to about one proven lead a minute on staging, which sets five. The plan link runs eight answers at once and
+  // queues the rest in the order they arrive (ops/hermes_buyer_gateway.py), so research delays planning and sorting
+  // questions rather than shutting them out.
   const parallel = whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12)
-  // An operator using the subscription shares a single interactive account.
-  // Leave capacity for the planner and qualification calls. A lower configured
-  // limit still wins, and a provider refusal still stops the run.
   return {
     planQueries: whole(env.DAZL_SEARCH_PLAN_QUERIES, 40, 1, 200),
     queries: whole(env.DAZL_SEARCH_QUERIES, 90, 1, 400),
@@ -31,7 +32,7 @@ export function searchLimits(env: Record<string, string | undefined> = process.e
     pageChars: whole(env.DAZL_SEARCH_PAGE_CHARS, 4000, 400, 20000),
     confirmed: whole(env.DAZL_SEARCH_CONFIRMED_STOP, 150, 1, 2000),
     accepted: whole(env.DAZL_SEARCH_ACCEPTED_STOP, 400, 1, 5000),
-    parallel: onChatgptTest() ? Math.min(parallel, 2) : parallel,
+    parallel,
     // A priced search ends at its spending limit. A benchmark run on the flat plan has no such end, so it may set an allowance
     // (36 fits its 300 seconds). Unset, a customer's search on the flat plan is not capped: 36 would research about four companies.
     flatPlanQuestions: onChatgptTest() && env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS?.trim() ? whole(env.DAZL_SEARCH_FLAT_PLAN_QUESTIONS, 36, 10, 2000) : Infinity,
