@@ -1133,8 +1133,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // and those held for the companies still being researched or waiting. Research already started is never cut short: the search
     // ends the way it ends at its company limit, with every company it started checked, and no budget stop is recorded.
     let allowanceReached=false
+    // #2609: a company that passes the qualify question is asked once more on the offer alone (buyer-research-agent.ts qualifyCompany):
+    // one question beyond the measured QUESTIONS_PER_COMPANY, held for whenever that second question can be asked.
+    const leastPerCompany = QUESTIONS_PER_COMPANY + (qualifyOn && input.offer?.trim() ? 1 : 0)
     const questionRoom = (found: boolean) => {
-      const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
+      const each = Math.max(leastPerCompany, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
       return Math.min(allowanceRoom(found, each, held), moneyRoom(each, held))
