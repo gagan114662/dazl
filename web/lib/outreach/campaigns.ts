@@ -49,7 +49,7 @@ export interface Campaign {
   qualification: { sourceChecked: number; confirmedByYou: number; needsReview: number; research: number; unverified: number; held: number; heldResearch: number; heldResearchSourceChecked: number; rejected: number; heldByChecks?: number; noContact?: number; discover?: DiscoverCounts }
   // withContact includes manual discovery routes but not an unconfirmed address. Legacy scans still use their stored contacts.
   // draftable excludes leads already drafted, even if they are still Ready.
-  // linkedinOnly (#1583): leads Approve cannot draft an email for, whose named person's own LinkedIn profile is known and whose proof
+  // linkedinOnly (#1583): leads Write a message cannot draft an email for, whose named person's own LinkedIn profile is known and whose proof
   // holds - the card offers "Message on LinkedIn" (lib/discover/card.ts discoverLinkedIn). The user writes and sends that message.
   contact: { withContact: number; readyWithContact: number; draftable: number; linkedinOnly?: number }
   // Stored counts, then what the real gates say about them right now (approveBlockReason / sendBlockReason):
@@ -171,7 +171,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
       else unverified++
     }
     // The real gates, not a re-derivation: currentnessHeld is what holds drafting until timing is confirmed, and
-    // manualDraftBlockReason runs every check the Approve button's createDraft makes, without writing. A stored contact alone never counts as ready.
+    // manualDraftBlockReason runs every check the Write a message button's createDraft makes, without writing. A stored contact alone never counts as ready.
     const heldIds = new Set(liveRows.filter(r => evidenceStateOf(r) !== 'unverified' && currentnessHeld(db, tenantId, r.id)).map(r => r.id))
     const held = heldIds.size
     // Of those, the ones only a hold no check can lift keeps: the time window, someone else's customer, a different place, a closed
@@ -217,7 +217,7 @@ export function listCampaigns(db: Database.Database, tenantId: string, limit = 1
       stored.push(row)
       storedByLead.set(row.lead_id, stored)
     }
-    // #1583: Approve prepares a draft without requiring a positive routing result. Do not use the Ready count for this action.
+    // #1583: Write a message prepares a draft without requiring a positive routing result. Do not use the Ready count for this action.
     const canDraft = (row: Row) => !byChecks(row.id) && manualDraftBlockReason(db, tenantId, row.id) === null
     const discoveryDrafts = new Set(every.filter(row => {
       const state = dStates?.get(row.id)
@@ -266,7 +266,7 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts =
   if (c.reply.interested > 0) return { label: `Answer ${plural(c.reply.interested, 'interested reply', 'interested replies')}`, href: '/app/inbox' }
   // Every lead this search found has been rejected: none passed, whatever the scan recorded when it finished.
   if (c.discovery.leads > 0 && c.qualification.rejected >= c.discovery.leads) return { label: 'None passed: every lead was rejected. Try a broader search', href: '/app/leads' }
-  if (undrafted > 0) return { label: `Approve ${plural(undrafted, 'lead', 'leads')} to draft emails`, href: leadsHref }
+  if (undrafted > 0) return { label: `Write a message to ${plural(undrafted, 'lead', 'leads')}`, href: leadsHref }
   // The person can still be reached manually on LinkedIn (#1583).
   // dazl opens the profile; the user sends the message.
   const linkedin = c.contact.linkedinOnly ?? c.qualification.discover?.ready_linkedin ?? 0

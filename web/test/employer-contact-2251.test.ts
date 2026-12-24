@@ -4,6 +4,9 @@ import { verifyContact } from '../lib/discover/enrich.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
 import { readThroughPublicReader } from '../lib/search/public-reader.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // #2251: anonymised public team-page wording.
 const url = 'https://north-university.example/our-team/'

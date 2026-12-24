@@ -14,6 +14,9 @@ import { checkEmailSource, checkLead } from '../lib/discover/check.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import type { DiscoverResult } from '../lib/discover/agent.ts'
 import { discoverContact, PAGE_PROVEN_EMAIL_LABEL } from '../lib/discover/card.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://example.com/about'
 const email = 'buyer@example.com'

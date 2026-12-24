@@ -128,24 +128,27 @@ export default function FollowupsClient() {
   const active = (data?.threads ?? []).filter(t => !t.stopped)
   const stopped = (data?.threads ?? []).filter(t => t.stopped)
   const reconnect = data?.gmailNeedsReconnect && reopens.some(t => t.reopen?.status === 'draft')
+  const ask = data ? followupAsk(data) : null
   return (
     <div className="@container p-4 sm:p-8 max-w-3xl">
       <h1 className="text-2xl font-semibold tracking-tight mb-1">Follow-ups</h1>
       <p className="text-[#555] text-sm mb-6">
         Automatic follow-ups only go to people who replied with interest, at most two per thread, 3 and 5 days after the last activity. A new reply from them stops the sequence.
-        {data && !data.enabled && ' They are off right now.'}
+        {data && !data.enabled && ask !== 'unavailable' && ' They are off right now.'}
       </p>
       {data?.hold && data.hold !== 'followups_off' && data.threads.some(t => t.scheduled_at) && (
         <p className="text-sm mb-6 border-l-2 border-[#e8b04a] pl-3" role="status" data-testid="followups-held">Nothing will be sent right now: {HOLD[data.hold] ?? data.hold}. Dates below are the schedule, not a promise.</p>
       )}
       {data?.account && <p className="text-xs text-[#555] -mt-4 mb-6">Gmail connected as <span className="font-medium">{data.account}</span>.</p>}
       {error && <p className="text-[#111] text-sm border-l-2 border-[#111] pl-3" role="status">{error}</p>}
-      {data && followupAsk(data) === 'connect' && (
+      {/* #2037: the same sentence as Settings (Replies) while autopilot is not available; Settings then offers no follow-ups switch */}
+      {ask === 'unavailable' && <div className="mb-6 card p-6 text-sm text-[#555]" role="status" data-testid="followups-unavailable">Automatic follow-ups are not available during the beta: you write and send every reply yourself.</div>}
+      {ask === 'connect' && (
         <div className="mb-6">
           <GmailGate intro="Automatic follow-ups need reply access. New Gmail connections only allow sending." ownMailboxNote="Automatic follow-ups to people who replied are not sent from this mailbox. Answer them from your own email." />
         </div>
       )}
-      {data && followupAsk(data) === 'switch' && (
+      {ask === 'switch' && (
         <div className="mb-6 card p-6 text-sm text-[#555]">
           Gmail is connected. Turn on the follow-ups switch in <a className="underline underline-offset-2" href="/app/settings">Settings</a> to start automatic follow-ups.
         </div>
@@ -155,7 +158,7 @@ export default function FollowupsClient() {
           <h2 className="text-sm font-semibold mb-2">Active sequences</h2>
           <div className="card divide-y divide-black/5 mb-8">
             {active.length === 0 ? (
-              <p className="p-6 text-center text-[#666] text-sm">No active sequences. A sequence starts when someone replies with interest to an outreach email.</p>
+              <p className="p-6 text-center text-[#666] text-sm">No active sequences.{ask === 'unavailable' ? '' : ' A sequence starts when someone replies with interest to an outreach email.'}</p>
             ) : active.map(t => (
               <div key={t.thread_id} data-testid="active-row" className={ROW}>
                 <div className={WHO}>

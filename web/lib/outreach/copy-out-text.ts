@@ -72,6 +72,7 @@ export const COPY_OUT_WORDS: Record<string, string> = {
   lead_evidence_withdrawn: 'The lead confirmation behind this email was withdrawn. Re-confirm the lead on the Leads page first.',
   lead_research_only: 'This lead is research only now, so this email is not copied out or recorded as sent.',
   lead_needs_review: 'This lead needs your review again. Check its source on Leads before sending this email.',
+  lead_shared_inbox: 'This email goes to a shared inbox (such as info@ or sales@), which is not a contact, so it is not copied out or recorded as sent.',
   domain_unconfirmed: 'The website behind this email is not confirmed as the right company. Confirm it on the Leads page first.',
   review_unreadable: 'The website check could not be read just now. Try again in a minute.',
   lead_quarantined: 'This lead is held for review, so it cannot be emailed.',

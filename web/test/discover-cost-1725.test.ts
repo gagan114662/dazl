@@ -7,6 +7,9 @@ import { runDiscovery } from '../lib/discover/run.ts'
 import { createSearchBudget } from '../lib/discover/search-budget.ts'
 import { enrichLeads } from '../lib/discover/enrich.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 type RequestBody = { service_tier?: string; model?: string; fallbacks?: unknown; tools?: {name:string; max_uses?:number}[] }
 function transport(turns: {searches:number; stop?:string}[]) {

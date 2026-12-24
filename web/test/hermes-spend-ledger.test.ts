@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { modelCostUsd, runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0' // these tests count every request to the gateway; waiting for a restart has its own (test/gateway-restart-2124.test.ts)
