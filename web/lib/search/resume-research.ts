@@ -33,7 +33,8 @@ const added = (a: Record<string, number> = {}, b: Record<string, number> = {}): 
 /**
  * One search made of two rounds: the leads, pages, requests, searches, spend and sorting counts of both, and every other field,
  * the ending included, from the second round. The second round looked again at every company the first did not confirm, so what
- * it left unchecked (cut_short) is what the search left.
+ * it left unchecked (cut_short) is what the search left. The planner's reading is the second round's when its plan gave one, else
+ * the first round's: a second plan without one (the no-plan fallback) says nothing about the request.
  */
 export function joinedRuns<T extends DiscoveryRun>(first: DiscoveryRun, second: T): T {
   const sorting = first.sorting && second.sorting
@@ -42,6 +43,7 @@ export function joinedRuns<T extends DiscoveryRun>(first: DiscoveryRun, second: 
         accepted: first.sorting.accepted + second.sorting.accepted, cut: added(first.sorting.cut, second.sorting.cut) }
     : second.sorting ?? first.sorting
   const people = (first.people_not_looked_up ?? 0) + (second.people_not_looked_up ?? 0)
+  const reading = second.reading ?? first.reading
   return {
     ...second,
     leads: [...first.leads, ...second.leads],
@@ -54,5 +56,6 @@ export function joinedRuns<T extends DiscoveryRun>(first: DiscoveryRun, second: 
     emailDropped: first.emailDropped + second.emailDropped,
     ...(sorting ? { sorting } : {}),
     ...(people ? { people_not_looked_up: people } : {}),
+    ...(reading ? { reading } : {}),
   }
 }
