@@ -289,7 +289,18 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
+// #2607: the model gateway answers eight questions at a time (ops/hermes_buyer_gateway.py) and turns away one that waits too long
+// behind them. questionsOut counts this server's questions from the moment they are asked until they end, whatever the search. A
+// company asks its qualify question beside its fit question only while fewer than GATEWAY_SLOTS are out (gatewayRoom), so a question
+// asked early takes a slot this server would leave idle and never queues behind this server's own questions.
+export const GATEWAY_SLOTS = 8
+let questionsOut = 0
+const gatewayRoom = (): boolean => questionsOut < GATEWAY_SLOTS
+async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
+  questionsOut++
+  try { return await askGateway(...question) } finally { questionsOut-- }
+}
+async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -1105,7 +1116,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
-        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,
+        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,spare:gatewayRoom,
         note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)})),
       }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
         void live.done(found,false)
