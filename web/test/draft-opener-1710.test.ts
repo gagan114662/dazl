@@ -371,32 +371,43 @@ test("#1710 a title-case heading on the company's own site is not told back as a
 
 // Ziggy's #1710 status of 2026-12-22 again, on main 7e73dd53 over the same 2,287 leads: a dated line in which the company "held" its
 // annual general meeting still gave "I saw the <day> update about X", because only "-ed" and a few irregular past forms counted as
-// something the company did. The irregular forms below are the past tense of the ones already read as done after "has".
-test('#1710 an event told with an irregular past tense keeps its own words and day', () => {
+// something the company did.
+test('#1710 an event told with "held", "struck a deal" or "broke ground" keeps its own words and day', () => {
   for (const line of [
     'Cedar Studio held its grand opening on Station Road',
+    'Cedar Studio held an open day for new clients',
     'Cedar Studio broke ground on a second office in Leeds',
     'Cedar Studio struck a supply deal with Leeds Council',
-    'Cedar Studio met with Leeds Council to plan a second office',
-    'Cedar Studio gave £10,000 to the Leeds food bank',
   ]) assert.equal(opener({ evidence_excerpt: line }), `I saw that on October 30, 2025, ${line}.`, line)
+  // control: the same verbs in other shapes, and other irregular past forms, say what the company is or bad news, never an event
+  for (const line of [
+    'Cedar Studio held talks about a sale', 'Cedar Studio struck off two suppliers', 'Cedar Studio broke down the costs for clients',
+    'Cedar Studio saw staff numbers fall from 80 to 40', 'Cedar Studio met strict standards for safety', 'Cedar Studio found that most clients prefer open plans',
+    'Cedar Studio drew on 20 years of experience', 'Cedar Studio wrote down the value of its Leeds site',
+  ]) assert.equal(opener({ evidence_excerpt: line }), 'I saw the October 30, 2025 news about Cedar Studio.', line)
 })
 
 // That meeting's line names its own day, one day before the event day saved for it, so once it is told back the opener would put both
-// in one sentence: "I saw that on <saved day>, X ... held its Annual General Meeting on <the line's day>". An email never gives one
-// event two days, so a line that names its day is told back with that day alone. The wording is that line's, with names replaced.
-test('#1710 a told event that names its own day is never given a second day', () => {
-  const days = (words: string) => words.match(/\b(?:\d{1,2} )?(?:October)(?: \d{1,2})?(?:,? \d{4})?/g) ?? []
+// in one sentence: "I saw that on <saved day>, X ... held its Annual General Meeting on <the line's day>". A line that gives its event a
+// day is told back with that day alone. The wording is that line's, with names replaced.
+test('#1710 a told event that names its own day is not given a second day', () => {
+  const days = (words: string) => words.match(/\b(?:\d{1,2} )?(?:January|February|March|April|May|June|July|August|September|October|November|December)(?: \d{1,2})?(?:,? \d{4})?|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|\bthe \d{1,2}(?:st|nd|rd|th)\b/g) ?? []
   const told = (evidence_excerpt: string) => {
     const words = body({ evidence_excerpt })
     assert.equal(days(words).length, 1, words)
     return words.split('\n\n')[1]
   }
-  assert.equal(told("Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors."),
-    "I saw that Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors.")
-  assert.equal(told('Cedar Studio opened a second office on 29 October 2025.'), 'I saw that Cedar Studio opened a second office on 29 October 2025.')
-  // the line's day may be the saved day itself, which is then not said twice
-  assert.equal(told('Cedar Studio opened a second office on October 30, 2025.'), 'I saw that Cedar Studio opened a second office on October 30, 2025.')
+  for (const line of [
+    "Cedar Studio, one of Leeds's leading design firms, successfully held its Annual General Meeting on October 29, celebrating another year of meaningful impact and welcoming new leadership to its Board of Directors.",
+    'Cedar Studio opened a second office on 29 October 2025.',
+    'Cedar Studio held its annual meeting on Tuesday.',
+    'Cedar Studio held its annual meeting on the 29th.',
+    // the line's day may be the saved day itself, which is then not said twice
+    'Cedar Studio opened a second office on October 30, 2025.',
+  ]) assert.equal(told(line), `I saw that ${line}`)
+  // control: a street named after a month is no day, and the saved day stays
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office on 12 May Street.' }), 'I saw that on October 30, 2025, Cedar Studio opened a second office on 12 May Street.')
+  assert.equal(opener({ evidence_excerpt: 'Cedar Studio opened a second office at 29 March Road.' }), 'I saw that on October 30, 2025, Cedar Studio opened a second office at 29 March Road.')
   // control: an event still to come is dated by its news, which is another day than the event's own
   assert.equal(opener({ evidence_excerpt: 'Cedar Studio will hold an open day on November 12, 2025.' }), 'I saw the October 30, 2025 news that Cedar Studio will hold an open day on November 12, 2025.')
 })

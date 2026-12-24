@@ -133,10 +133,11 @@ const DAY_LINE = new RegExp(`^(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\\s
 // No i flag: under it \p{Lu} also matches lower case.
 const PLACE_LINE = /^\p{Lu}[\p{L}.'’-]*(?: \p{Lu}[\p{L}.'’-]*){0,3}(?:, \p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2})?\s*[,|]\s*/u
 const TRAILING_DAY = new RegExp(`(?<=[.!?])\\s+${DAY}\\.?$`, 'i')
-// A day the told line names itself ("held its meeting on October 29", "on 29 October 2025"): the opener then gives no day of its own,
-// since the saved event day can differ from it and an email never gives one event two days.
-const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)'
-const OWN_DAY = new RegExp(`\\b${MONTH}\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\b|\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}\\b|\\b\\d{4}-\\d{2}-\\d{2}\\b|\\b\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}\\b`, 'i')
+// A day the told line gives the event itself ("held its meeting on October 29", "on 29 October 2025", "on Tuesday"): the opener then
+// adds no day of its own, since the saved event day can differ from it. A street named after a month ("on 12 May Street") is no day.
+const MONTH = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+const WEEKDAY = '(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day'
+const OWN_DAY = new RegExp(`\\bon (?:${WEEKDAY}\\b,? ?)?(?:${MONTH}\\.? \\d{1,2}(?:st|nd|rd|th)?\\b|\\d{1,2}(?:st|nd|rd|th)? (?:of )?${MONTH}\\b|the \\d{1,2}(?:st|nd|rd|th)\\b|\\d{4}-\\d{2}-\\d{2}\\b|\\d{1,2}\\/\\d{1,2}\\/\\d{2,4}\\b|(?<=${WEEKDAY}))(?!\\.? (?:Road|Rd|Street|St|Avenue|Ave|Lane|Drive|Way|Place|Close|Court|Square|Boulevard)\\b)`, 'u')
 function withoutDateline(line: string): string {
   const place = PLACE_LINE.exec(line)?.[0] ?? ''
   const day = DAY_LINE.exec(line.slice(place.length))
@@ -155,8 +156,9 @@ const lowerFirstSafe = (s: string, company: string): string => {
 // Second Office"), headings, menu text and lines in the publisher's own voice ("we", "our") are not; those are referred
 // to by day instead. The test is the line's grammar: the company's name (or "the company"), then at once a finite verb in
 // lower case. Returns that verb, or ''. When in doubt it returns '': the opener then says less, never something broken.
-// The irregular past forms are those of the participles DONE reads as done after "has" ("held" for "has held").
-const FINITE = '(?:is|are|was|were|has|have|had|will|won|began|grew|built|bought|sold|took|made|got|led|said|set|became|chose|hit|cut|put|brought|gave|drew|underwent|broke|struck|found|spent|paid|rose|saw|went|did|held|sent|met|wrote|\\p{Ll}{2,}(?<!e)ed)'
+// Three irregular past forms count only in the shape that names an event: "held a/its ...", "struck a deal", "broke ground". "Saw",
+// "found", "met", "drew" and the rest say as often what the company is ("met strict standards") or bad news ("saw staff numbers fall").
+const FINITE = '(?:is|are|was|were|has|have|had|will|won|began|grew|built|bought|sold|took|made|got|led|said|set|became|chose|hit|cut|put|brought|held(?= (?:an?|its|their|the) )|struck(?= an? )|broke(?= ground\\b)|\\p{Ll}{2,}(?<!e)ed)'
 // A press release says "X today announced ..."; where the line is told back the word goes, since the email gives the day itself.
 const PREDICATE = new RegExp(`^(?:(?:also|just|today|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u')
 const PLAIN_PREDICATE = new RegExp(`^(?:(?:also|just|\\p{Ll}+ly) )?(${FINITE})\\b`, 'u')
