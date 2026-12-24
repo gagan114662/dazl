@@ -63,6 +63,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
   lead_research_only: 'This lead is research only now, so this draft cannot be approved or sent. Your words are kept. Review the lead to see why.',
   lead_needs_review: 'This lead needs your review again. Check its source on Leads first; until then this draft cannot be approved or sent.',
+  lead_shared_inbox: 'This draft goes to a shared inbox (such as info@ or sales@), which is not a contact, so it cannot be approved or sent. Your words are kept.',
   already_sending: 'This message is already being sent.',
   send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
   smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
