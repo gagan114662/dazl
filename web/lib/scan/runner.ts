@@ -1676,10 +1676,22 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 // Owner decision 2026-12-12: the same for a person matched by name and employer on a LinkedIn result that prints no role.
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&((!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url)||(!!l.linkedin_url&&l.person_source_url===l.linkedin_url)) ? ROLE_NOT_CONFIRMED : publicBuyerPersonLabel(l.person_source_url)
 
+// A held lead shows what its source says. Until the page states it (signal_seen), the signal line is the model's own account: the
+// search classifier's reason for proposing the company ("... it is a potential buyer for ..."), or a paraphrase the check did not find
+// stated. Production, Dec 2026: two companies off one listing held the same such sentence as their signal and their quote. In its
+// place, as signal and quote, goes the quote the check found on the page, else the words of that same page naming the company
+// (hermes-search.ts sourceWords), never a quote the check did not find; a lead with neither keeps its line. A shown lead is not touched.
+function heldSourceWords(l: CheckedLead): string | null {
+  if (l.signal_seen) return null
+  if (l.quote_on_page && l.evidence_quote?.trim()) return l.evidence_quote
+  return l.indexed && l.indexed.url === l.evidence_url && l.indexed.text.trim() ? l.indexed.text : null
+}
 function discoveryReviewLead(l: CheckedLead, now: number): ReviewLead {
   const missingQuote = l.proof === 'confirmed' && !l.signal_seen && !l.quote_on_page && !l.proof_check && !l.contradicted_conditions?.length && !!l.signal_date
+  const words = heldSourceWords(l)
   return {
     ...discoveredLead(l, now),
+    ...(words ? { signal: words.slice(0, 500), excerpt: words.slice(0, 400) } : {}),
     review_reason: l.contradicted_conditions?.length ? CONDITION_CONTRADICTED : missingQuote ? 'quote_unconfirmed' : 'source_review_required',
     ...(missingQuote ? { event_date_proof: null, event_date_proof_note: null } : {}),
     ...(l.proof_check ? { timing_note: l.proof_check === 'spend_cap' ? 'Proof not checked (spend cap).' : 'Proof could not be checked.' } : {}),
