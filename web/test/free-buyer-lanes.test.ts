@@ -39,3 +39,21 @@ test('HTTP 200 provider error pages are not mistaken for usable OSM data',async(
  })
  assert.equal(count,2);assert.equal(rows.length,1)
 })
+// #2608: a plan naming one kind of buyer ran out of searches with 9 companies found
+test('each kind of buyer is also searched by its own pages, announcements, customers, openings and events, after every kind’s first lanes',()=>{
+ const planned=Array.from({length:8},(_,i)=>'planned query '+i)
+ const one=expandBuyerQueries(planned,['Software companies'],'Harbour, Ontario, Canada',[],99)
+ assert.equal(one.length,19,'the plan’s 8 searches, the kind’s 5 first lanes and its 6 evidence lanes')
+ assert.deepEqual(one.slice(13),[
+  'Software companies Harbour, Ontario, Canada',
+  'Software companies Harbour, Ontario, Canada "about us"',
+  'Software companies Harbour, Ontario, Canada (announces OR announced OR launches)',
+  'Software companies Harbour, Ontario, Canada (customers OR clients OR "case study")',
+  'Software companies Harbour, Ontario, Canada ("open roles" OR "open positions" OR "we are hiring")',
+  'Software companies Harbour, Ontario, Canada (raised OR funding OR acquired OR partnership)',
+ ])
+ const two=expandBuyerQueries([],['Clinics','Studios'],'Harbour, Ontario, Canada',[],99)
+ assert.equal(two.length,22)
+ assert.ok(two.slice(0,10).every(q=>/site:|\(hiring|\(news|contact$/.test(q)),'both kinds’ first lanes come before any evidence lane')
+ assert.equal(expandBuyerQueries([],['Clinics','Studios'],'Harbour, Ontario, Canada',[],10).join('\n'),two.slice(0,10).join('\n'))
+})

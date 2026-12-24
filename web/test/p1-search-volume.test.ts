@@ -55,8 +55,9 @@ test('every limit is a number an operator can raise; a malformed value keeps the
 test('every kind of buyer in the plan gets its own searches, up to the limit', () => {
   const types = Array.from({ length: 10 }, (_, i) => `kind ${i}`)
   const all = expandBuyerQueries([], types, 'Anytown', ['Manager'], 90)
-  for (const t of types) assert.ok(all.some(q => q.startsWith(t + ' Anytown')), t)
-  assert.equal(all.length, 50)
+  // #2608: each kind's first five lanes (free-buyer-lanes.test.ts) come before any kind's evidence lanes, which fill up to the limit
+  for (const t of types) assert.equal(all.slice(0, 50).filter(q => q.startsWith(t + ' Anytown')).length, 5, t)
+  assert.equal(all.length, 90)
   assert.equal(expandBuyerQueries([], types, 'Anytown', ['Manager'], 12).length, 12)
 })
 

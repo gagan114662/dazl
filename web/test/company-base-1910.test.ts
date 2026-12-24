@@ -20,7 +20,7 @@ process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/ana
 process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0'
 process.env.HERMES_SEARCH_URL = 'http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN = 'fixture-service-token-only'
-const { readableSite, runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { readableSite, runHermesDiscovery, GATEWAY_SLOTS } = await import('../lib/search/hermes-search.ts')
 const { LEASE_RENEW_MS } = await import('../lib/search/list-team-read.ts')
 const { fetchPageDetailed } = await import('../lib/scan/fetch-page.ts')
 
@@ -130,13 +130,15 @@ test('the list stays with its search through later progress, a full progress rec
 const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, structured_outputs: true, schema_max_bytes: 4096, competitive_scope: 'end-buyer-v1', subscription_auth: true }
 // request replaces the composed request whole; kinds is the plan's signal_kinds answer (lib/discover/request-reading.ts). teamHold:
 // the search host says it was asked for the list's pages and sends them only once `until` is settled. progress: the search's lease
-// renewal (deps.onProgress, the runner's renew). named: each company's own page names its owner, Dana Whitlock, and not their
-// address, and the research of each company names her from it. outageAfter: the gateway's answer for a plan that could not answer
-// (ops/hermes_buyer_gateway.py: 502 completion_unavailable) to every research turn after that many have named her.
+// renewal (deps.onProgress, the runner's renew). teamAnswers: the gateway holds each team read answer until `until` is settled and
+// says how many team read questions it holds and how many research questions it was asked so far (out). named: each company's own
+// page names its owner, Dana Whitlock, and not their address, and the research of each company names her from it. outageAfter: the
+// gateway's answer for a plan that could not answer (ops/hermes_buyer_gateway.py: 502 completion_unavailable) to every research turn
+// after that many have named her.
 // A listed company's own page that names its owner and prints no address.
 const ownPage = (url: string) => `${recorded.rows.find(r => r.website && new URL(String(r.website)).hostname === new URL(url).hostname)?.name ?? 'The business'} is run by its owner, Dana Whitlock, from its own buildings.`
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, named = false, outageAfter = Infinity } = {}) {
-  let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, teamAnswers = null as { out: (held: number, research: number) => void; until: Promise<void> } | null, named = false, outageAfter = Infinity } = {}) {
+  let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false, teamHeld = 0
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
   let namedTurns = 0
@@ -169,6 +171,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const say = (v: unknown) => Response.json({ text: JSON.stringify(v), model: contract.model, usage: { input_tokens: 1, output_tokens: 1 } })
     if (kind === 'buyer_team_read') {
       teamModels.add(body.model)
+      if (teamAnswers) { teamHeld++; teamAnswers.out(teamHeld, asked.buyer_research_turn ?? 0); await teamAnswers.until; teamHeld-- }
       const lines = String(body.prompt).split('=== company ').slice(1).map(block => `person | ${block.split(':')[0]} | Dana Whitlock | Owner | ${/dana@[\w.-]+/.exec(block)![0]}`)
       return Response.json({ text: lines.join('\n'), model: body.model, usage: { input_tokens: 1, output_tokens: 1 } })
     }
@@ -241,6 +244,27 @@ test('a lead whose research named the person the team read checked takes their p
   const confirmed = stopped.result.leads.filter(l => l.person === 'Dana Whitlock' && kept.has(l.domain!))
   assert.ok(confirmed.length >= 1, `confirmed leads with a team read: ${confirmed.length}`)
   for (const l of confirmed) assert.deepEqual([l.email, l.email_source_url], [`dana@${l.domain}`, kept.get(l.domain!)], l.company)
+})
+
+// #2607, dazl.ai 2026-12-24: a list search of 40 companies ended two minutes after its research, reading team pages three at a
+// time while the gateway's other slots stood idle. The read asks only into slots the search's research does not hold, and once
+// its research is over, into every slot.
+test('once the research is done, the team read asks as many questions at once as the gateway has slots', async () => {
+  let most = 0, researchAtMost = -1, release = () => {}
+  const until = new Promise<void>(resolve => { release = resolve })
+  // A read that never holds that many would wait for ever: after twenty seconds its answers are let go and it fails below.
+  const fallback = setTimeout(() => release(), 20_000)
+  try {
+    const sites = 40
+    const got = await search('Slot Town, Ontario, Canada', { team: true, teamSites: sites, teamAnswers: { until, out: (held, research) => {
+      most = Math.max(most, held)
+      if (held === GATEWAY_SLOTS) { researchAtMost = research; release() }
+    } } })
+    assert.equal(most, GATEWAY_SLOTS, `${most} team read questions were out at once`)
+    assert.equal(researchAtMost, got.asked.buyer_research_turn, 'the read took every slot only once the research had asked its last question')
+    assert.equal(got.teamSaved.length, sites, 'every listed site was read')
+    assert.ok(got.researched.size >= 30, `the research went on beside the read: ${got.researched.size}`)
+  } finally { clearTimeout(fallback) }
 })
 
 // Searches that die mid-run (#2259): the search renews its lease (deps.onProgress) at each step of its research, and once that is

@@ -24,7 +24,17 @@ export function expandBuyerQueries(base:string[],types:string[],location:string,
   `${type} ${place} (news OR opening OR expansion)`,
   `${type} ${place} (team OR staff OR leadership) contact`,
  ]})
- return [...new Set([...base,...lanes])].slice(0,max)
+ // #2608: five lanes were too few for a plan naming one kind of buyer, which ran out of searches with its budget unspent. These
+ // evidence lanes come after every kind's first lanes, so a plan of many kinds keeps all of those within max.
+ const evidence=categories.flatMap((type,i)=>{const place=searchPlace(location,i);return [
+  `${type} ${place}`,
+  `${type} ${place} "about us"`,
+  `${type} ${place} (announces OR announced OR launches)`,
+  `${type} ${place} (customers OR clients OR "case study")`,
+  `${type} ${place} ("open roles" OR "open positions" OR "we are hiring")`,
+  `${type} ${place} (raised OR funding OR acquired OR partnership)`,
+ ]})
+ return [...new Set([...base,...lanes,...evidence])].slice(0,max)
 }
 const headers={'User-Agent':'Dazl/1.0 (+https://dazl.ai)','Accept':'application/json'}
 // Where a named place is, anywhere in the world: OpenStreetMap's first answer, its boundary included, one request a second.

@@ -312,12 +312,13 @@ const addressFits = (local: string, name: string) => nameSpellings(name).some(pa
 // Names may be printed given-name first or surname first. Words the address does not spell must not occur in lower-case prose:
 // "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
 const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+// A comma inside prose ("Northshire, Alex is ...") is not a surname-first directory label.
+// Keep reversed labels at the end, before punctuation or another capitalised field.
+const commaInProse = (source: string, p: { end: number; reversed?: true }) => !!p.reversed && /^\s+\p{Ll}/u.test(source.slice(p.end))
 // Readings that share words with the buyer's own printed name ("Contact Müller, Jörg") are not someone else.
 const otherPeople = (source: string, buyer: string, explicitLabel = false) => {
   const people = printedPeople(source), buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
-  // A comma inside prose ("Northshire, Alex is ...") is not a surname-first directory label.
-  // Keep reversed labels at the end, before punctuation or another capitalised field.
-  return people.filter(p => !(p.reversed && !explicitLabel && /^\s+\p{Ll}/u.test(source.slice(p.end))) && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
+  return people.filter(p => !(!explicitLabel && commaInProse(source, p)) && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
 }
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
@@ -335,19 +336,47 @@ function anotherNameBefore(text: string, buyer: string, email: string): boolean 
   return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
     named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
 }
+// Where the text prints the buyer's whole name, every word in order. Two words of a longer name ("Dana Ruiz" in "Dana Ruiz Moreno")
+// are not the whole name, yet they are the buyer, not someone else.
+function wholeNamePlaces(source: string, buyer: string): { start: number; end: number }[] {
+  const words = buyer.normalize('NFC').match(/[\p{L}\p{M}]+/gu) ?? []
+  if (words.length < 2) return []
+  // Spaces, a hyphen or an apostrophe between the words, or an initial's full stop; never an address's own dana.ruiz@ or dana-ruiz@,
+  // nor the start of a longer double-barrelled name ("Dana Ruiz-Lee" is someone else).
+  const name = new RegExp(`(?<![\\p{L}\\p{M}])${words.join('(?:[^\\S\\n]+|[-‐’\'][^\\S\\n]*|\\.[^\\S\\n]+)')}(?![\\p{L}\\p{M}@]|[-‐][\\p{L}\\p{M}])`, 'giu')
+  return [...source.matchAll(name)].map(m => ({ start: m.index, end: m.index + m[0].length }))
+}
 export function otherPersonFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
   const fits = (name: string) => addressFits(local, name)
   const people = printedPeople(source)
-  const buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  const buyerAt = [...people.filter(p => p.names.some(n => samePerson(buyer, n))), ...wholeNamePlaces(source, buyer)]
+  // A page calls the buyer by their given name after a heading or a title ("Meet Dana", "Work With Dana"), and that reads the given
+  // name as a surname. When the address spells nothing but that word, the page writes the words before it in lower case too
+  // ("meet", "with") and prose runs on from the reading, they are page words, not someone's entry. Lee Dana, whose given name the
+  // page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
+  const mailbox = local.split('+')[0].replace(/[._-]/g, ''), given = new Set(nameSpellings(buyer).map(parts => parts[0])), lower = lowerWords(source)
+  const givenAsSurname = (name: string) => given.has(mailbox) && nameSpellings(name).every(parts => !nameBound(local, parts.join(' ')) || (parts.length >= 2 && parts.at(-1) === mailbox))
+    && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
+  // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
+  const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
+  // Prose runs on from the reading along its own line: three lower-case words in a row ("Work With Dana and her team are"), never a
+  // field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@") nor a role or contact line below a name.
+  const prose = (line: string) => !/^[^\S\n]*[,:;|(–—-]/u.test(line) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(line)
+  // A comma reading inside a sentence ("As Head of Operations, Dana makes") follows lower-case words of that sentence; a "Lee, Dana"
+  // label opens its own line or sentence.
+  const midSentence = (at: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(Math.max(0, at - PERSON_BLOCK), at).split(/[.!?]\s|\n/).at(-1)!.replace(/[^\s@]+@[^\s@]+/g, ' '))
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
     if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
+    // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
+    if ((commaInProse(source, p) && midSentence(p.start)) || /['’]s$/u.test(p.first)) continue
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) return true
+    const pageWords = p.names.filter(fits).every(givenAsSurname) && prose(source.slice(p.end, after?.index).split('\n')[0])
+    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || pageWords) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] === email) return true
+    if (before?.[0] === email && !buyerBetween(before.index + email.length, p.start) && !pageWords) return true
   }
   return false
 }
