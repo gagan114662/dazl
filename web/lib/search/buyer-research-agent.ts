@@ -240,7 +240,7 @@ export async function qualifyCompany(company:string,pages:SeenPage[],context:{lo
  const offer={offer:context.offer,location:context.location,rival_kinds:context.rival_kinds?.length?context.rival_kinds:undefined}
  const request={customers_wanted:context.customer_kinds?.length?context.customer_kinds:undefined,brief:context.brief?.slice(0,600)}
  const graded=checkedQualification(company,read,await asked({offer:offer.offer,location:offer.location,...request,rival_kinds:offer.rival_kinds}),own)
- if(!graded||graded.verdict!=='MATCH'||graded.score<QUALIFY_BAR||(!request.customers_wanted&&!request.brief))return graded
+ if(!graded||graded.verdict!=='MATCH'||graded.score<QUALIFY_BAR||!context.offer?.trim()||(!request.customers_wanted&&!request.brief))return graded
  // #2609: beside the kinds the request names, the model grades every one of them a buyer, even of an offer worded for another kind
  // of customer (the owner's test: MATCH 95 to 97; asked on the offer alone, NO 10). A company that passed is asked once more on the
  // offer alone, and only a NO backed by its page overrules the pass: the request still narrows, it never makes a buyer.

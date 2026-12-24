@@ -9,7 +9,7 @@ import type { WhyNow } from '@/lib/scan/why-now'
 export function WhyNowLine({ w, children }: { w: WhyNow; children?: ReactNode }) {
   return <div data-testid="why-now">
     <p className="mt-3 text-xs flex flex-wrap gap-2 items-center">
-      {w.kind && <span className="pill pill-mint" data-testid="why-now-kind">{w.kind}</span>}
+      {w.kind && <><span className="pill pill-mint" data-testid="why-now-kind">{w.kind}</span><span className="sr-only"> · </span></>}
       <span className="pill pill-plain" data-testid="why-now-score">{w.score}</span>
     </p>
     <p className="mt-2 font-semibold text-[15px] leading-snug break-words" data-testid="why-now-claim">{plainResearchText(w.claim) ?? 'The event details need checking.'}</p>

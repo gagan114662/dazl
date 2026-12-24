@@ -13,7 +13,7 @@ import * as plain from '../app/app/leads/plain-research-text.ts'
 import { HIRING_UNPROVEN, whyNow, type WhyNowLead } from '../lib/scan/why-now.ts'
 
 const hiringSearch = 'Series A SaaS startups in Toronto that are hiring'
-const dentalSearch = 'dental clinics in Oakville, Ontario'
+const dentalSearch = 'local dental clinics'
 const base = { score: 65, fit: 4, intent: 3, source_kind: 'discover', published_at: null, event_date_proof: null, signal_kind: null }
 // Dated funding news, read off the page itself and graded by the qualify step.
 const seriesB: WhyNowLead = {
@@ -59,6 +59,8 @@ test('#2609 a search that asked for hiring says so on a lead with no job posting
   assert.deepEqual(whyNow(seriesA, hiringSearch).missing, [HIRING_UNPROVEN])
   const posting = { ...seriesA, signal: 'The company is hiring a Senior Account Executive, posted 2026-11-30.', signal_kind: 'hiring', event_date: '2026-11-30', day_verified: true }
   assert.deepEqual([whyNow(posting, hiringSearch).kind, whyNow(posting, hiringSearch).missing], ['Hiring', []])
+  const postLanguage = { ...seriesA, signal: 'The posting asks for someone to own the outbound pipeline from day one.', signal_kind: 'open_role_language' }
+  assert.deepEqual([whyNow(postLanguage, hiringSearch).kind, whyNow(postLanguage, hiringSearch).missing], ['Hiring', []])
   assert.deepEqual(whyNow(seriesB, 'Series A SaaS startups in Toronto that are not hiring').missing, [])
 })
 
@@ -81,7 +83,7 @@ test('#2609 the panel line shows the reason, a link to its proof page, its date,
   assert.match(html, /<a [^>]*href="https:\/\/www\.saas-one\.example\/blog\/series-b"[^>]*>(?:<svg[^]*?<\/svg>)?Proof: saas-one\.example<\/a>/)
   assert.match(html, /data-testid="why-now-date">(?:<svg[^]*?<\/svg>)?Date seen on the source page: 17 Nov 2026</)
   assert.match(html, /website check/)
-  assert.match(html, /data-testid="why-now-missing">You asked for companies that are hiring\. No job posting was found for this one\.</)
+  assert.match(html, /data-testid="why-now-missing">You asked for companies that are hiring\. The reason shown here is not a job posting\.</)
   const undated = render(whyNow(seriesA, null))
   assert.doesNotMatch(undated, /why-now-kind|why-now-missing/)
   assert.match(undated, /data-testid="why-now-date">(?:<svg[^]*?<\/svg>)?No dated source</)

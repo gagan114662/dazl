@@ -24,11 +24,12 @@ export interface WhyNow {
   missing: string[]
 }
 
-export const HIRING_UNPROVEN = 'You asked for companies that are hiring. No job posting was found for this one.'
+export const HIRING_UNPROVEN = 'You asked for companies that are hiring. The reason shown here is not a job posting.'
 const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', other_event: 'Company event' }
 
 function kindOf(l: WhyNowLead): string | null {
-  if (isHiringTrigger(l.signal, l.signal_kind) || l.event_date_proof === 'ats_structured') return HOT_SIGNAL_LABEL.hiring
+  // open_role_language is read from a job post (lib/scan/score.ts), so it is a posting too.
+  if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
   const hot = hotSignalKind(l.signal)
   return hot ? HOT_SIGNAL_LABEL[hot] : null
