@@ -97,6 +97,7 @@ for (const reading of [false, true]) test(`#2037 Follow-ups says automatic follo
   assert.match(page, /Automatic follow-ups are not available during the beta: you write and send every reply yourself\./)
   assert.doesNotMatch(page, /Turn on the follow-ups switch/)
   assert.doesNotMatch(page, /They are off right now/)
+  assert.doesNotMatch(page, /3 and 5 days after the last activity|A new reply from them stops the sequence/)
   assert.doesNotMatch(page, /A sequence starts when someone replies/)
 })
 
@@ -105,6 +106,7 @@ test('#2037 where automatic follow-ups are available, Follow-ups still asks for 
   const page = followupsPage(await followupOverview(sqliteDb(db), TENANT, { flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, now: NOW }))
   assert.match(page, /Turn on the follow-ups switch in Settings to start automatic follow-ups\./)
   assert.match(page, /They are off right now\./)
+  assert.match(page, /3 and 5 days after the last activity\. A new reply from them stops the sequence\./)
   assert.doesNotMatch(page, /not available during the beta/)
 })
 
