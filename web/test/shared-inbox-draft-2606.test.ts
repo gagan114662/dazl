@@ -4,13 +4,15 @@
 // dental search saved (a co-owner named on the team page, the inbox the home page prints, a qualification read on the clinic's own
 // site), with the clinic, the person and the addresses replaced.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../lib/connectors/store.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverEmailLabel, discoverLikelyEmail, discoverLikelyReady, discoverState, discoverStateBeforeRouting, LIKELY_EMAIL_LABEL } from '../lib/discover/card.ts'
 import { addressOfPerson } from '../lib/outreach/draft-copy.ts'
-import { createDraft } from '../lib/outreach/service.ts'
+import { withCopyOut } from '../lib/outreach/copy-out.ts'
+import { approve, approveBlockReason, copyOutBlockReason, createDraft, listMessages, markSentManually, OutreachError, saveSettings, sendBlockReason, sendMessage } from '../lib/outreach/service.ts'
 import { acceptedMailbox } from './helpers/mailbox-evidence.ts'
 
 const tenant = 'shared-inbox-workspace'
@@ -110,4 +112,66 @@ test('#2606 a draft to a shared inbox greets nobody by name', t => {
   assert.equal(m?.to_email, inboxAddress)
   assert.match(m?.body ?? '', /^Hi there,\n/)
   assert.doesNotMatch(m?.body ?? '', /Amira/)
+})
+
+// #1926 (a lead dazl says not to email must not have an approvable draft): a release before #2606 drafted this lead to the clinic's
+// inbox and counted it Ready. Its saved draft, written as that release wrote it, keeps its words and is not approved, copied out,
+// recorded as sent or sent. The person's own address and the likely address they asked for still go ahead.
+const savedDraft = (db: Database.Database, id: string, to: string, status: 'draft' | 'approved') => {
+  const subject = 'Same-day supplies for Maple Grove Dental'
+  const body = 'Hi Amira,\n\nAt Harbourline Supply we deliver dental supplies to clinics in Cedarford the same day.\n\nWould a short call next week help?'
+  // the approval as approve() stores it: the hash of the exact recipient and words
+  const approvedHash = status === 'approved' ? createHash('sha256').update(JSON.stringify([to, subject, body])).digest('hex') : null
+  db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, approved_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, tenant, leadId, to, subject, body, status, approvedHash)
+  return () => db.prepare('SELECT status, to_email, subject, body FROM outreach_messages WHERE id = ?').get(id)
+}
+const sender = (db: Database.Database) => saveSettings(db, tenant, { sender_name: 'Pat Example', postal_address: '100 Example Road, Exampletown EX 00000' })
+const refused = (code: string) => (e: unknown) => e instanceof OutreachError && e.code === code
+const inboxShapes: [string, Record<string, string>[], string][] = [
+  ['the info@ inbox the home page prints', [qualification, person, inbox], inboxAddress],
+  // #2251: the site prints one mailbox for several staff and in its footer, so it is the clinic's even though it spells her name
+  ['a mailbox printed for several staff and in the footer', [qualification, person, { ...inbox, value: `amira@${domain}` }], `amira@${domain}`],
+  // stored by a release before #1250, which kept a shared inbox under the plain published label
+  ['an info@ inbox stored under the older published label', [qualification, person, { ...inbox, label: 'published on a public page' }], inboxAddress],
+]
+
+for (const [shape, rows, to] of inboxShapes) {
+  test(`#1926 a draft saved before #2606 to ${shape} cannot be approved, and Outreach says why`, t => {
+    const db = storedLead(t, rows)
+    sender(db)
+    const id = 'c'.repeat(24)
+    const stored = savedDraft(db, id, to, 'draft')
+    const before = stored()
+    for (const copyOut of [false, true]) assert.equal(approveBlockReason(db, tenant, id, { skipAccount: true, copyOut }), 'lead_shared_inbox')
+    assert.throws(() => approve(db, tenant, id, false, { copyOut: true }), refused('lead_shared_inbox'))
+    assert.equal(listMessages(db, tenant).find(m => m.id === id)?.approval_hold, 'lead_shared_inbox')
+    assert.deepEqual(stored(), before)
+  })
+}
+
+test('#1926 an approved email to the clinic\'s info@ inbox from before #2606 is not copied out, recorded as sent or sent', async t => {
+  const db = storedLead(t, [qualification, person, inbox])
+  sender(db)
+  const id = 'd'.repeat(24)
+  const stored = savedDraft(db, id, inboxAddress, 'approved')
+  const before = stored()
+  assert.equal(copyOutBlockReason(db, tenant, id), 'lead_shared_inbox')
+  assert.deepEqual((await withCopyOut(db, tenant, listMessages(db, tenant))).messages.find(m => m.id === id)?.copy_out, { held: 'lead_shared_inbox' })
+  await assert.rejects(markSentManually(db, tenant, id, { wordsRev: 0 }), refused('lead_shared_inbox'))
+  assert.equal(sendBlockReason(db, tenant, id, { skipAccount: true }), 'lead_shared_inbox')
+  await assert.rejects(sendMessage(db, tenant, id), refused('lead_shared_inbox'))
+  assert.deepEqual(stored(), before)
+})
+
+test('#1926 a draft to the person\'s own address or to the likely address they asked for is not held as a shared inbox', t => {
+  const ownDb = storedLead(t, [qualification, person, inbox, own])
+  const ownDraft = createDraft(ownDb, tenant, leadId, 'Harbourline Supply', { manual: true })
+  assert.equal(approveBlockReason(ownDb, tenant, ownDraft, { skipAccount: true, copyOut: true }), null)
+
+  const likely = { connector: 'discover', kind: 'likely_email', value: `amira.haddad@${domain}`, label: LIKELY_EMAIL_LABEL, source_url: `https://www.${domain}/team` }
+  const likelyDb = storedLead(t, [qualification, { ...person, value: 'Amira Haddad, co-owner' }, inbox, likely])
+  likelyDb.prepare("UPDATE leads SET name = 'Amira Haddad' WHERE id = ?").run(leadId)
+  const likelyDraft = createDraft(likelyDb, tenant, leadId, 'Harbourline Supply', { manual: true, likely: true })
+  assert.equal(approveBlockReason(likelyDb, tenant, likelyDraft, { skipAccount: true, copyOut: true }), null)
 })

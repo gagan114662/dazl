@@ -9,6 +9,9 @@ import { createQueryJob } from '../lib/scan/store.ts'
 import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead, isShown } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 for (const fixture of [
   {

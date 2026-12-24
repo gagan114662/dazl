@@ -5,6 +5,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, world } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { SearchRoom } = await import('../lib/search/search-room.ts')
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')

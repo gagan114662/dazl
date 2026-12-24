@@ -9,6 +9,9 @@ import { parseLeads } from '../lib/discover/agent.ts'
 import { saveKey } from '../lib/llm/key-store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { createQueryJob } from '../lib/scan/store.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const lead = { company: 'Example Workshop', signal: 'Opening another venue', evidence_url: 'https://example.test/news' }
 const reply = JSON.stringify({ leads: [

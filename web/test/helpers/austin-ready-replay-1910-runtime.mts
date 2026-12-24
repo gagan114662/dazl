@@ -5,6 +5,9 @@ import { verifySyntheticReadyBuyer } from '../fixtures/synthetic-ready-buyer-191
 import { homeReady } from '../../lib/outreach/home-ready.ts'
 import { AUSTIN_JOB_ID, AUSTIN_LEADS, seedAustinJob } from '../fixtures/austin-0e6a919e.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
+import { publicDns } from './public-dns.ts'
+
+publicDns()
 
 const tenant = 'A'
 const now = Date.parse('2026-11-26T15:00:00Z') / 1000

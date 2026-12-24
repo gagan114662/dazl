@@ -4,6 +4,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, world } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 process.env.DAZL_SEARCH_RESEARCH_PARALLEL = '1'
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')

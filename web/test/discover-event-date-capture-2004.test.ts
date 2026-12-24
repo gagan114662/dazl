@@ -7,6 +7,9 @@ import { checkLead } from '../lib/discover/check.ts'
 import { discoverProofHold } from '../lib/discover/card.ts'
 import { hasDiscoveryEventDate } from '../lib/discover/timing.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T17:00:00Z')
 const fetchPage = (body: string) => (async () => new Response(body, { status: 200, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch

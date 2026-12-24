@@ -4,6 +4,9 @@ import { buyerNavigation, htmlToText } from '../lib/scan/fetch-page.ts'
 import { seenPage } from '../lib/search/hermes-search.ts'
 import { researchBuyer } from '../lib/search/buyer-research-agent.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // #2251: public French anchor shape and anonymised team wording; all identities are fictional.
 const home='https://example-atelier.example/', target='https://example-atelier.example/p/243#equipe'
