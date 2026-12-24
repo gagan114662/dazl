@@ -1214,7 +1214,7 @@ export default function LeadsClient() {
                   <h3>Why this matched</h3>
                   {/* #2609: what happened, when, the page that proves it and the score lead the section; the rationale follows it. */}
                   <WhyNowLine w={whyNow(l, audience)}><WebsiteProvenance lead={l} /></WhyNowLine>
-                  {(l.fit_rationale?.trim() || l.why?.trim()) && <p className="mt-2 text-[13px] leading-snug break-words" data-testid="card-why">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>}
+                  {(l.fit_rationale?.trim() || l.why?.trim()) && <p className="mt-2 text-[13px] leading-snug break-words">{plainResearchText(c.why) ?? 'The reason for this match still needs checking.'}</p>}
                   {timing && <p className="text-xs text-[var(--ink-2)] mt-1" data-testid="card-timing">{timing}</p>}
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}
                   {!l.quarantined_at && <p className="text-xs mt-2 flex flex-wrap gap-2 items-center" data-testid="account-brief">
