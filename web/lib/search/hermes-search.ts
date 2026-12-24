@@ -1,6 +1,6 @@
 /** Buyer-directed discovery. Model requests use the existing spend ledger;
  * search snippets are candidates, never fabricated checked-page evidence. */
-import {isShown,type CheckedLead} from '../discover/check.ts'
+import {companyOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from '../discover/public-sector-policy.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
@@ -175,6 +175,18 @@ const MAX_PROMPT_BYTES = 32000
 // the search host was never listening there (2026-12-14); a release env that names a dead address is refused at deploy.
 const SEARCH = process.env.HERMES_SEARCH_URL || 'http://127.0.0.1:18902'
 export interface HermesSearchResult { title: string; url: string; snippet: string; date?: string }
+// What the page a company was proposed on says of it, in the page's own words: the search result's snippet or title when it names
+// the company, else the first line of the page text the classifier read that names it (the sentence that does, when the line runs
+// long). Only words naming the company: a listing's result often names another company on it, whose details would read as this
+// one's. The classifier's signal is its own reason for proposing the company, so a held lead shows these instead
+// (lib/scan/runner.ts heldSourceWords).
+function sourceWords(company: string, url: string, indexed: HermesSearchResult | undefined, read: string | undefined): CheckedLead['indexed'] {
+  const flat = (text: string | undefined) => (text ?? '').replace(/\s+/g, ' ').trim()
+  const names = (text: string) => !!text && companyOnPage(company, text)
+  const line = (read ?? '').split('\n').map(flat).find(names)
+  const text = [indexed?.snippet, indexed?.title].map(flat).find(names) ?? (line && line.length > 300 ? line.split(/(?<=[.!?])\s+/).find(names) : line)
+  return text ? { url, text } : undefined
+}
 export interface HermesSearchResponse { [query: string]: HermesSearchResult[] }
 interface BuyerPlan { seller_category: string; buyer_types: string[]; buyer_contacts: string[]; location: string; search_queries: string[]; buyer_kind: 'organisations'|'individuals'|'both'; request_queries: string[]; rival_types: string[]; venues: Promise<Venue[]>; localCompanies?: boolean; genericFallback?: boolean; reading?: RequestReading }
 interface Candidate { entity?: unknown; company: string; evidence_url: string; signal: string; buyer_fit: boolean; is_competitor: boolean; competitive_relation:'end_buyer'|'same_category'|'close_substitute'|'unknown'; requested_kind?: unknown; sells_offer?: unknown }
@@ -1651,7 +1663,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (published.some(e=>sameWebsite(e.site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
       if (!name || excludedAccount(name,site) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { rejected.already_found=(rejected.already_found??0)+1; continue }
       seen.push({name,site})
-      leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
+      leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, indexed: sourceWords(name, c.evidence_url, indexedEvidence.get(c.evidence_url), evidence.snippet), person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
     tallyCuts(rejected)
     const ranked=await Promise.all(leads.map(async lead=>{
