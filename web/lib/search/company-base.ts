@@ -212,6 +212,8 @@ KINDS: ${JSON.stringify(samples.map(s => ({ kind: s.kind, businesses: s.business
   return prompt
 }
 
+const readable = (answer: unknown) => !!answer && typeof answer === 'object' && Array.isArray((answer as Record<string, unknown>).buyer_categories)
+
 export interface CompanySearch { query: string; offer?: string | null; location?: string | null; market?: Partial<SearchMarket>; skip?: string[]; exclude?: string[]; excludeSites?: (string | null | undefined)[] }
 
 /** The list for one search, or null when there is none to show: the host has no company data, the buyers are people, no place is stated, or no kind chosen is the customer asked for. */
@@ -244,10 +246,13 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   if (typeof body === 'string') return none(body)
   // #2672: the kind question judges a kind by its name alone, and a request for funded software companies took a kind whose first
   // businesses were IT service shops. Its choice is checked against the businesses the list puts first under each kind, the ones
-  // research takes and the page shows first. A kind none of whose businesses is among them cannot be checked and stays chosen.
+  // research takes and the page shows first. A kind none of whose businesses is among them cannot be checked and stays chosen, and
+  // so does every kind when the check fails or its answer is unreadable: the list is then the one the search had before the check.
   const samples = kindSamples(listed(body.rows), buyers, kinds.tree)
-  if (samples.length) {
-    const kept = new Set(chosenKinds(await deps.ask(kindsCheckPrompt(input, samples)), kinds.tree).buyers)
+  const answer = samples.length ? await deps.ask(kindsCheckPrompt(input, samples)).catch(error => { if (deps.signal?.aborted) throw error; return null }) : null
+  if (samples.length && !readable(answer)) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
+  if (readable(answer)) {
+    const kept = new Set(chosenKinds(answer, kinds.tree).buyers)
     const checked = buyers.filter(kind => kept.has(kind) || !samples.some(s => s.kind === kind))
     if (!checked.length) return none('no_kind_is_the_customer')
     if (checked.length < buyers.length) {

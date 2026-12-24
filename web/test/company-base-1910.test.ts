@@ -81,10 +81,11 @@ const business = (category: string, n: number) => ({ id: `${category}-${n}`, nam
   listed_email: null, listed_phone: null, address: null, city: 'Toronto', region: 'ON', country: 'CA', locations: 1, sources: ['meta'], site: null, team: null })
 const saasRows = [...Array.from({ length: 40 }, (_, i) => business('information_technology_company', i + 1)), ...Array.from({ length: 12 }, (_, i) => business('software_development', i + 1))]
 
-// first: how many of its rows the search host sends with a list (FOR_RESEARCH in company-base.ts asks it for 400).
-async function findChecked(answers: unknown[], first = 400) {
+// answers: the model's answer to each question in turn, or what it does instead. first: how many of its rows the search host sends
+// with a list (FOR_RESEARCH in company-base.ts asks it for 400).
+async function findChecked(answers: unknown[], { first = 400, signal = undefined as AbortSignal | undefined } = {}) {
   const asked: string[] = [], hostAsked: string[][] = []
-  const got = await quiet(() => findCompanies(SAAS, { ask: async prompt => { asked.push(prompt); return answers[asked.length - 1] }, fetch: async (url, init) => {
+  const got = await quiet(() => findCompanies(SAAS, { signal, ask: async prompt => { asked.push(prompt); const a = answers[asked.length - 1]; return typeof a === 'function' ? a() : a }, fetch: async (url, init) => {
     const u = new URL(String(url))
     if (u.hostname.includes('nominatim')) return Response.json([place])
     if (u.pathname === '/companies/categories') return Response.json({ release: '2026-12-16.0', tree: SAAS_TREE })
@@ -116,15 +117,23 @@ test('no list is shown when no chosen kind is the customer asked for, and a kept
   const none = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }])
   assert.equal(none.got, null)
   assert.equal(none.hostAsked.length, 1)
-  const unreadable = await findChecked([chosenLive, 'not an answer'])
-  assert.equal(unreadable.got, null, 'an answer that is not a choice keeps no kind')
   const kept = await findChecked([chosenLive, chosenLive])
   assert.deepEqual(kept.hostAsked, [chosenLive.buyer_categories])
   assert.equal(kept.got!.list.total, saasRows.length)
 })
 
+test('a check that fails or answers what is not a choice leaves the list as chosen, and a stopped search stays stopped (#2672)', async () => {
+  for (const answer of ['not an answer', { buyer_categories: 'software_development' }, () => { throw new Error('model_response_invalid') }]) {
+    const { got, hostAsked } = await findChecked([chosenLive, answer])
+    assert.deepEqual(hostAsked, [chosenLive.buyer_categories])
+    assert.deepEqual(got!.list.kinds, chosenLive.buyer_categories)
+  }
+  const stop = new AbortController()
+  await assert.rejects(findChecked([chosenLive, () => { stop.abort(); throw new Error('search_stopped') }], { signal: stop.signal }), /search_stopped/)
+})
+
 test('a kind none of whose businesses the host sent with the list stays chosen, as it cannot be checked (#2672)', async () => {
-  const { got, asked, hostAsked } = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }], 40)
+  const { got, asked, hostAsked } = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }], { first: 40 })
   assert.deepEqual(JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]).map((s: { kind: string }) => s.kind), ['information_technology_company'])
   assert.deepEqual(hostAsked, [chosenLive.buyer_categories, ['software_development']])
   assert.equal(got!.list.total, 12)
