@@ -1641,30 +1641,35 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const theirs=new Set([...countriesOf(text),...cityCountriesOf(name,evidence)])
       return theirs.size>0&&!planCountries.some(c=>theirs.has(c))&&placeAgreement(text,[plan.location],name)==='mismatch'
     }
+    // The website and reason of each company sorting cuts, kept as one step of the search's trace: a host, never a name or page text.
+    const cutCompanies:{host:string|null;reason:string}[]=[]
+    const noteCut=(url:unknown,reason:string)=>{let host:string|null=null;try{host=new URL(String(url)).hostname.toLowerCase()}catch{/* no address */}cutCompanies.push({host,reason})}
+    const cut=(url:unknown,reason:string)=>{rejected[reason]=(rejected[reason]??0)+1;noteCut(url,reason)}
     for (const raw of candidates) {
       if(leads.length>=100)break
       if (!raw || typeof raw !== 'object') continue
       const c = raw as Candidate
-      if (typeof c.company !== 'string' || typeof c.signal !== 'string' || !byUrl.has(c.evidence_url)) { sorting.off_list++; continue }
+      if (typeof c.company !== 'string' || typeof c.signal !== 'string' || !byUrl.has(c.evidence_url)) { sorting.off_list++; noteCut(c.evidence_url,'off_list'); continue }
       // why a proposed company goes no further is counted, so the search's own record shows where its numbers went
-      if (!endBuyer(c, plan.buyer_types)) { rejected.not_end_buyer=(rejected.not_end_buyer??0)+1; continue }
-      if (c.buyer_fit !== true) { rejected.not_a_fit=(rejected.not_a_fit??0)+1; continue }
+      if (!endBuyer(c, plan.buyer_types)) { cut(c.evidence_url,'not_end_buyer'); continue }
+      if (c.buyer_fit !== true) { cut(c.evidence_url,'not_a_fit'); continue }
       const name = organisationName(c.company.trim()), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
       const refused=candidateRejection(name,c.signal,evidence,c.entity,plan.location)
-      if (refused) { rejected[refused]=(rejected[refused]??0)+1; continue }
+      if (refused) { cut(c.evidence_url,refused); continue }
       // The page itself puts this organisation somewhere else (another country, state or same-named town) and never in the place
       // searched: it goes no further. Research would only rule it out later, a slot and minutes per company (Kraków search,
       // 2026-12-15: a US plumbing list filled the queue). A page that names no place at all is left to the rest of the checks.
-      if (placeElsewhere(name,evidence)) { rejected.location_mismatch=(rejected.location_mismatch??0)+1; continue }
+      if (placeElsewhere(name,evidence)) { cut(c.evidence_url,'location_mismatch'); continue }
       const site = sourceIdentity(c.evidence_url)
-      if (duplicate(name,site)) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
+      if (duplicate(name,site)) { cut(c.evidence_url,'duplicate'); continue }
       // A page of a website already established as another lead's own is a unit of that organisation, not a second lead.
-      if (published.some(e=>sameWebsite(e.site,c.evidence_url))) { rejected.duplicate=(rejected.duplicate??0)+1; continue }
-      if (!name || excludedAccount(name,site) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { rejected.already_found=(rejected.already_found??0)+1; continue }
+      if (published.some(e=>sameWebsite(e.site,c.evidence_url))) { cut(c.evidence_url,'duplicate'); continue }
+      if (!name || excludedAccount(name,site) || (!agentMode&&!`${evidence.title} ${evidence.snippet}`.toLowerCase().includes(key))) { cut(c.evidence_url,'already_found'); continue }
       seen.push({name,site})
       leads.push({ company: name, domain: null, signal: c.signal, signal_date: null, evidence_url: c.evidence_url, evidence_quote: null, indexed: sourceWords(name, c.evidence_url, indexedEvidence.get(c.evidence_url), evidence.snippet), person: null, title: null, person_source_url: null, linkedin_url: null, email: null, email_source_url: null, confidence: 'medium', why: c.signal, proof: evidence.title.toLowerCase().includes(key) ? 'listed' : 'unseen', proof_read_by: null, quote_on_page: false, signal_seen: false, claim_lacks: [], date_on_page: false, page_age: null, date: null, date_source: null })
     }
+    if(cutCompanies.length)await traceStep('search','sorting',()=>({}),async()=>cutCompanies,decisions=>({decisions}))
     tallyCuts(rejected)
     const ranked=await Promise.all(leads.map(async lead=>{
       const page=await cache.get(lead.evidence_url),source=byUrl.get(lead.evidence_url)
