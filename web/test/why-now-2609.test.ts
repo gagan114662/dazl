@@ -54,14 +54,33 @@ test('#2609 an undated reason says no page dates it and still shows its stored g
   assert.deepEqual([site.kind, site.date, site.score, site.missing], [null, 'No dated source', 'Match score 96/100', []])
 })
 
-test('#2609 a search that asked for hiring says so on a lead with no job posting, and not on one with a posting', () => {
+// The review of #2620: hiring wording is not a job posting. The note reads only what the lead's stored records hold: a proof page that is a
+// posting, a day read from the posting's own board record, or a board row tied to this company that names a posting's page.
+const announcement: WhyNowLead = { ...seriesA, signal: "We're hiring across every team this year, so come build with us.", source_url: 'https://www.saas-three.example/blog/2027-plans' }
+const negated: WhyNowLead = { ...seriesA, signal: 'We are not hiring right now, but we will share news here when that changes.', source_url: 'https://www.saas-three.example/blog/update' }
+const boardPosting: WhyNowLead = { ...seriesA, signal: 'Posted a Senior Account Executive role, open since 30 Nov 2026.', source_url: 'https://jobs.ashbyhq.com/saas-three/6c1e9b0a-1d2f-4a8e-9b7c-2f4d5e6a7b8c' }
+const boardRow = { connector: 'signals:greenhouse-gtm', kind: 'hiring', value: 'Senior Account Executive - posted 2026-11-28', source_url: 'https://boards.greenhouse.io/saasone/jobs/4012345' }
+
+test('#2609 a search that asked for hiring notes each lead whose records hold no job posting, whatever its wording says', () => {
   assert.deepEqual(whyNow(seriesB, hiringSearch).missing, [HIRING_UNPROVEN])
   assert.deepEqual(whyNow(seriesA, hiringSearch).missing, [HIRING_UNPROVEN])
-  const posting = { ...seriesA, signal: 'The company is hiring a Senior Account Executive, posted 2026-11-30.', signal_kind: 'hiring', event_date: '2026-11-30', day_verified: true }
-  assert.deepEqual([whyNow(posting, hiringSearch).kind, whyNow(posting, hiringSearch).missing], ['Hiring', []])
+  assert.deepEqual([whyNow(announcement, hiringSearch).kind, whyNow(announcement, hiringSearch).missing], ['Hiring', [HIRING_UNPROVEN]], 'a hiring announcement is hiring news, not a posting')
+  assert.deepEqual([whyNow(negated, hiringSearch).kind, whyNow(negated, hiringSearch).missing], [null, [HIRING_UNPROVEN]], 'not hiring is neither hiring nor a posting')
+  const graded = { ...seriesA, signal: 'The company is hiring a Senior Account Executive.', signal_kind: 'hiring' }
+  assert.deepEqual([whyNow(graded, hiringSearch).kind, whyNow(graded, hiringSearch).missing], ['Hiring', [HIRING_UNPROVEN]], 'a hiring grade on a news page')
   const postLanguage = { ...seriesA, signal: 'The posting asks for someone to own the outbound pipeline from day one.', signal_kind: 'open_role_language' }
-  assert.deepEqual([whyNow(postLanguage, hiringSearch).kind, whyNow(postLanguage, hiringSearch).missing], ['Hiring', []])
-  assert.deepEqual(whyNow(seriesB, 'Series A SaaS startups in Toronto that are not hiring').missing, [])
+  assert.deepEqual([whyNow(postLanguage, hiringSearch).kind, whyNow(postLanguage, hiringSearch).missing], ['Hiring', [HIRING_UNPROVEN]], 'a grade naming a posting nobody saved')
+  assert.deepEqual(whyNow({ ...seriesB, enrichments: [...seriesB.enrichments!, { ...boardRow, value: `Unconfirmed: ${boardRow.value}` }] }, hiringSearch).missing, [HIRING_UNPROVEN], 'a board nobody tied to this company')
+  assert.deepEqual(whyNow({ ...seriesB, enrichments: [{ ...boardRow, source_url: '' }] }, hiringSearch).missing, [HIRING_UNPROVEN], 'a row with no posting page')
+  assert.deepEqual(whyNow(announcement, 'Series A SaaS startups in Toronto that are not hiring').missing, [])
+})
+
+test('#2609 a job posting in the lead\'s records lifts the note: its proof page, the board record that dates it, or a board row for the company', () => {
+  assert.deepEqual([whyNow(boardPosting, hiringSearch).kind, whyNow(boardPosting, hiringSearch).missing], ['Hiring', []], 'the proof page is a posting on a job board')
+  const embedded = { ...boardPosting, source_url: 'https://www.saas-three.example/join-us?gh_jid=4012345', event_date: '2026-11-30', event_date_proof: 'ats_structured', day_verified: true }
+  assert.deepEqual([whyNow(embedded, hiringSearch).kind, whyNow(embedded, hiringSearch).missing], ['Hiring', []], "the day was read from the posting's own board record")
+  const funded = { ...seriesB, enrichments: [...seriesB.enrichments!, boardRow] }
+  assert.deepEqual([whyNow(funded, hiringSearch).kind, whyNow(funded, hiringSearch).missing], ['Funding', []], 'funding news beside a posting the board check saved')
 })
 
 function load(file: string, modules: Record<string, unknown> = {}) {
@@ -83,7 +102,7 @@ test('#2609 the panel line shows the reason, a link to its proof page, its date,
   assert.match(html, /<a [^>]*href="https:\/\/www\.saas-one\.example\/blog\/series-b"[^>]*>(?:<svg[^]*?<\/svg>)?Proof: saas-one\.example<\/a>/)
   assert.match(html, /data-testid="why-now-date">(?:<svg[^]*?<\/svg>)?Date seen on the source page: 17 Nov 2026</)
   assert.match(html, /website check/)
-  assert.match(html, /data-testid="why-now-missing">You asked for companies that are hiring\. The reason shown here is not a job posting\.</)
+  assert.match(html, /data-testid="why-now-missing">You asked for companies that are hiring\. No job posting is on file for this lead\.</)
   const undated = render(whyNow(seriesA, null))
   assert.doesNotMatch(undated, /why-now-kind|why-now-missing/)
   assert.match(undated, /data-testid="why-now-date">(?:<svg[^]*?<\/svg>)?No dated source</)
