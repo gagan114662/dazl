@@ -608,31 +608,41 @@ test('a chain outlet whose head office buys the offer stays refused when the fir
  assert.equal(away.contact_research?.reason,'outside_service_area');assert.notEqual(away.proof,'confirmed')
 })
 
-// #1719: the first search a new account is offered writes the buyer's size into the request ("Offices, 1-10 employees in ..."),
+// #1719: the first search a new account is offered writes the buyer's size into the request ("Offices, 1-10 employees, <town>"),
 // not into the offer, so a range the request states must rule out an organisation far larger than it, as one in the offer does.
-test('an organisation far larger than a staff-size range the request states is refused, as for one the offer states (#1719)',async()=>{
- const large={...page,text:page.text+' Buyer Offices is a provincial body with 4,000 staff in 60 locations.'}
- // A model that follows its brief: it holds the organisation to a staff-size range only when the research prompt's sentence about
- // size names the part of SELLER that states it, and it counts people being hired as a range only when the prompt does not say otherwise.
- const run=(offer:string,brief:string)=>researchBuyer!(seed,{location:'Oakville',offer,roles:['Office Manager'],brief},{
-  search:async()=>[],read:async u=>u===url?large:null,mx:async()=>true,publish:()=>{},
-  ask:async prompt=>{
-   const said=/When the ([\w ]+?) states a staff-size range, judge the whole organisation/.exec(prompt);assert.ok(said,'the research prompt says when a staff-size range is judged')
-   const word=/a stated staff count outside the range is (\w+)/.exec(prompt)?.[1];assert.ok(word,'the research prompt names the word for an organisation outside the range')
-   const seller=JSON.parse(/\nSELLER: (.*)\n/.exec(prompt)![1]) as Record<string,unknown>
-   const hiringIsNotSize=/people (?:it is )?hiring[^.]* is not a staff-size range/.test(prompt)
-   const ranges=said[1].split(/ or |, /).map(part=>String(seller[part.replace(/^the /,'')]??''))
-    .flatMap(text=>[...text.matchAll(/(?:(\w+)[\s,]+)?\b\d+-\d+ (?:employees|staff)\b/g)].filter(m=>!(hiringIsNotSize&&m[1]==='hiring')))
-   return {action:'finish',record:{...record,competitive_relation:ranges.length?word:'end_buyer'}}
-  }})
- const offered=await run('Office bakery catering for offices of 1-10 employees','Offices in Oakville')
- assert.equal(offered.contact_research?.reason,'buyer_fit_not_established','a range the offer states');assert.notEqual(offered.proof,'confirmed')
- const requested=await run('Office bakery catering','Offices, 1-10 employees in Oakville')
- assert.equal(requested.contact_research?.reason,'buyer_fit_not_established','a range the request states');assert.notEqual(requested.proof,'confirmed')
- // Neither states one: nothing excludes it for size.
- assert.equal((await run('Office bakery catering','Offices in Oakville')).proof,'confirmed')
+test('an organisation outside a staff-size range the request states is refused, as for one the offer states (#1719)',async()=>{
+ const {SKIP_LABEL}=await import('../lib/scan/brief-parts.ts')
+ const own='Buyer Offices runs an Oakville office.'
+ // A model that follows its brief: it compares the staff count the page states with each range that the research prompt's
+ // sentence about size names a part of SELLER for, leaving out what that prompt says is not a staff-size range.
+ const run=(offer:string,brief:string,staff:string)=>{
+  const sized={...page,text:'Buyer Offices. Dana Ruiz, Office Manager. dana.ruiz@buyer.example. '+own+' Buyer Offices has '+staff+' staff.'}
+  return researchBuyer!(seed,{location:'Oakville',offer,roles:['Office Manager'],brief},{
+   search:async()=>[],read:async u=>u===url?sized:null,mx:async()=>true,publish:()=>{},
+   ask:async prompt=>{
+    const said=/When the ([\w ]+?) states a staff-size range, judge the whole organisation/.exec(prompt);assert.ok(said,'the research prompt says when a staff-size range is judged')
+    const word=/a stated staff count outside the range is (\w+)/.exec(prompt)?.[1];assert.ok(word,'the research prompt names the word for an organisation outside the range')
+    const seller=JSON.parse(/\nSELLER: (.*)\n/.exec(prompt)![1]) as Record<string,unknown>
+    const count=Number(/has ([\d,]+) staff/.exec(prompt.split('SOURCES READ OR OBSERVED: ')[1].split('\n')[0])?.[1].replace(/,/g,''))
+    assert.ok(count>0,'the page read states its staff count')
+    const hiringIsNotSize=/How many people it is hiring[^.]* is not a staff-size range/.test(prompt)
+    const skipped=/neither is a size the brief gives after "([^"]+)"/.exec(prompt)?.[1]
+    const ranges=said[1].split(/ or |, /).map(part=>String(seller[part.replace(/^the /,'')]??'')).map(text=>skipped?text.split(skipped)[0]:text)
+     .flatMap(text=>[...text.matchAll(/(?:(\w+)[\s,]+)?\b(\d+)-(\d+) (?:employees|staff)\b/g)].filter(m=>!(hiringIsNotSize&&m[1]==='hiring')))
+    const outside=ranges.some(m=>count<Number(m[2])||count>Number(m[3]))
+    return {action:'finish',record:{...record,evidence_quote:own,signal:own,why:own,competitive_relation:outside?word:'end_buyer'}}
+   }})
+ }
+ const offered=await run('Office bakery catering for offices of 1-10 employees','Offices in Oakville','4,000')
+ assert.equal(offered.contact_research?.reason,'buyer_fit_not_established','far larger than a range the offer states');assert.notEqual(offered.proof,'confirmed')
+ const requested=await run('Office bakery catering','Offices, 1-10 employees, Oakville','4,000')
+ assert.equal(requested.contact_research?.reason,'buyer_fit_not_established','far larger than a range the request states');assert.notEqual(requested.proof,'confirmed')
+ assert.equal((await run('Office bakery catering','Offices, 1-10 employees, Oakville','6')).proof,'confirmed','inside the range the request states')
+ assert.equal((await run('Office bakery catering','Offices in Oakville','4,000')).proof,'confirmed','no range stated: nothing excludes it for size')
  // How many people it is hiring is the event asked for, not the size of the organisation.
- assert.equal((await run('Office bakery catering','Offices hiring 5-10 staff in Oakville')).proof,'confirmed')
+ assert.equal((await run('Office bakery catering','Offices hiring 5-10 staff in Oakville','4,000')).proof,'confirmed','a hiring count is not a range')
+ // A size the request says to skip is not the size it asks for.
+ assert.equal((await run('Office bakery catering','Offices in Oakville. '+SKIP_LABEL+'offices with 500-1000 employees','6')).proof,'confirmed','a size to skip is not a range')
 })
 
 test('the website of an organisation found on a directory is picked from search results only when its address is made of the organisation\'s own name words',async()=>{
