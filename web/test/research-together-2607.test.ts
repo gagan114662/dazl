@@ -22,13 +22,17 @@ const seed = (domain: string | null = null) => ({ company: 'Harbour Offices', do
 const record = { company: 'Harbour Offices', domain: null, person: null, title: null, person_source_url: null, email: null, email_source_url: null, evidence_url: listing, evidence_quote: said, signal: said, why: said, competitive_relation: 'end_buyer', status: 'not_publicly_found' }
 const fitRecord = (r: Record<string, unknown>) => ({ action: 'finish', queries: null, url: null, domain: null, record: { competitive_relation: null, located_in: null, area: null, primary_business_quote: null, ...r } })
 const match = { sells: 'office work', sells_to: 'businesses', verdict: 'MATCH', score: 90, deciding_quote: said }
-// An answer arrives on a later turn of the event loop, as a model's does.
-const later = <T>(value: T | (() => T)) => new Promise<T>((resolve, reject) => setImmediate(() => { try { resolve(typeof value === 'function' ? (value as () => T)() : value) } catch (e) { reject(e) } }))
+// An answer arrives some turns of the event loop later (one unless given), as a model's does.
+const later = <T>(value: () => T, turns = 1): Promise<T> => new Promise<T>((resolve, reject) => setImmediate(() => {
+  if (turns > 1) later(value, turns - 1).then(resolve, reject)
+  else try { resolve(value()) } catch (e) { reject(e) }
+}))
 
-// One company researched with the given fit and qualify answers. events: each question as it was asked and answered, in order.
-// fit: the fit answer, or the error the fit question fails with.
-function research(o: { fit: Record<string, unknown> | Error; qualify?: (prompt: string) => unknown; spare?: () => boolean; pages?: Record<string, string>; domain?: string | null; outOfBudget?: ResearchDeps['outOfBudget'] }) {
-  const events: string[] = [], qualifyPrompts: string[] = []
+// One company researched with the given fit and qualify answers. events: each question as it was asked and answered, in order,
+// then done or failed. fit: the fit answer, or the error the fit question fails with; site: the error the look at its own website
+// fails with; fitTurns and qualifyTurns: how many turns of the event loop each answer takes.
+function research(o: { fit: Record<string, unknown> | Error; qualify?: (prompt: string) => unknown; spare?: () => boolean; pages?: Record<string, string>; domain?: string | null; outOfBudget?: ResearchDeps['outOfBudget']; site?: Error; fitTurns?: number; qualifyTurns?: number; events?: string[] }) {
+  const events = o.events ?? [], qualifyPrompts: string[] = []
   let turns = 0
   const pages = o.pages ?? { [listing]: said }
   const lead = researchBuyer(seed(o.domain ?? null), context, {
@@ -39,17 +43,22 @@ function research(o: { fit: Record<string, unknown> | Error; qualify?: (prompt: 
     fitCheck: async (prompt: string) => {
       const kind = prompt.startsWith('Decide two things') ? 'fit' : 'site'
       events.push(kind + ' asked')
-      return later(() => { events.push(kind + ' answered'); if (kind === 'fit' && o.fit instanceof Error) throw o.fit; return kind === 'fit' ? o.fit : fitRecord({ area: 'in_named_place', located_in: 'Oakville', primary_business_quote: pages[`https://${site}/`] }) })
+      return later(() => {
+        events.push(kind + ' answered')
+        if (kind === 'fit' && o.fit instanceof Error) throw o.fit
+        if (kind === 'site' && o.site) throw o.site
+        return kind === 'fit' ? o.fit : fitRecord({ area: 'in_named_place', located_in: 'Oakville', primary_business_quote: pages[`https://${site}/`] })
+      }, kind === 'fit' ? o.fitTurns : 1)
     },
     qualify: async (prompt: string) => {
       qualifyPrompts.push(prompt)
       events.push('qualify asked')
-      return later(() => { events.push('qualify answered'); return (o.qualify ?? (() => match))(prompt) })
+      return later(() => { events.push('qualify answered'); return (o.qualify ?? (() => match))(prompt) }, o.qualifyTurns)
     },
     ...(o.spare ? { spare: o.spare } : {}),
     ...(o.outOfBudget ? { outOfBudget: o.outOfBudget } : {}),
   })
-  return lead.then(lead => { events.push('done'); return { lead, events, turns, qualifyPrompts } })
+  return lead.then(lead => { events.push('done'); return { lead, events, turns, qualifyPrompts } }, e => { events.push('failed'); throw e })
 }
 const pagesIn = (prompt: string) => (JSON.parse(prompt.split('\nPAGES: ')[1]) as { url: string }[]).map(p => p.url)
 const inBuyer = fitRecord({ competitive_relation: 'end_buyer', area: 'in_named_place', located_in: 'Oakville' })
@@ -81,6 +90,11 @@ test('#2607 a company the fit answer rules out ends on it: the qualify question 
   assert.equal(together.lead.contact_research?.reason, inTurn.lead.contact_research?.reason)
   assert.notEqual(together.lead.proof, 'confirmed')
   assert.deepEqual(together.events, ['fit asked', 'qualify asked', 'fit answered', 'qualify answered', 'done'])
+  // A graded answer that passes before the fit answer arrives asks nothing more until the fit answer is in.
+  const gradedFirst = await research({ fit: competes, spare: () => true, fitTurns: 3 })
+  assert.deepEqual(gradedFirst.events, ['fit asked', 'qualify asked', 'qualify answered', 'fit answered', 'done'])
+  assert.equal(gradedFirst.qualifyPrompts.length, 1)
+  assert.equal(gradedFirst.lead.contact_research?.reason, inTurn.lead.contact_research?.reason)
 })
 
 test('#2607 a failure in a qualify answer that is not read is never lost', async () => {
@@ -96,18 +110,22 @@ test('#2607 a failure in a qualify answer that is not read is never lost', async
   await assert.rejects(research({ fit: competes, spare: () => true, qualify: fail('accounting_uncertain') }), /accounting_uncertain/)
 })
 
-test('#2607 a fit question that fails waits for the qualify question out, and an unreadable fit answer changes nothing', async () => {
+test('#2607 a fit question or website look that fails waits for the qualify question out, and an unreadable fit answer changes nothing', async () => {
   // A spending refusal of the fit question stops the company as before, once the qualify question beside it is answered.
   const refusal = new Error('spend_refused:scan_spend_cap')
   const events: string[] = []
-  const lead = researchBuyer(seed(), context, {
-    search: async () => [], mx: async () => true, read: async u => u === listing ? { url: u, title: 'Harbour Offices', page_age: null, text: said } : null,
-    publish: () => {}, ask: async () => ({ action: 'finish', record }), spare: () => true,
-    fitCheck: async () => { events.push('fit asked'); return later(() => { events.push('fit answered'); throw refusal }) },
-    qualify: async () => { events.push('qualify asked'); return later(() => later(() => { events.push('qualify answered'); return match })) },
-  })
-  await assert.rejects(lead.then(() => events.push('done'), e => { events.push('failed'); throw e }), /spend_refused/)
+  await assert.rejects(research({ fit: refusal, spare: () => true, qualifyTurns: 2, events }), /spend_refused/)
   assert.deepEqual(events, ['fit asked', 'qualify asked', 'fit answered', 'qualify answered', 'failed'])
+  // The same when the look at its own website fails.
+  const pages = { [listing]: said.replace('in Oakville', 'in Burlington') + ' Visit us at 12 Main Street, Burlington.', [`https://${site}/`]: 'Harbour Offices runs its main office in Oakville, Ontario for forty staff.' }
+  const away = fitRecord({ competitive_relation: 'end_buyer', area: 'elsewhere', located_in: 'Burlington' })
+  const looked: string[] = []
+  await assert.rejects(research({ fit: away, site: refusal, pages, domain: site, spare: () => true, qualifyTurns: 6, events: looked }), /spend_refused/)
+  assert.deepEqual(looked, ['fit asked', 'qualify asked', 'fit answered', 'site asked', 'site answered', 'qualify answered', 'failed'])
+  // A spending refusal in the qualify answer reaches the search even when the fit question failed some other way.
+  const heard: unknown[] = []
+  await assert.rejects(research({ fit: new Error('accounting_uncertain'), spare: () => true, qualify: () => { throw refusal }, outOfBudget: e => { heard.push(e); return true } }), /accounting_uncertain/)
+  assert.deepEqual(heard, [refusal])
   // An unreadable fit answer leaves the question unanswered: the early qualify answer is the one read, and the lead is the same.
   const unreadable = new Error('model_response_invalid')
   const together = await research({ fit: unreadable, spare: () => true }), inTurn = await research({ fit: unreadable, spare: () => false })
@@ -177,4 +195,40 @@ test('#2607 in a search a qualify question is asked early only into a slot the g
     assert.equal(proven.length, parallel, 'every company is a proven lead')
     assert.deepEqual(proven.map(l => [l.qualification?.verdict, l.qualification?.score]), proven.map(() => ['MATCH', 90]), 'every company was qualified')
   } finally { clearTimeout(fallback); globalThis.fetch = real }
+})
+
+test('#2607 once a fit answer rules a company out, the search asks no more qualify questions early', async () => {
+  const real = globalThis.fetch
+  const companies = 6, parallel = 2
+  // The first company to ask its fit question is ruled out by it, as a rival; every other one is a buyer. A fit answer takes twenty
+  // turns of the event loop, longer than a qualify question asked beside it takes to arrive.
+  const fitOrder: string[] = [], fitAnswered = new Set<string>(), early = new Set<string>()
+  const w = world({ companies, flatPlan: true })
+  const answer = (value: unknown) => Response.json({ text: JSON.stringify(value), model: CODEX_MODEL, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const u = new URL(String(input))
+    if (u.pathname === '/health') return Response.json({ ...CONTRACT, codex_test: true, qualify: 'v1' })
+    const b = u.hostname === 'hermes.fixture.test' ? JSON.parse(String(init?.body)) as { prompt: string; response_kind: string } : null
+    const company = b?.prompt.includes('\nORGANISATION: ') ? JSON.parse(b.prompt.split('\nORGANISATION: ')[1].split('\n')[0]) as string : null
+    const own = `${company} operates an Oakville office for forty staff.`
+    if (company && b!.prompt.startsWith('Decide two things')) {
+      fitOrder.push(company)
+      await later(() => fitAnswered.add(company), 20)
+      return answer(fitRecord(fitOrder[0] === company ? { competitive_relation: 'same_category', primary_business_quote: own } : { competitive_relation: 'end_buyer', area: 'not_stated' }))
+    }
+    if (company && b!.response_kind === 'buyer_qualify') {
+      if (!fitAnswered.has(company)) early.add(company)
+      return answer({ ...match, deciding_quote: own })
+    }
+    return w.fetch(input as string, init)
+  }) as typeof fetch
+  try {
+    const r = await withEnv({ DAZL_BUYER_FIT_CHECK: undefined, DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_RESEARCH_PARALLEL: String(parallel) }, () =>
+      withChatgptTest('private', () => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage }))))
+    assert.equal(r.stop, 'end_turn', r.note ?? '')
+    assert.equal(fitOrder.length, companies, 'every company was researched')
+    assert.ok(early.has(fitOrder[0]), 'the company ruled out had asked its qualify question early')
+    assert.deepEqual([...early].filter(c => !fitOrder.slice(0, parallel).includes(c)), [], 'no company started after it asked early')
+    assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, companies - 1, 'every other company is a proven lead')
+  } finally { globalThis.fetch = real }
 })
