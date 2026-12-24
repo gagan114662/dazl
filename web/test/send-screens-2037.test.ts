@@ -67,8 +67,8 @@ function renderClient(file: string, states: unknown[], modules: Record<string, u
   return renderToStaticMarkup(createElement(exports.default)).replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
 }
 
-const followupsPage = (data: unknown) => renderClient('../app/app/follow-ups/followups-client.tsx',
-  [{ data, deadline: null }, false, '', [], [], ''], {
+const followupsPage = (data: unknown, error = '') => renderClient('../app/app/follow-ups/followups-client.tsx',
+  [data == null ? null : { data, deadline: null }, false, error, [], [], ''], {
     'next/link': { default: ({ href, children }: { href: string; children: ReactNode }) => createElement('a', { href }, children) },
     '../gmail-gate': { default: () => createElement('p', null, 'Connect Gmail') },
     '@/lib/auth-google-explainer': authExplainer, '@/lib/focus-refresh': {},
@@ -90,6 +90,14 @@ const sequencesSection = (data: unknown) => renderClient('../app/app/outreach/se
     '@/lib/ops/scheduler-copy': schedulerCopy, '@/lib/gmail/notice': gmailNotice, '@/lib/outreach/followup-wait-copy': followupWaitCopy,
   })
 
+// Before availability is known, neither loading nor a failed overview may promise automatic sending.
+for (const error of ['', 'Could not load follow-ups']) test(`#2037 Follow-ups makes no automation promise before an overview loads (${error || 'loading'})`, () => {
+  const page = followupsPage(null, error)
+  assert.doesNotMatch(page, /3 and 5 days after the last activity|A new reply from them stops the sequence|Automatic follow-ups only go/)
+  assert.doesNotMatch(page, /They are off right now|Turn on the follow-ups switch/)
+  if (error) assert.match(page, /Could not load follow-ups/)
+})
+
 // Settings (Replies) gives the beta sentence whether or not the account reads replies, so Follow-ups does too.
 for (const reading of [false, true]) test(`#2037 Follow-ups says automatic follow-ups are not available during the beta, not to turn on a switch (reply reading ${reading ? 'on' : 'off'})`, async () => {
   const db = sendOnlyWorkspace(reading)
@@ -97,6 +105,7 @@ for (const reading of [false, true]) test(`#2037 Follow-ups says automatic follo
   assert.match(page, /Automatic follow-ups are not available during the beta: you write and send every reply yourself\./)
   assert.doesNotMatch(page, /Turn on the follow-ups switch/)
   assert.doesNotMatch(page, /They are off right now/)
+  assert.doesNotMatch(page, /3 and 5 days after the last activity|A new reply from them stops the sequence/)
   assert.doesNotMatch(page, /A sequence starts when someone replies/)
 })
 
@@ -105,6 +114,7 @@ test('#2037 where automatic follow-ups are available, Follow-ups still asks for 
   const page = followupsPage(await followupOverview(sqliteDb(db), TENANT, { flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, now: NOW }))
   assert.match(page, /Turn on the follow-ups switch in Settings to start automatic follow-ups\./)
   assert.match(page, /They are off right now\./)
+  assert.match(page, /3 and 5 days after the last activity\. A new reply from them stops the sequence\./)
   assert.doesNotMatch(page, /not available during the beta/)
 })
 
