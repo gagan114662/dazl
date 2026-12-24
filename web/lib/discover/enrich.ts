@@ -351,24 +351,27 @@ export function otherPersonFits(text: string, buyer: string, email: string): boo
   const people = printedPeople(source)
   const buyerAt = [...people.filter(p => p.names.some(n => samePerson(buyer, n))), ...wholeNamePlaces(source, buyer)]
   // A page calls the buyer by their given name after a heading or a title ("Meet Dana", "Work With Dana"), and that reads the given
-  // name as a surname. When the address spells nothing but that word and the page writes the words before it in lower case too
-  // ("meet", "with"), they are page words, not someone's given name: the same rule anotherNameFits keeps. Lee Dana, whose given
-  // name the page never writes in lower case, is still someone else.
+  // name as a surname. When the address spells nothing but that word, the page writes the words before it in lower case too
+  // ("meet", "with") and prose stands between the reading and the address, they are page words, not someone's entry. Lee Dana,
+  // whose given name the page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
   const mailbox = local.split('+')[0].replace(/[._-]/g, ''), given = new Set(nameSpellings(buyer).map(parts => parts[0])), lower = lowerWords(source)
   const givenAsSurname = (name: string) => given.has(mailbox) && nameSpellings(name).every(parts => !nameBound(local, parts.join(' ')) || (parts.length >= 2 && parts.at(-1) === mailbox))
     && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
   // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
   const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
+  const proseBetween = (from: number, to: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(from, to))
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
     if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
     // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
-    if (commaInProse(source, p) || /['’]s$/u.test(p.first) || p.names.filter(fits).every(givenAsSurname)) continue
+    if (commaInProse(source, p) || /['’]s$/u.test(p.first)) continue
+    const pageWords = p.names.filter(fits).every(givenAsSurname)
+    const notTheirs = (from: number, to: number) => buyerBetween(from, to) || (pageWords && proseBetween(from, to))
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) { if (buyerBetween(p.end, after.index)) continue; return true }
+    if (after?.[0] === email) { if (notTheirs(p.end, after.index)) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] === email && !buyerBetween(before.index + email.length, p.start)) return true
+    if (before?.[0] === email && !notTheirs(before.index + email.length, p.start)) return true
   }
   return false
 }

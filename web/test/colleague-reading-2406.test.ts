@@ -13,7 +13,7 @@ const at = '@ruiz-realty.example'
 test('#2406: page words beside the buyer\'s given name are not a second person who owns their address', () => {
   const buyerOwn: [string, string, string][] = [
     // A heading or a call to action right before the given name reads that name as a surname; the page writes those words in lower
-    // case elsewhere.
+    // case elsewhere, and prose stands between them and the address.
     ['a heading before the given name', 'Dana Ruiz', `Dana Ruiz REALTOR® Lakeside. View Listings Meet Dana A patient agent who knows every street in town. Book a call to meet in person. Email dana${at}`],
     ['a call to action before the given name', 'Dana Ruiz', `Dana Ruiz, Broker. dana${at} The Friendliest Team to Work With Dana and her team made our first purchase easy, and we would gladly work with them again.`],
     // Prose with a comma before the given name is not a surname-first directory label.
@@ -38,6 +38,9 @@ test('#2406: a colleague the page names still keeps their address from the buyer
     ['the colleague\'s entry ends nearer the address than the buyer\'s', `Dana Lee, Accountant. Dana Ruiz, Office Manager. Dana Lee: dana${at}`],
     ['a surname-first directory label', `Ruiz, Dana | Office Manager\nLee, Dana | Accountant | dana${at}`],
     ['an address printed above the colleague\'s name', `Dana Ruiz Office Manager dana.ruiz${at}\ndana${at} Dana Lee Accountant`],
+    // A colleague surnamed with the buyer's given name: their own given name may be an everyday word, yet their entry holds the address.
+    ['a colleague\'s given name the page also writes in lower case', `Dana Ruiz, Office Manager. We will reply within a day. Our team: Will Dana dana${at}`],
+    ['a colleague\'s given name the page never writes in lower case, then prose', `Dana Ruiz, Office Manager. Our accountant is Lee Dana. Book a call about your return: dana${at}`],
   ]
   for (const [what, page] of colleague) assert.equal(otherPersonFits(page, 'Dana Ruiz', `dana${at}`), true, what)
   // The same surname and an initial that fits them both.
