@@ -11,9 +11,10 @@ const OLD = NOW - 40 * DAY, IN = NOW - 5 * DAY
 
 async function seed(db: Db) {
   for (const [id, user] of [['j'.repeat(24), 'A'], ['k'.repeat(24), 'B']]) await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, created_at) VALUES (?, ?, 'x', 'test', 'test', 'running', ?)", [id, user, IN])
+  const SIGNAL: Record<string, string> = { hiring: 'hiring an SDR', raised_funding: 'closed a seed round' }
   const lead = (id: string, job: string, kind: string | null, created: number, quarantined = false) => db.run(
-    "INSERT INTO leads (id, scan_job_id, company, signal, source_url, signal_kind, created_at, quarantined_at) VALUES (?, ?, ?, 'hiring an SDR', 'https://news.example/a', ?, ?, ?)",
-    [id, job, `Co ${id}`, kind, created, quarantined ? IN : null])
+    "INSERT INTO leads (id, scan_job_id, company, signal, source_url, signal_kind, created_at, quarantined_at) VALUES (?, ?, ?, ?, 'https://news.example/a', ?, ?, ?)",
+    [id, job, `Co ${id}`, kind ? SIGNAL[kind] : 'a regional freight broker', kind, created, quarantined ? IN : null])
   const J = 'j'.repeat(24), K = 'k'.repeat(24)
   await lead('a1', J, 'hiring', IN); await lead('a2', J, 'hiring', IN); await lead('a3', J, 'raised_funding', IN)
   await lead('a4', J, 'raised_funding', OLD)            // found before the window: not a new lead (its email still counts if sent in the window)
@@ -49,14 +50,14 @@ bothEngines('#1040: the last 30 days - new leads, contacted, replied, interested
   // m1 said yes, then wrote again ('other'): its deciding reply is not positive, so it is not interested (the Inbox agrees)
   assert.deepEqual(r.tiles, { leads: 4, contacted: 5, replied: 2, interested: 0 })
   assert.deepEqual(r.by_signal.map(s => [s.signal, s.leads, s.contacted, s.replied]),
-    [['hiring', 2, 3, 1], ['raised_funding', 1, 2, 1], ['unknown', 1, 0, 0]])
+    [['Hiring', 2, 3, 1], ['Funding', 1, 2, 1], ['unknown', 1, 0, 0]])
   for (const k of ['leads', 'contacted', 'replied'] as const) assert.equal(r.by_signal.reduce((n, s) => n + (s[k] ?? 0), 0), r.tiles[k], `by signal adds up to the ${k} tile`)
   assert.equal(r.latest_leads.length, 4); assert.ok(r.latest_leads.every(l => l.company.startsWith('Co a')), 'only this tenant\'s leads')
   assert.deepEqual(r.latest_replies.map(x => [x.company, x.classification]), [['Co a1', 'other'], ['Co a3', 'negative'], ['Co a1', 'positive']], 'person-written replies to messages sent in the window only, newest first (same time: the newest gmail id first)')
   // another tenant sees only its own
   const otherTenant = await homeResults(db, 'B', NOW)
   assert.deepEqual(otherTenant.tiles, { leads: 1, contacted: 1, replied: 1, interested: 1 })
-  assert.deepEqual(otherTenant.by_signal.map(s => [s.signal, s.interested]), [['hiring', 1]])
+  assert.deepEqual(otherTenant.by_signal.map(s => [s.signal, s.interested]), [['Hiring', 1]])
   // a new workspace: zeros, empty lists
   const z = await homeResults(db, 'nobody', NOW)
   assert.deepEqual(z.tiles, { leads: 0, contacted: 0, replied: 0, interested: 0 }); assert.deepEqual([z.by_signal, z.latest_leads, z.latest_replies], [[], [], []])
@@ -81,7 +82,7 @@ bothEngines('#1040 round 2: Leads-page leads only (no poor fit, no test fixture)
   const r = await homeResults(db, 'A', NOW)
   assert.deepEqual(r.tiles, { leads: 5, contacted: 8, replied: 5, interested: 1 })
   assert.ok(!r.latest_leads.some(l => l.id === 'a10' || l.id === 'a11'), 'the latest leads are leads the Leads page shows')
-  assert.ok(!r.by_signal.some(s => s.signal === 'fixture_kind'), 'a test-fixture lead\'s send is never contacted'); assert.ok(!r.latest_replies.some(x => x.company === 'Co a18'))
+  assert.ok(!r.by_signal.some(s => s.signal === 'Fixture kind'), 'a test-fixture lead\'s send is never contacted'); assert.ok(!r.latest_replies.some(x => x.company === 'Co a18'))
   // the Interested tile opens /app/inbox?status=all&class=positive: the same deciding reply decides both
   const inbox = (await inboxPage(db, 'A', { status: 'all', classification: 'positive' })).threads.map(t => t.thread_id).sort()
   assert.deepEqual(inbox, ['t-m13', 't-m18', 't-m5', 't-m8'], 'm13 (the yes stands over the out-of-office); m18 to a test-fixture lead, m5 sent before the window and m8 a test send are Inbox-only')
@@ -107,7 +108,7 @@ bothEngines('#1040 round 3: Interested decides per Gmail thread like the Inbox; 
   const inbox = (await inboxPage(db, 'A', { status: 'all', classification: 'positive' })).threads.map(t => t.thread_id)
   assert.ok(inbox.includes('t-m15') && !inbox.includes('t-m16'), `the Inbox agrees: ${inbox}`)
   const b = await homeResults(db, 'B', NOW)
-  assert.deepEqual(b.by_signal.map(s => [s.signal, s.contacted]), [['hiring', 1], ['unknown', 1]], 'B\'s own lead keeps its type; the message to A\'s lead counts under no type')
+  assert.deepEqual(b.by_signal.map(s => [s.signal, s.contacted]), [['Hiring', 1], ['unknown', 1]], 'B\'s own lead keeps its type; the message to A\'s lead counts under no type')
   assert.ok(!b.latest_replies.some(x => x.company === 'Co a1'), 'A\'s company name never shows in B\'s replies')
   // reply reading off: replies to what was sent are unknown, not zero; a workspace that sent nothing still reads zero
   const off = await homeResults(db, 'A', NOW, false)
@@ -171,7 +172,7 @@ test('#1040 route: the real handler answers 401 / 503 / 200 no-store (child proc
 // customer's own text): most search leads were never graded (signal_kind and signals NULL), plus hiring-feed, CSV and manual
 // leads; the only sends in 30 days were a test send and a verification-fixture send (test flag 0, to a source_kind 'test' lead);
 // two replies with no matched send. Plus one real send to an ungraded search lead, with a reply, for the sends path.
-bothEngines('#1040 real-data shape: ungraded leads count under the channel that found them; fixture and test sends are not contacted', async ({ db }) => {
+bothEngines('#1040 real-data shape: an ungraded lead counts under the kind its signal names, else under the channel that found it; fixture and test sends are not contacted', async ({ db }) => {
   const J = 'r'.repeat(24), F = 'f'.repeat(24)
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status, created_at) VALUES (?, 'R', 'x', '(from request)', '-', 'companies looking for a new sales tool', 'running', ?)", [J, IN])
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, created_at) VALUES (?, 'R', 'x', 'test only', 'test only', 'running', ?)", [F, IN])
@@ -190,11 +191,41 @@ bothEngines('#1040 real-data shape: ungraded leads count under the channel that 
   const r = await homeResults(db, 'R', NOW)
   assert.deepEqual(r.tiles, { leads: 11, contacted: 1, replied: 1, interested: 0 })
   assert.deepEqual(r.by_signal.map(s => [signalLabel(s.signal), s.leads, s.contacted, s.replied]),
-    [['Search (signal type not graded)', 6, 1, 1], ['Hiring feed (signal type not graded)', 2, 0, 0], ['Hiring relevant role', 1, 0, 0], ['CSV import (signal type not graded)', 1, 0, 0], ['Added by you (signal type not graded)', 1, 0, 0]],
-    'the send to an ungraded search lead counts in that lead\'s row, not a separate one')
+    [['Hiring', 9, 1, 1], ['CSV import (signal type not graded)', 1, 0, 0], ['Added by you (signal type not graded)', 1, 0, 0]],
+    'search and hiring-feed leads that say hiring count as Hiring, with the send to one of them; the CSV and manual leads name no kind')
   for (const k of ['leads', 'contacted', 'replied'] as const) assert.equal(r.by_signal.reduce((n, x) => n + (x[k] ?? 0), 0), r.tiles[k], `adds up to the ${k} tile`)
   assert.ok(!r.by_signal.some(s => s.signal === 'unknown'), 'no lead of this account reads "No signal type": each has the channel that found it')
   assert.deepEqual(r.latest_replies.map(x => x.classification), ['other'], 'replies matched to no send are not results of a play; the matched one is')
+})
+
+// #1040 reopen ("All results land in one row"): in production nearly every shown lead comes from the discovery loop with no stored
+// type, so Home put them all in one row while each lead's panel named a kind. Home now counts each lead under its panel's kind
+// (lib/scan/why-now.ts). The wording is neutral and follows the shape of those leads; none is a real lead's own text.
+bothEngines('#1040 reopen: discovery leads with no stored type split by the kind their lead panel names, and still add up', async ({ db }) => {
+  const J = 'd'.repeat(24)
+  await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, query, status, created_at) VALUES (?, 'D', 'x', '(from request)', '-', 'logistics companies that could use a dispatch tool', 'running', ?)", [J, IN])
+  const lead = (id: string, signal: string, url: string, kind: string | null = null) => db.run(
+    "INSERT INTO leads (id, scan_job_id, company, signal, source_url, signal_kind, source_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, 'discover', ?)", [id, J, `Co ${id}`, signal, url, kind, IN])
+  await lead('d1', 'Actively hiring a dispatch coordinator for its second depot', 'https://co-d1.example/news')
+  await lead('d2', 'Operations coordinator', 'https://co-d2.example/careers/operations-coordinator')   // the proof page is a careers page
+  await lead('d3', 'Secured new financing to add a second warehouse', 'https://news.example/d3')
+  await lead('d4', 'Closed a seed round', 'https://news.example/d4', 'raised_funding')                 // the loop named the event
+  await lead('d5', 'Appointed a new head of operations', 'https://news.example/d5')
+  await lead('d6', 'Opened a new office in a second city', 'https://news.example/d6')
+  for (const id of ['d7', 'd8', 'd9']) await lead(id, 'Family-run freight broker with three depots and a small office team', `https://co-${id}.example/about`)
+  const msg = (id: string, leadId: string) => db.run("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, created_at, sent_at, test) VALUES (?, 'D', ?, 'x@co.example', 'Hello there', 'A short first email body for the test.', 'sent', ?, ?, 0)", [id, leadId, IN, IN])
+  await msg('s1', 'd1'); await msg('s2', 'd7')
+  await db.run("INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at, outreach_message_id) VALUES ('r1', 'D', 't-s1', NULL, 'p@co.example', 'hi', 'positive', ?, 's1')", [IN + DAY])
+  const r = await homeResults(db, 'D', NOW)
+  assert.deepEqual(r.tiles, { leads: 9, contacted: 2, replied: 1, interested: 1 })
+  assert.deepEqual(r.by_signal.map(s => [signalLabel(s.signal), s.leads, s.contacted, s.replied, s.interested]), [
+    ['Hiring', 2, 1, 1, 1],
+    ['Company match (signal type not graded)', 3, 1, 0, 0],
+    ['Funding', 2, 0, 0, 0],
+    ['New decision-maker', 1, 0, 0, 0],
+    ['New location or launch', 1, 0, 0, 0],
+  ], 'hiring by wording or by a careers page; funding by wording or by the stored event; the plain company descriptions stay one row, with their send')
+  for (const k of ['leads', 'contacted', 'replied', 'interested'] as const) assert.equal(r.by_signal.reduce((n, x) => n + (x[k] ?? 0), 0), r.tiles[k], `adds up to the ${k} tile`)
 })
 
 // #1040 follow-up (acceptance 2): Replied and Interested open the Inbox filtered to the threads they count (?sent_since)
@@ -263,7 +294,7 @@ bothEngines('#1040: Replied and Interested count reply threads - shared threads 
   assert.deepEqual((await list({ classification: 'positive' })).ids, ['T-a', 'T-shared']); assert.equal(r.tiles.interested, 2)
   assert.equal((await list({ classification: 'positive' })).total, 2, 'the tab total under the Interested filter is the interested threads')
   // each thread once, under the lead of its earliest counted send: T-shared under m30's lead (hiring), T-a and T-b under m32's (hiring)
-  assert.deepEqual(r.by_signal.map(s => [s.signal, s.contacted, s.replied]), [['hiring', 2, 3], ['raised_funding', 1, 0]])
+  assert.deepEqual(r.by_signal.map(s => [s.signal, s.contacted, s.replied]), [['Hiring', 2, 3], ['Funding', 1, 0]])
   assert.equal(r.by_signal.reduce((n, s) => n + (s.replied ?? 0), 0), r.tiles.replied, 'by signal adds up to the Replied tile')
 })
 

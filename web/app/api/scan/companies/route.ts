@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   const jobId = req.nextUrl.searchParams.get('job_id') ?? '', asked = req.nextUrl.searchParams.get('offset') ?? '0'
   const found = /^[a-f0-9]{24}$/.test(jobId) ? await readCompanyList(await getDb(), user.tenantId, jobId) : undefined
   if (!found) return tenantReadDenied('Not found')
-  if (!/^\d{1,6}$/.test(asked)) return NextResponse.json({ error: 'Bad offset' }, { status: 400 })
+  if (!/^\d{1,9}$/.test(asked)) return NextResponse.json({ error: 'Bad offset' }, { status: 400 })
   const { list, running } = found, offset = Number(asked)
   if (!list) return NextResponse.json({ list: null, running })
   const page = { list, running, offset, page_size: LIST_PAGE, attribution: LIST_ATTRIBUTION }
