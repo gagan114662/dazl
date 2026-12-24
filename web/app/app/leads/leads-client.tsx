@@ -1051,7 +1051,8 @@ export default function LeadsClient() {
         fetch(`/api/scan/jobs?before=${before}`).then(r => r.ok ? r.json() : null).catch(() => null),
         fetch(`/api/campaigns?view=history&before=${before}`, { signal: AbortSignal.timeout(20000) }).then(r => r.ok ? r.json() : null).catch(() => null),
       ])
-      if (read !== historyRead.current) return
+      // the list reloaded meanwhile: its own read sets the button; one that failed leaves it ready to try again, not loading
+      if (read !== historyRead.current) { setOlderJobs(state => state === 'loading' ? 'more' : state); return }
       if (!Array.isArray(j?.jobs)) { setOlderJobs('failed'); return }
       const older = j.jobs as JobSummary[]
       const current = Array.isArray(runs?.campaigns) ? new Map((runs.campaigns as CampaignRun[]).map(c => [c.id, c])) : null
