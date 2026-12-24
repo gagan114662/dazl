@@ -16,8 +16,8 @@ const PAGE = 'https://www.northwind.example/job/manager-of-customer-success/'
 const title = 'Manager of Customer Success - Northwind'
 const boilerplate = 'Northwind builds scheduling software for clinics across Canada.'
 const header = (day: string) => `${title} Date posted: ${day} Manager of Customer Success Toronto, ON Apply Now`
-const html = (day: string, { heading = `<h1>${title}</h1>`, extra = '' } = {}) => `<html><head><title>${title}</title></head><body>${heading}` +
-  `<p>Date posted: ${day}</p><h2>Manager of Customer Success</h2><p>Toronto, ON</p><a href="/apply">Apply Now</a>` +
+const html = (day: string, { heading = `<h1>${title}</h1>`, extra = '', after = '' } = {}) => `<html><head><title>${title}</title></head><body>${heading}` +
+  `<p>Date posted: ${day}</p><h2>Manager of Customer Success</h2><p>Toronto, ON</p><a href="/apply">Apply Now</a>${after}` +
   '<p>To apply, send your resume and a short note on your experience.</p>' +
   '<p>As our Manager of Customer Success, you will lead a small team that looks after the clinics we serve.</p>' +
   `<footer>${boilerplate}</footer>${extra}</body></html>`
@@ -44,6 +44,10 @@ test('#2004 a company job page with no typed posting takes its printed "Date pos
     [header('2026-12-10'), html('2026-12-10'), { evidence_url: 'https://jobs.example.test/job/manager-of-customer-success/' }, 'a page on another website'],
     [header('2026-12-10'), html('2026-12-10', { extra: typed('Contoso') }), {}, 'a page whose typed posting names another employer'],
     [header('2026-12-10'), html('2026-12-10'), { signal: 'Manager of Customer Success in Toronto' }, 'a claim of its own that the header is cited for'],
+    [`${title} Northwind opened a second office on 2026-12-10`, html('2026-12-10', { heading: `<h1>${title}</h1><p>Northwind opened a second office on 2026-12-10</p>` }), {},
+      'a line that goes on past the heading to another event'],
+    [`${header('2026-12-10')} Northwind raised its Series B in 2026`, html('2026-12-10', { after: '<p>Northwind raised its Series B in 2026</p>' }), {},
+      'a header line that goes on to a year'],
   ] as const) {
     const other = await checkLead(lead(quote, patch), [], fetchOf(body), 5000, NOW)
     assert.deepEqual([other.date, other.signal], [null, 'signal' in patch ? patch.signal : quote], why)

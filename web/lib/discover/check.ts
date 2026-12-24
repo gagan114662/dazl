@@ -755,15 +755,19 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
     }
   }
   // #2004: a company's own job page with no typed posting prints the title as its one heading and a single "Posted" day (judge reads
-  // only one). A claim that opens with that heading is the posting's own header, so the printed day is the posting's: the claim is
-  // restated as the posting. A line of the page's boilerplate never opens with its heading, and keeps no job day (#2250).
+  // only one). A claim that is that heading, alone or followed at once by its posted day, is the posting's own header, so the printed
+  // day is the posting's: the claim is restated as the posting. A line of the page's boilerplate never is, and keeps no job day
+  // (#2250); nor does a header line that goes on to a year, which may be another event's (a funding round, a founding).
   if (printedDay && bindMarkup && u && c.quote_on_page && c.signal_seen && quotedClaim(c) && !discoveryHiringSignal(c.signal) &&
       (!c.signal_date || c.signal_date === printedDay) && sameWebsite(c.domain, u.hostname) &&
       ![...jsonLdBodies(bindMarkup)].some(block => /JobPosting/.test(block))) {
     const headings = [...visibleHtml(bindMarkup).matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
     const heading = headings.length === 1 ? text(headings[0][1]).replace(/\s+/g, ' ').trim() : ''
-    const quote = fold(c.evidence_quote ?? ''), head = fold(heading)
-    if (head && (quote === head || quote.startsWith(head + ' '))) out = { ...out, signal: 'Job posting for ' + heading }
+    const quote = (c.evidence_quote ?? '').replace(/\s+/g, ' ').trim(), head = fold(heading), [day] = dateMentions(quote)
+    // fold leaves only letters, digits and spaces, so the heading is safe inside the pattern.
+    const header = !!head && (fold(quote) === head || (!!day && new RegExp(`^${head} (?:date )?posted(?: on)?$`, 'u').test(fold(quote.slice(0, day.index))) &&
+      !eventYears(quote.slice(day.end)).length))
+    if (header) out = { ...out, signal: 'Job posting for ' + heading }
   }
   if (metadata?.gone) return {
     ...c, proof: 'gone', quote_on_page: false, signal_seen: false, email: null, email_source_url: null,
