@@ -54,6 +54,9 @@ SCHEMAS = {
         'buyer_fit': {'type': 'boolean'}, 'is_competitor': {'type': 'boolean'},
         'competitive_relation': {'type': 'string', 'enum': ['end_buyer', 'same_category', 'close_substitute', 'unknown']},
         'entity': {'type': 'string', 'enum': ['single_organisation', 'directory_or_list', 'government_dataset', 'other']},
+        # #2608: whether it is one of the kinds the request asks for, and whether it itself sells what the offer sells
+        # (web/lib/search/end-buyer.ts).
+        'requested_kind': {'type': 'boolean'}, 'sells_offer': {'type': 'boolean'},
     })}}),
     'buyer_research_turn': object_schema({
         'action': {'type': 'string', 'enum': ['search', 'read', 'mx', 'finish']},

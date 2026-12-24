@@ -46,6 +46,7 @@ import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
 import {countriesIn,regionsIn,countryOfRegion,isCountryOrRegion} from '../scan/countries.ts'
 import {regionName,storedPlace} from '../scan/stored-placeholders.ts'
+import {endBuyer} from './end-buyer.ts'
 import {appointmentQuery,describesPeople,rolesIn,peopleQueries,combinePeopleQueries,peopleFrom,employerFitPrompt,fittingPeople,personLead,type ProfileLine} from './people-first.ts'
 import { requestAsksForCompanyEvent } from '../discover/company-event-plan.ts'
 import { requestAsksForHiring } from '../discover/hiring-role-plan.ts'
@@ -1381,7 +1382,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
           throw error
         }
         successfulBatches++;parsedCount+=group.length;sorting.batches++;sorting.proposed+=group.length
-        const fit=fittingPeople(reply,group),leads:CheckedLead[]=[],refused:Record<string,number>={}
+        const fit=fittingPeople(reply,group,plan.buyer_types),leads:CheckedLead[]=[],refused:Record<string,number>={}
         if(group.length>fit.length)refused.people_not_a_fit=group.length-fit.length
         for(const person of fit){
           const name=person.employer,site=sourceIdentity(person.url)
@@ -1535,11 +1536,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       if (!raw || typeof raw !== 'object') continue
       const c = raw as Candidate
       if (typeof c.company !== 'string' || typeof c.signal !== 'string' || !byUrl.has(c.evidence_url)) { sorting.off_list++; continue }
-      // #2608: live, an offer sold to the requested kind made the answer call that kind the seller's own category, so the two
-      // plain facts decide for it. A plan with no buyer kinds has nothing for requested_kind to name.
-      const requestedKind = plan.buyer_types.length > 0 && c.requested_kind === true && c.sells_offer === false
       // why a proposed company goes no further is counted, so the search's own record shows where its numbers went
-      if (!requestedKind && (c.is_competitor !== false || c.competitive_relation !== 'end_buyer')) { rejected.not_end_buyer=(rejected.not_end_buyer??0)+1; continue }
+      if (!endBuyer(c, plan.buyer_types)) { rejected.not_end_buyer=(rejected.not_end_buyer??0)+1; continue }
       if (c.buyer_fit !== true) { rejected.not_a_fit=(rejected.not_a_fit??0)+1; continue }
       const name = organisationName(c.company.trim()), key = name.toLowerCase(), evidence = byUrl.get(c.evidence_url)!
       // One real organisation, once: no list pages, datasets or scraps, and no second copy under a longer name.
