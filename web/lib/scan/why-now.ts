@@ -12,7 +12,7 @@ import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
 type StoredRow = { connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }
 export interface WhyNowLead {
-  signal: string; source_url: string; event_date: string | null; published_at?: string | null
+  signal: string; source_url: string; event_date: string | null; published_at?: string | null; timing_note?: string | null
   signal_kind?: string | null; event_date_proof?: string | null; day_verified?: boolean; window_missed?: boolean
   score: number; fit: number | null; intent?: number | null; source_kind?: string | null; qualification?: string | null
   enrichments?: ReadonlyArray<StoredRow> | null
@@ -97,7 +97,7 @@ export function whyNow(l: WhyNowLead, query?: string | null, readHiring?: boolea
   return {
     kind,
     claim: l.signal.replace(/\s+/g, ' ').trim(),
-    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
+    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true, timingNote: l.timing_note }),
     proof: { url: l.source_url, host },
     score: scoreOf(l),
     missing: (readHiring ?? requestAsksForHiring(query)) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
