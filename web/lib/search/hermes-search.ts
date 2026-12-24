@@ -1181,8 +1181,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const questionRoom = (found: boolean) => {
       const each = Math.max(QUESTIONS_PER_COMPANY, Math.ceil(researchQuestions.reduce((a, b) => a + b, 0) / (researchQuestions.length || 1)))
       let held = backlog * each
-      // The team read of the company list asks its own questions beside the research; they are not the research's.
-      const answeredSoFar = usage.requests - (stageUse.get(usage)?.buyer_team_read?.requests ?? 0)
       for (const asked of researching.values()) held += Math.max(each - asked(), 0)
       return Math.min(allowanceRoom(found, each, held), moneyRoom(each, held))
     }
