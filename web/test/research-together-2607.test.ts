@@ -26,7 +26,8 @@ const match = { sells: 'office work', sells_to: 'businesses', verdict: 'MATCH', 
 const later = <T>(value: T | (() => T)) => new Promise<T>((resolve, reject) => setImmediate(() => { try { resolve(typeof value === 'function' ? (value as () => T)() : value) } catch (e) { reject(e) } }))
 
 // One company researched with the given fit and qualify answers. events: each question as it was asked and answered, in order.
-function research(o: { fit: Record<string, unknown>; qualify?: (prompt: string) => unknown; spare?: () => boolean; pages?: Record<string, string>; domain?: string | null; outOfBudget?: ResearchDeps['outOfBudget'] }) {
+// fit: the fit answer, or the error the fit question fails with.
+function research(o: { fit: Record<string, unknown> | Error; qualify?: (prompt: string) => unknown; spare?: () => boolean; pages?: Record<string, string>; domain?: string | null; outOfBudget?: ResearchDeps['outOfBudget'] }) {
   const events: string[] = [], qualifyPrompts: string[] = []
   let turns = 0
   const pages = o.pages ?? { [listing]: said }
@@ -38,7 +39,7 @@ function research(o: { fit: Record<string, unknown>; qualify?: (prompt: string) 
     fitCheck: async (prompt: string) => {
       const kind = prompt.startsWith('Decide two things') ? 'fit' : 'site'
       events.push(kind + ' asked')
-      return later(() => { events.push(kind + ' answered'); return kind === 'fit' ? o.fit : fitRecord({ area: 'in_named_place', located_in: 'Oakville', primary_business_quote: pages[`https://${site}/`] }) })
+      return later(() => { events.push(kind + ' answered'); if (kind === 'fit' && o.fit instanceof Error) throw o.fit; return kind === 'fit' ? o.fit : fitRecord({ area: 'in_named_place', located_in: 'Oakville', primary_business_quote: pages[`https://${site}/`] }) })
     },
     qualify: async (prompt: string) => {
       qualifyPrompts.push(prompt)
@@ -93,6 +94,26 @@ test('#2607 a failure in a qualify answer that is not read is never lost', async
   // Any other failure (a charge that could not be read back) fails the company, as it does for a question asked in turn.
   await assert.rejects(research({ fit: competes, spare: () => true, qualify: fail('accounting_uncertain'), outOfBudget: () => false }), /accounting_uncertain/)
   await assert.rejects(research({ fit: competes, spare: () => true, qualify: fail('accounting_uncertain') }), /accounting_uncertain/)
+})
+
+test('#2607 a fit question that fails waits for the qualify question out, and an unreadable fit answer changes nothing', async () => {
+  // A spending refusal of the fit question stops the company as before, once the qualify question beside it is answered.
+  const refusal = new Error('spend_refused:scan_spend_cap')
+  const events: string[] = []
+  const lead = researchBuyer(seed(), context, {
+    search: async () => [], mx: async () => true, read: async u => u === listing ? { url: u, title: 'Harbour Offices', page_age: null, text: said } : null,
+    publish: () => {}, ask: async () => ({ action: 'finish', record }), spare: () => true,
+    fitCheck: async () => { events.push('fit asked'); return later(() => { events.push('fit answered'); throw refusal }) },
+    qualify: async () => { events.push('qualify asked'); return later(() => later(() => { events.push('qualify answered'); return match })) },
+  })
+  await assert.rejects(lead.then(() => events.push('done'), e => { events.push('failed'); throw e }), /spend_refused/)
+  assert.deepEqual(events, ['fit asked', 'qualify asked', 'fit answered', 'qualify answered', 'failed'])
+  // An unreadable fit answer leaves the question unanswered: the early qualify answer is the one read, and the lead is the same.
+  const unreadable = new Error('model_response_invalid')
+  const together = await research({ fit: unreadable, spare: () => true }), inTurn = await research({ fit: unreadable, spare: () => false })
+  assert.deepEqual(together.events.slice(0, 3), ['fit asked', 'qualify asked', 'fit answered'])
+  assert.deepEqual(together.lead, inTurn.lead)
+  assert.deepEqual([together.lead.proof, together.lead.qualification?.score, together.turns], ['confirmed', 90, 1])
 })
 
 test('#2607 when the look at its own website opens another of its pages, the company is qualified again on both', async () => {
