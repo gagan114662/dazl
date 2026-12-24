@@ -1,5 +1,5 @@
-// Whether a lead's reason is a job posting. Apart from timing-proof.ts because the lead card reads it in the browser,
-// and that file reaches node: modules.
+// Whether a discovery lead is a hiring lead, by its wording or by a proof page on a job board or a jobs or careers path. A careers
+// page lists roles in general, so this is not proof of one posting (why-now.ts reads that from the posting's own address).
 import { isHiringTrigger } from './scoreboard.ts'
 
 // isHiringTrigger reads "X is looking for a" as hiring. A posting's plural wording of the same claim ("The team at X are looking for a")
