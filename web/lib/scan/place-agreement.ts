@@ -387,6 +387,20 @@ const regionsAsked = (where: string[]): Region[] => { const ask = askOf(where); 
 // The whole United States: no US state is "another place" then.
 const US_COUNTRY = regionOf(Object.values(US_STATES)[0])?.country
 export const wholeUs = (where: string[]): boolean => regionsAsked(where).some(r => !r.state && r.country === US_COUNTRY)
+// A printed US address ("City, ST 12345") is in an asked city when the ask names that city and either gives it no region (a request
+// stored as the bare city) or one the address's state is inside. A same-name city in another state or country is not the asked one.
+// `city` may end with the street's last words when a page prints the street and the city on separate lines ("6th Street Austin"),
+// so the city is read from the end of it.
+export function addressInAskedCity(city: string, state: string, where: string[]): boolean {
+  const region = regionOf(US_STATES[state] ?? '')
+  if (!region) return false
+  const cities = askOf(where).cities
+  const words = plain(city).replace(SUFFIX, '').split(' ')
+  return words.some((_, i) => {
+    const asked = cities.get(words.slice(i).join(' '))
+    return asked === null || (asked !== undefined && inRegion(region, asked))
+  })
+}
 // State codes an address abroad also ends with as a country code ("Leipzig, DE", "Pune, IN"). They are read as the state only with a
 // US ZIP after them, or after a city known to be in the US.
 const alsoCountryCode = (code: string): boolean => code in US_STATES && countryFromField(code) !== null

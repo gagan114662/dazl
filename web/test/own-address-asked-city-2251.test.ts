@@ -1,0 +1,53 @@
+// Refs #2251: a hiring lead's own website must be read for its contact. A request that names a city and its state
+// ("in Lakeside, TX") is stored with the city alone, and the website read then took the agency's own footer address in that
+// very city (street and city on separate lines, "Lakeside, TX 75032") for an address elsewhere and refused the site, so the
+// lead kept no website and no contact.
+// Made-up companies and pages; their shapes follow a real job-board posting and the agency homepage it names.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import Database from 'better-sqlite3'
+import { crawlJob, ownAddressElsewhere, type Get } from '../lib/connectors/sitecrawl.ts'
+import { enrichmentsForLeads } from '../lib/connectors/store.ts'
+import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
+import { discoverContact } from '../lib/discover/card.ts'
+import { carryCrawledContact } from '../lib/scan/runner.ts'
+import { createQueryJob } from '../lib/scan/store.ts'
+
+const board = 'https://northlight-creative.jobs.example/'
+const origin = 'https://nlc.example', inbox = 'hello@nlc.example'
+const quote = 'Northlight Creative is an independent brand agency in Lakeside, Texas.'
+const footer = `<footer><p>Northlight HQ</p><p>48 Mill Street</p><p>Lakeside, TX 75032</p><a href="mailto:${inbox}">${inbox}</a></footer>`
+const posting = `<title>Careers at Northlight Creative</title><h1>Northlight Creative</h1><p>${quote}</p><h2>Account Director</h2>` +
+  `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Account Director',
+    datePosted: '2026-12-01', hiringOrganization: { '@type': 'Organization', name: 'Northlight Creative', sameAs: 'https://www.nlc.example/' } })}</script>`
+const home = `<title>Northlight Creative | Brand agency</title><h1>Northlight Creative</h1><p>We build brands people remember.</p>${footer}`
+const get: Get = async raw => {
+  const u = new URL(raw)
+  const body = raw === board ? posting : u.origin !== origin ? '' : u.pathname === '/robots.txt' ? 'User-agent: *\nAllow: /'
+    : u.pathname === '/' ? home : ''
+  return { status: body ? 200 : 404, body, finalUrl: raw }
+}
+
+test('#2251: an own website whose address is in the requested city is kept, and the inbox it prints reaches the card', async t => {
+  const db = new Database(':memory:')
+  t.after(() => db.close())
+  migrateAllSqlite(db)
+  const job = createQueryJob(db, 'owner', { query: 'Marketing agencies in Lakeside, TX that are hiring', seller: 'Recruiting for agencies' })
+  db.prepare("UPDATE scan_jobs SET status='running', attempts=1 WHERE id=?").run(job)
+  db.prepare("INSERT INTO leads (id,scan_job_id,company,source_kind,signal,source_url,evidence_excerpt,confidence,score) VALUES ('lead',?,'Northlight Creative','discover',?,?,?,90,80)")
+    .run(job, quote, board, quote)
+  await crawlJob(db, 'owner', job, { get, env: {}, gapMs: 0, companyFirstContacts: true })
+  const rows = (enrichmentsForLeads(db, 'owner', ['lead']).lead ?? []).filter(row => row.connector === 'sitecrawl')
+  assert.deepEqual(rows.filter(row => row.kind === 'contact_rejected').map(row => row.value), [], 'the agency’s own site is not refused')
+  assert.equal(db.prepare('SELECT company_domain FROM leads WHERE id = ?').pluck().get('lead'), 'nlc.example')
+  carryCrawledContact(db, 'owner', 'lead', null, () => false)
+  const card = discoverContact({ source_kind: 'discover', name: null, company_domain: 'nlc.example', enrichments: enrichmentsForLeads(db, 'owner', ['lead']).lead ?? [] })
+  assert.equal(card?.email?.address, inbox)
+  assert.equal(card?.companyInbox, true)
+})
+
+test('#2251: a site whose only address is in another city or another state stays a business elsewhere', () => {
+  assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Fairview, TX 75069', ['lakeside']), true, 'another city, and the request names no state')
+  assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Lakeside, MN 55001', ['Lakeside, TX']), true, 'the requested city’s name in another state')
+  assert.equal(ownAddressElsewhere('Northlight Creative, 21 Harbor Road, Lakeside, TX 75032', ['lakeside']), false, 'the requested city itself')
+})
