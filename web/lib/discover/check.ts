@@ -1,6 +1,6 @@
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { fetchPublicHtml } from '../net/public-fetch.ts'
-import { atsPostingRef } from '../sources/ats-posting.ts'
+import { atsPostingRef, type AtsRecord } from '../sources/ats-posting.ts'
 import { sameCompanyName } from '../connectors/free-site-finder.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
@@ -15,6 +15,7 @@ import { expiredPostingMarker } from '../scan/closed-job.ts'
 import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
+import { discoveryHiringSignal } from '../scan/hiring-lead.ts'
 import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
 import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
 
@@ -487,7 +488,7 @@ type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names
 function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null, quote: string | null = null, readAt: number | null = null) {
   const reads = readAt === null ? [now.getTime()] : [now.getTime(), readAt]
   let found: StructuredDay | null = null, postings = 0, rendered = false
-  let employer: string | null = null, postingTitle: string | null = null
+  let employer: string | null = null, postingTitle: string | null = null, postingText: string | null = null
   const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
   const visit = (value: unknown): void => {
@@ -502,6 +503,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       const name = org && typeof org === 'object' ? (org as Record<string, unknown>).name : null
       employer = typeof name === 'string' ? name : null
       postingTitle = typeof o.title === 'string' ? o.title : null
+      postingText = typeof o.description === 'string' ? o.description : null
     }
     const type = types.find(t => schemaRoot(t) === (hiringOnly ? 'JobPosting' : 'Article'))
     const field = hiringOnly ? 'datePosted' : 'datePublished'
@@ -547,7 +549,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
   const date = gone || found === null || articleDays.size > 1 || rendered || siteHome(pageUrl) ? null : { ...(found as StructuredDay), postings }
   return { date, gone, hasExpiredPosting: expired.length > 0,
-    sole: postings === 1 ? { employer, title: postingTitle } : null }
+    sole: postings === 1 ? { employer, title: postingTitle, description: postingText } : null }
 }
 // Whether a typed node's own url names the page being read: same host, same path (a trailing slash and a query or fragment do not matter).
 function namesThisPage(url: string | null, pageUrl: URL | null): boolean {
@@ -573,6 +575,18 @@ export function datesThisPosting(n: PostingIdentity, pageText: string, u: URL | 
   // page and print the title the page shows, so a rail node (another url, another title) never dates this lead.
   return n.postings === 1 ? names || printed : names && printed
 }
+// #2608 (a live search for funded software companies that are hiring): a posting is often cited by a sentence of its own
+// description ("You'll work with our sales team ..."), which names no title and no hiring verb, so the posting's day was
+// dropped as the day of a boilerplate claim. A quoted line of THIS posting's own text (its board record, or the description of the
+// page's sole JobPosting) belongs to the posting: the claim becomes the posting, and the posting's day dates it. A line that names a
+// day or a year may be about another event (a funding round, a founding), and keeps its own claim and no day.
+const ownPostingLine = (quote: string | null, postingText: string): boolean =>
+  !!quote && quoteOnPage(quote, postingText) && !dateMentions(quote).length && !eventYears(quote).length
+// The claim is the quoted line itself (the research path states it so), not a claim of its own that the line is cited for.
+const quotedClaim = (c: Pick<DiscoveredLead, 'signal' | 'evidence_quote'>): boolean =>
+  !!c.evidence_quote && c.signal.replace(/\s+/g, ' ').trim() === c.evidence_quote.replace(/\s+/g, ' ').trim()
+// A board record's own text, as the board's posting page shows it: its header, then its description (Greenhouse sends escaped HTML).
+const recordText = (r: AtsRecord): string => `${r.header || r.title}\n${r.html ? text(entities(r.description)) : r.description}`
 export function embeddedDay(html: string, now: Date, hiringOnly = false, readAt: number | null = null): string | null {
   const posted = [...html.matchAll(/"datePosted"\s*:\s*"(\d{4}-\d{2}-\d{2}[^"]{0,40})"/g)].map(m => m[1])
   if (posted.some(raw => readStamp(raw, readAt === null ? [now.getTime()] : [now.getTime(), readAt]))) return null
@@ -660,15 +674,16 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // the source. That covers first_published, createdAt, published_on and the board listings; the page/JSON-LD path stays for
   // everything else.
   if (needDate && u) {
-    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '', c.company)
+    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '', c.company,
+      record => quotedClaim(c) && ownPostingLine(c.evidence_quote, recordText(record)))
     if (ats?.date) {
       // Some postings state the role as a bare title. When the entire
       // verified quote AND claim equal this exact board record's title,
       // describe what was posted. Keep the original citation verbatim.
-      // A job description or another event cannot borrow this wording.
+      // Another event cannot borrow this wording; a line of this posting's own text describes the posting (ownPostingLine).
       const exactTitle = ats.title && c.signal.replace(/\s+/g, ' ').trim() === ats.title &&
         c.evidence_quote?.replace(/\s+/g, ' ').trim() === ats.title
-      out = { ...out, signal: exactTitle ? 'Job posting for ' + ats.title : c.signal,
+      out = { ...out, signal: exactTitle || ats.quoted ? 'Job posting for ' + ats.title : c.signal,
         date: ats.date, date_source: 'page', ...(ats.title ? { date_proof: 'ats_structured' as const, date_record_url: ats.sourceUrl } : {}) }
       fromBoard = true
     }
@@ -713,7 +728,11 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   if ((needMarkupDate || printedDay) && bindMarkup && bindMeta?.sole && u && c.quote_on_page && c.signal_seen) {
     const norm = (s: string | null | undefined) => (s ?? '').normalize('NFC').trim().replace(/\s+/g,' ').toLowerCase()
     const title = norm(bindMeta.sole.title)
-    if (title && norm(c.signal) === title && norm(c.evidence_quote) === title) {
+    const titled = !!title && norm(c.signal) === title && norm(c.evidence_quote) === title
+    // A claim that already names hiring is dated by the posting as it stands; only a quoted line with no hiring verb needs the posting.
+    const described = !titled && !!title && !discoveryHiringSignal(c.signal) && quotedClaim(c) &&
+      ownPostingLine(c.evidence_quote, text(entities(bindMeta.sole.description ?? '')))
+    if (titled || described) {
       const body = visibleHtml(bindMarkup)
       const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
       // the employer is this company when it is the same name, a legal tail aside ("<Name> Inc." for "<Name>", #2608), never a longer one
@@ -722,12 +741,12 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
         !!norm(c.company) && (norm(employer) === norm(c.company) || sameCompanyName(c.company, employer))
       const posting = exact ? structuredEvidence(bindMarkup, now, true, u, null, readAt) : null
       // a printed day's lead keeps what its original read's markup already said when this binding fails
-      if (needMarkupDate) metadata = null
+      if (needMarkupDate && titled) metadata = null
       if (posting?.gone || (posting?.date && datesThisPosting(posting.date, text(bindMarkup), u) &&
           (!c.signal_date || c.signal_date === posting.date.day) && (!printedDay || printedDay === posting.date.day))) {
         metadata = posting
         hiring = true
-        out = { ...out, signal: 'Job posting for ' + c.signal }
+        out = { ...out, signal: 'Job posting for ' + (titled ? c.signal : (bindMeta.sole.title ?? '').replace(/\s+/g, ' ').trim()) }
       }
     }
   }
