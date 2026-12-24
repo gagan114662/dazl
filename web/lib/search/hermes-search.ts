@@ -264,11 +264,14 @@ function askedTogether():()=>Promise<void>{let n=0,open!:()=>void;const both=new
 // Which step each model request belonged to, so one search's requests and cost can be read per step in the log.
 export type StageUse=Record<string,{requests:number;usd:number;input_tokens:number;output_tokens:number}>
 const stageUse=new WeakMap<DiscoverUsage,StageUse>()
+// Admission estimates use the highest observed research price, never an average diluted by cheap answers.
+const researchHighWater=new WeakMap<DiscoverUsage,number>()
 export const stageUsage=(usage:DiscoverUsage):StageUse=>stageUse.get(usage)??{}
 export function addStageUse(usage:DiscoverUsage,stage:string,usd:number,input:number,output:number){
   const all=stageUse.get(usage)??{};stageUse.set(usage,all)
   const s=all[stage]??={requests:0,usd:0,input_tokens:0,output_tokens:0}
   s.requests++;s.usd=Math.round((s.usd+usd)*1e4)/1e4;s.input_tokens+=input;s.output_tokens+=output
+  if(stage==='buyer_research_turn'||stage==='buyer_qualify')researchHighWater.set(usage,Math.max(researchHighWater.get(usage)??0,usd))
 }
 // Whether the gateway offers the qualify question. Asked once per search, before any spend is held, so a gateway
 // without it costs nothing and changes nothing (the research runs exactly as before).
@@ -299,7 +302,19 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-async function analyze(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
+// #2607: the model gateway answers eight questions at a time (ops/hermes_buyer_gateway.py) and turns away one that waits too long
+// behind them. questionsOut counts this file's questions from the moment they are asked until they end, whatever the search. A
+// company asks its qualify question beside its fit question only while fewer than GATEWAY_SLOTS are out (gatewayRoom). It is an
+// estimate of a free slot, not a reservation: the questions each company asks in turn are not held to it, and other servers or
+// other parts of this one may share the gateway.
+export const GATEWAY_SLOTS = 8
+let questionsOut = 0
+const gatewayRoom = (): boolean => questionsOut < GATEWAY_SLOTS
+async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
+  questionsOut++
+  try { return await askGateway(...question) } finally { questionsOut-- }
+}
+async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -737,7 +752,7 @@ async function planBuyers(query: string, offer: string | null, signal: AbortSign
 // markets_unsearched: a named market got no answered search of its own, or the request named more than MAX_SEARCH_MARKETS. The
 // result's leads are kept either way; this says that the search did not reach every market it was asked about.
 export type HermesDiscoveryRun = DiscoveryRun & { usage: DiscoverUsage; stop: 'end_turn' | 'error'; failure?: Error; markets_unsearched?: true }
-export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void> }): Promise<HermesDiscoveryRun> {
+export async function runHermesDiscovery(input: { query: string; offer?: string | null; location?:string|null; exclude?: string[]; excludeAccounts?: { company: string; company_domain: string | null }[]; market?:Partial<SearchMarket>; skip?: string[]; criteria?: string; reviewed?: { signals: string[]; exclude: string[] }; ownSite?: string | null }, deps: { apiKey: string; signal?: AbortSignal; maxUsd?: number; jobId?:string; readyTarget?:number; readYield?:()=>Promise<DiscoverCounts|null>; timeLeft?:()=>number; onCompanies?:(list:CompanyList)=>void; onVerification?:(phase:'start'|'finish')=>void; onLeadVerified?:(lead:CheckedLead)=>void|Promise<void>; onLeadWithdrawn?:(lead:CheckedLead)=>void|Promise<void>;onDiscoveryProgress?:(progress:LiveProgress)=>void|Promise<void>; onProgress?:()=>void|Promise<void>; readPage?:(url:string)=>Promise<SeenPage|null>; onPlan?:(plan:{buyer_types:string[];buyer_contacts:string[];location:string})=>void|Promise<void>; onReading?:(reading:RequestReading)=>void|Promise<void> }): Promise<HermesDiscoveryRun> {
   let recovery:RecoveryReport|undefined
   let pendingVenues: BuyerPlan['venues'] | undefined
   let pendingCompanies: Promise<ListedCompany[]> = Promise.resolve([])
@@ -758,9 +773,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const sourcingSignal = deps.signal ? AbortSignal.any([deps.signal, interrupted]) : interrupted
   let qualifyState: QualifyState | null = null
   let marketPlan: MarketPlan | null = null, marketsOverLimit = false
+  let reading: RequestReading | undefined
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(reading ? { reading: { ...reading } } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -796,8 +812,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
       pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria,target)
+    reading = plan.reading
     // Who buys, as this search worked it out, for the business profile. Never a reason for the search to fail.
     try{await deps.onPlan?.({buyer_types:plan.buyer_types,buyer_contacts:plan.buyer_contacts,location:plan.location})}catch{console.warn(JSON.stringify({type:'buyer_profile_not_saved',job_id:deps.jobId}))}
+    // #2609: the planner's reading of the request, for the lead card's notes while the search runs and after. Never a reason for the
+    // search to fail: without it the card reads the run report, then the English grammar.
+    if(plan.reading)try{await deps.onReading?.(plan.reading)}catch{console.warn(JSON.stringify({type:'request_reading_not_saved',job_id:deps.jobId}))}
     console.info(JSON.stringify({type:'buyer_search_plan',job_id:deps.jobId,planning_ms:Date.now()-pickedUp,buyer_types:plan.buyer_types.length,rival_types:plan.rival_types.length,queries:plan.search_queries.length}))
     const readTally:Record<string,number>={}
     const tally=(k:string)=>{readTally[k]=(readTally[k]??0)+1}
@@ -998,9 +1018,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const cache=new Map<string,Promise<SeenPage|null>>()
     const readOnce=(url:string)=>{if(!cache.has(url))cache.set(url,Promise.resolve().then(async()=>{await pulse();const page=await read(url);await pulse();return page}).catch(()=>null));return cache.get(url)!}
     const checked:CheckedLead[]=[]
-    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0
+    const active=new Set<Promise<void>>();let agentFailure:unknown=null,fitChecks=0,fitRuledOut=false,speculating:number|null=null
     // The questions each company's research has asked: those still running, and every one that has ended.
     const researching=new Map<number,()=>number>(),researchQuestions:number[]=[]
+    // #2608: settled by every research answer. A priced search prices a question by the research answers it has, so the first one can make
+    // room for the next company long before any company is done (admissionRoom waits on it beside the companies being researched).
+    let answerArrived=()=>{},nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve})
     // One company whose research breaks (a page or an answer that never came) is skipped and the search goes on with the
     // others. The whole search stops only when it was stopped, reached its spending limit, or every company so far broke.
     let researchBroke=0,researchDone=0
@@ -1138,7 +1161,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       void live.checking(found)
       // Counted when the answer arrives, as usage.requests is, so a question still in flight is held for and never counted twice.
       let questions=0
-      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;return value})
+      const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;const arrived=answerArrived;nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve});arrived();return value})
       researching.set(candidate,()=>questions)
       const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies, ...(plan.reading ? { reading: plan.reading } : {}),
@@ -1150,8 +1173,11 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
-        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,
-        note:event=>console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)})),
+        // #2607: a qualify question asked early is spent for nothing on a company its fit answer rules out (the note fit_check), and
+        // a search that spends its limit would research fewer companies. Reserve just one until its fit keeps the company; once
+        // any company is ruled out, this search asks no more early. Failed research releases its own reservation on settlement.
+        publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,spare:()=>{if(fitRuledOut||speculating!==null||!gatewayRoom())return false;speculating=candidate;return true},
+        note:event=>{if(event.fit_check)fitRuledOut=true;if(event.fit_kept&&speculating===candidate)speculating=null;console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)}))},
       }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,candidate,status:error.status}));return}
@@ -1161,7 +1187,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         researchBroke++
         console.warn(JSON.stringify({type:'buyer_research_failed',job_id:deps.jobId,candidate,broke:researchBroke,done:researchDone}))
         if(researchBroke>=RESEARCH_BROKE_STOP&&!researchDone)agentFailure??=error
-      }).finally(()=>{active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
+      }).finally(()=>{if(speculating===candidate)speculating=null;active.delete(task);researching.delete(candidate);researchQuestions.push(questions);researchLast=Date.now()})
       active.add(task)
     }
     let successfulBatches=0,parsedCount=0,acceptedCount=0
@@ -1191,18 +1217,23 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // far, fits in what is left of the limit beside what is held for the companies being researched or waiting, less the worst case
     // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
     // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
-    // to its end. With nothing being researched or waiting, no answer still to come can make room, so the limit itself decides, as
-    // before: one more company or group of pages goes ahead until a question no longer fits.
+    // to its end. Until a research question is answered its price is unknown (planning and sorting answers can cost far more or far
+    // less), so one company finishes first so its growing research prompts price the rest (nextAnswer). With nothing being researched or waiting,
+    // no answer still to come can make room, so the limit itself decides, as before: one more company or group of pages goes ahead
+    // until a question no longer fits.
     const moneyRoom = (each: number, held: number) => {
-      const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
-      const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
-      const answered = research.reduce((n, s) => n + s.requests, 0)
-      const perQuestion = answered ? research.reduce((u, s) => u + s.usd, 0) / answered : usage.requests ? usage.usd / usage.requests : 0
+      const maxUsd = deps.maxUsd ?? 1
       // nothing is priced on the flat plan, and an owner account named by the operator has no limit
-      if (!Number.isFinite(maxUsd) || !(perQuestion > 0)) return Infinity
+      if (!Number.isFinite(maxUsd) || !(usage.usd > 0)) return Infinity
+      const idle = backlog || active.size ? 0 : 1
+      // Opening answers cannot price the growing prompts later in a company's research. Finish one company before fan-out.
+      // Later companies still overlap when the remaining money holds their research at the highest observed question price.
+      if (!researchQuestions.length) return idle
+      const perQuestion = researchHighWater.get(usage) ?? 0
+      if (!(perQuestion > 0)) return Infinity
       const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt
       const room = Math.floor((maxUsd - largest - usage.usd - held * perQuestion) / (each * perQuestion))
-      return room > 0 ? room : backlog || active.size ? 0 : 1
+      return room > 0 ? room : idle
     }
     const allowanceRoom = (found: boolean, each: number, held: number) => {
       if (!Number.isFinite(limits.flatPlanQuestions)) return Infinity
@@ -1226,7 +1257,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         const room = Math.min(limits.confirmed - confirmedCount() - backlog - active.size, questionRoom(found))
         if (room > 0) return Math.min(room, acceptLimit - acceptedCount)
         if (backlog) await starting
-        else if (active.size) await Promise.race(active)
+        else if (active.size) await Promise.race([...active, nextAnswer])
         else return 0
       }
       return 0

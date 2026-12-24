@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead, isShown } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const company = 'Orchard Workshop'
 const evidence_url = 'https://fixture.example/post'

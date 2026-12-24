@@ -29,6 +29,9 @@ import { leadCardSummary } from '../../lib/scan/lead-card.ts'
 import type { DiscoverResult, DiscoveredLead } from '../../lib/discover/agent.ts'
 import { ContactStatusLine } from '../../app/app/leads/contact-status.tsx'
 import { GET as leadsGET } from '../../app/api/leads/route.ts'
+import { publicDns } from './public-dns.ts'
+
+publicDns()
 
 globalThis.fetch = (async () => { throw new Error('Unexpected network call') }) as typeof fetch
 

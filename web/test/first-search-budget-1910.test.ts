@@ -12,6 +12,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type Scan, type World } from './helpers/search-budget-world.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 const { doneNotice } = await import('../lib/scan/done-notice.ts')

@@ -4,6 +4,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { costing, GATEWAY, gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 import { recordedSignalWords } from './helpers/recorded-signal-2084.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
 

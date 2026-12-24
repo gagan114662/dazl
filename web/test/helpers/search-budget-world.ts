@@ -37,6 +37,8 @@ export interface World {
   calls: ModelCall[]
   classifiedUrls: Set<string>
   flight: { now: number; peak: number }
+  // The most companies whose research turns were waiting for an answer at the same moment; flight counts every request.
+  companiesInFlight: { peak: number }
 }
 // usd -> the input tokens that cost exactly that on the fixture's model (US$3 a million input tokens).
 export const costing = (usd: number): Tokens => ({ input_tokens: Math.round(usd / 3 * 1e6), output_tokens: 0 })
@@ -63,6 +65,7 @@ export function world(opts: WorldOptions): World {
     return { url: `https://${host}/team`, title: `Buyer ${i} Offices`, snippet: `Buyer ${i} Offices operates an Oakville office for forty staff.`, host }
   })
   const calls: ModelCall[] = [], flight = { now: 0, peak: 0 }, turns = new Map<string, number>()
+  const researching = new Map<string, number>(), companiesInFlight = { peak: 0 }
   const classifiedUrls = new Set<string>()
   const answered = (value: unknown, tokens: Tokens) => Response.json({ text: JSON.stringify(value), model: opts.flatPlan ? CODEX_MODEL : 'claude-sonnet-4-6', usage: { ...tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } })
   const fake = (async (input: unknown, init?: RequestInit) => {
@@ -79,6 +82,7 @@ export function world(opts: WorldOptions): World {
     const call: ModelCall = { kind, company: doc?.title ?? null, turn, n: calls.length + 1 }
     calls.push(call)
     flight.now++; flight.peak = Math.max(flight.peak, flight.now)
+    if (call.company) { researching.set(call.company, (researching.get(call.company) ?? 0) + 1); companiesInFlight.peak = Math.max(companiesInFlight.peak, researching.size) }
     try {
       if (opts.holdMs) await new Promise(resolve => setTimeout(resolve, opts.holdMs))
       const own = await opts.onModel?.(call)
@@ -99,10 +103,13 @@ export function world(opts: WorldOptions): World {
         canonical_company: doc.title, domain: doc.host, person: proofOnly ? null : 'Dana Ruiz', title: proofOnly ? null : 'Office Manager', person_source_url: proofOnly ? null : doc.url,
         email: proofOnly ? null : 'dana.ruiz@' + doc.host, email_source_url: proofOnly ? null : doc.url, evidence_url: doc.url, evidence_quote: quote, signal: quote,
         why: 'Workplace breakfast supplies for its forty staff.', competitive_relation: 'end_buyer', status: 'complete' } }, tokens)
-    } finally { flight.now-- }
+    } finally {
+      flight.now--
+      if (call.company) { const left = researching.get(call.company)! - 1; if (left) researching.set(call.company, left); else researching.delete(call.company) }
+    }
   }) as typeof fetch
   return {
-    docs, companies: docs.map(d => d.title), calls, classifiedUrls, flight, fetch: fake,
+    docs, companies: docs.map(d => d.title), calls, classifiedUrls, flight, companiesInFlight, fetch: fake,
     readPage: async url => { const d = docs.find(x => x.url === url); return d ? { url, title: d.title, page_age: null, text: `${d.title}. Dana Ruiz, Office Manager. dana.ruiz@${d.host}. ${d.snippet}` } : null },
   }
 }

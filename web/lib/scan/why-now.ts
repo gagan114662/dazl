@@ -7,13 +7,15 @@ import { hotSignalKind, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { cardDate } from './lead-card.ts'
 import { scoreLabel } from './leads-view.ts'
 import { isHiringTrigger } from './scoreboard.ts'
+import { atsPosting, onAtsBoard } from '../discover/ats-posting-url.ts'
 import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
+type StoredRow = { connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }
 export interface WhyNowLead {
   signal: string; source_url: string; event_date: string | null; published_at?: string | null
   signal_kind?: string | null; event_date_proof?: string | null; day_verified?: boolean; window_missed?: boolean
   score: number; fit: number | null; intent?: number | null; source_kind?: string | null; qualification?: string | null
-  enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }> | null
+  enrichments?: ReadonlyArray<StoredRow> | null
 }
 export interface WhyNow {
   kind: string | null
@@ -28,21 +30,34 @@ export interface WhyNow {
 export const HIRING_UNPROVEN = 'You asked for companies that are hiring. No job posting is on file for this lead.'
 const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', other_event: 'Company event' }
 
-// The reason itself is a job posting: its proof page is one (a job board, or a jobs or careers page: timing-proof.ts), or its day was
-// read from the posting's own board record (ats_structured).
-const reasonIsPosting = (l: WhyNowLead): boolean =>
-  l.event_date_proof === 'ats_structured' || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
+// The reason itself is a job posting: its proof page is one posting on a board whose record dazl reads (atsPosting), or its day was
+// read from the posting's own board record (ats_structured). A careers page or a board's front page lists roles in general, so it is
+// a hiring page (the label below) but not a posting. A posting on a board dazl does not read keeps the note.
+const reasonIsPosting = (l: WhyNowLead): boolean => l.event_date_proof === 'ats_structured' || atsPosting(l.source_url) !== null
+const hiringPage = (l: WhyNowLead): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
 
-// Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting page in the lead's records lifts the note. Board
-// rows are written only when a board lists a role (lib/signals); "Unconfirmed: " marks a board nobody tied to this company.
-const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(e =>
-  (e.kind === 'hiring' || e.kind === 'hiring-role') && !!e.source_url?.trim() && !(e.value ?? '').startsWith('Unconfirmed: '))
+// A stored row is one posting when its page is that posting. The writers store each row about a whole board (an open-role count,
+// a listing audit title) at the board's front page, or at the one posting when the board lists one role. On a job board, only an
+// address atsPosting names is one posting. Off the boards, the row's page is the company's own vacancy page: the careers-page check
+// stores the https vacancy it verified, and Greenhouse may give the company's careers page (?gh_jid=) as a posting's address. A
+// board may give an address that is not https or no address at all: neither is a posting page to show. "Unconfirmed: " marks a board
+// nobody tied to this company.
+const postingRow = (e: StoredRow): boolean => {
+  if ((e.kind !== 'hiring' && e.kind !== 'hiring-role') || (e.value ?? '').startsWith('Unconfirmed: ')) return false
+  const url = e.source_url ?? ''
+  let https = false
+  try { https = new URL(url).protocol === 'https:' } catch { /* not an address */ }
+  return https && (atsPosting(url) !== null || !onAtsBoard(url))
+}
+
+// Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting in the lead's records lifts the note.
+const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(postingRow)
 
 function kindOf(l: WhyNowLead): string | null {
   // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
-  if (reasonIsPosting(l)) return HOT_SIGNAL_LABEL.hiring
+  if (hiringPage(l)) return HOT_SIGNAL_LABEL.hiring
   // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
   const hot = hotSignalKind(l.signal)
   return hot && hot !== 'hiring' ? HOT_SIGNAL_LABEL[hot] : null
@@ -57,8 +72,23 @@ function scoreOf(l: WhyNowLead): string {
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
-// query: the search's own request, when the page has it.
-export function whyNow(l: WhyNowLead, query?: string | null): WhyNow {
+// Whether the search planner read its request as asking for an open role, in any language (lib/discover/request-reading.ts), for the
+// search's current attempt, as its status gives it: the reading kept beside the search's progress from the moment it planned
+// (request_reading), else the one in that attempt's run report (a search that planned before the reading was kept there). null when
+// neither holds a reading (a search from before the planner gave one, a plan without it), and then the grammar reads the request.
+export function plannerReadHiring(status: { attempts?: unknown; run_report?: unknown; request_reading?: unknown } | null | undefined): boolean | null {
+  const kept = status?.request_reading as { attempt?: unknown; hiring?: unknown } | null | undefined
+  if (kept && kept.attempt === status?.attempts && typeof kept.hiring === 'boolean') return kept.hiring
+  const reports = Array.isArray(status?.run_report) ? status.run_report as unknown[] : []
+  const report = reports.at(-1) as { attempt?: unknown; discover?: { reading?: { hiring?: unknown } | null } | null } | undefined
+  if (!report || report.attempt !== status?.attempts) return null
+  const hiring = report.discover?.reading?.hiring
+  return typeof hiring === 'boolean' ? hiring : null
+}
+
+// query: the search's own request, when the page has it. readHiring: the planner's reading of it (plannerReadHiring), which decides
+// over the grammar's English reading when there is one, as it does for the search itself (lib/search/hermes-search.ts).
+export function whyNow(l: WhyNowLead, query?: string | null, readHiring?: boolean | null): WhyNow {
   let host = l.source_url
   try { host = new URL(l.source_url).hostname.replace(/^www\./, '') } catch { /* keep the raw value */ }
   const kind = kindOf(l)
@@ -68,6 +98,6 @@ export function whyNow(l: WhyNowLead, query?: string | null): WhyNow {
     date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
     proof: { url: l.source_url, host },
     score: scoreOf(l),
-    missing: requestAsksForHiring(query) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
+    missing: (readHiring ?? requestAsksForHiring(query)) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
   }
 }

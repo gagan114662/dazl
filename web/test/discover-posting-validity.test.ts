@@ -7,6 +7,9 @@ import { closedJobEvidence } from '../lib/scan/closed-job.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { verifyBuyerEvidence } from '../lib/search/hermes-verify.ts'
 import { earlyProof } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // Anonymized public mirror from the December founder search. The text was
 // still online, and the original posting day was well inside the age limit.

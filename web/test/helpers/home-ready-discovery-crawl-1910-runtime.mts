@@ -12,6 +12,9 @@ import { homeReady } from '../../lib/outreach/home-ready.ts'
 import { claimKeyedJob, runJob } from '../../lib/scan/runner.ts'
 import { createQueryJob, listLeads } from '../../lib/scan/store.ts'
 import { setScanDb } from './tenant-route-db.ts'
+import { publicDns } from './public-dns.ts'
+
+publicDns()
 
 for (const dns of ['mx_found', 'no_mx', 'unfinished', 'timeout_then_mx'] as const) test(`#1980 a crawled published address keeps its separate DNS result (${dns})`, async t => {
   const db = new Database(':memory:')

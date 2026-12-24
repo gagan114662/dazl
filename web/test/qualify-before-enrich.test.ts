@@ -7,6 +7,9 @@ import type { CheckedLead } from '../lib/discover/check.ts'
 import { htmlToText } from '../lib/scan/fetch-page.ts'
 import { listedLead, seenPage } from '../lib/search/hermes-search.ts'
 import { QUALIFY_BAR, promptLedger, qualifyCompany, researchBuyer } from '../lib/search/buyer-research-agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const url = 'https://capetents.example/about'
 const tents = 'Cape Tents hires out marquees and stretch tents for weddings across the Western Cape.'

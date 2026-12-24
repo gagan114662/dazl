@@ -3,6 +3,10 @@ process.env.DAZL_BUYER_RESEARCH_AGENT='0'
 import assert from 'node:assert/strict'
 import { verifyBuyerEvidence,verifyDiscoveredBuyers,evidenceExcerpt } from '../lib/search/hermes-verify.ts'
 import type { CheckedLead } from '../lib/discover/check.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const base:CheckedLead={company:'Lumen Properties',domain:null,signal:'Potential grounds buyer',signal_date:null,evidence_url:'https://lumen.example/news',evidence_quote:null,person:null,title:null,person_source_url:null,linkedin_url:null,email:null,email_source_url:null,confidence:'medium',why:'Property manager',proof:'unseen',proof_read_by:null,quote_on_page:false,signal_seen:false,claim_lacks:[],date_on_page:false,page_age:null,date:null,date_source:null}
 const quote='Lumen Properties opens a new Oakville office on December 1, 2026.'
 const pages=[{url:base.evidence_url,title:'Lumen Properties opens office',page_age:null,text:quote},{url:'https://lumen.example/team',title:'Lumen Properties team',page_age:null,text:'Lumen Properties. Avery Lane, Facilities Director. avery.lane@lumen.example'}]
