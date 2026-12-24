@@ -83,12 +83,15 @@ export function searchMarketTasks(brief: string): { country: string; original: s
 export function resolveSearchMarket(brief: string, profile?: Partial<SearchMarket> | null, account?: Partial<SearchMarket> | null): SearchMarket {
   const { query, excluded, queryCountries, excludedCountries } = readMarkets(brief)
   if (!query && excluded.size) return { country: null, language: null }
-  if (queryCountries.length > 1 || (queryCountries.length === 1 && excludedCountries.has(queryCountries[0]))) return { country: null, language: null }
+  // The markets left once the request's own exclusions are out, as searchMarketTasks reads them: "France and Germany excluding
+  // France" is a search of Germany, in Germany's locale.
+  const included = queryCountries.filter(country => !excludedCountries.has(country))
+  if (included.length > 1 || (queryCountries.length && !included.length)) return { country: null, language: null }
   const savedProfile = profileMarket(profile)
   const profileCountry = savedProfile.country && !excluded.has(savedProfile.country) ? savedProfile.country : null
   const savedAccount = isoCountry(account?.country)
   const accountCountry = savedAccount && !excluded.has(savedAccount) ? savedAccount : null
-  const country = queryCountries.length === 1 ? queryCountries[0] : profileCountry ?? accountCountry
+  const country = included.length === 1 ? included[0] : profileCountry ?? accountCountry
   const profileLanguage = !savedProfile.country || savedProfile.country === country ? savedProfile.language : null
   const accountLanguage = !savedAccount || savedAccount === country ? marketLanguage(account?.language) : null
   return { country, language: profileLanguage ?? accountLanguage }

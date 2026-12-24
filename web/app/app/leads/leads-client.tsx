@@ -993,6 +993,14 @@ export default function LeadsClient() {
     return () => request.abort()
   }, [completedSearch])
   const [pastJobs, setPastJobs] = useState<JobSummary[] | null>(null)
+  // Past scans list 20 searches a page (GET /api/scan/jobs); olderJobs says whether older ones remain and how their read went.
+  const [olderJobs, setOlderJobs] = useState<'none' | 'more' | 'loading' | 'failed'>('none')
+  // The current split of the searches older pages added, read with them (GET /api/campaigns?view=history&before=); null = that
+  // read failed, so the card says it is as recorded without claiming Campaigns does not list it.
+  const [olderRuns, setOlderRuns] = useState<Map<string, CampaignRun | null>>(new Map())
+  // Bumped by every first-page read: an older page asked for the list before it is dropped, never appended to the new one.
+  const historyRead = useRef(0)
+  const olderReading = useRef(false)
   // #1136: each past scan's current status (the Campaigns card's: leads as they stand now), by scan id; 'failed' = the read
   // failed, so the cards say their counts are as recorded when the scan finished
   const [currentRuns, setCurrentRuns] = useState<Map<string, CampaignRun> | 'failed' | null>(null)
@@ -1000,6 +1008,7 @@ export default function LeadsClient() {
   // older job or a test fixture can never silently become the default view.
   useEffect(() => {
     if (jobId) return
+    historyRead.current += 1
     // a read that hangs is a failed read (the cards then say they are as recorded), never a page stuck on "checking"
     void fetch('/api/campaigns?view=history', { signal: AbortSignal.timeout(20000) }).then(r => r.ok ? r.json() : Promise.reject(new Error(String(r.status))))
       .then(j => { if (!Array.isArray(j?.campaigns)) throw new Error('shape'); setCurrentRuns(new Map((j.campaigns as CampaignRun[]).map(c => [c.id, c]))) })
@@ -1007,6 +1016,8 @@ export default function LeadsClient() {
     void fetch('/api/scan/jobs').then(r => r.ok ? r.json() : null).then(j => { if (j) {
       const jobs: JobSummary[] = j.jobs ?? []
       setPastJobs(jobs)
+      setOlderRuns(new Map())
+      setOlderJobs(j.more === true ? 'more' : 'none')
       // A scan that is still queued/running is the one exception to "nothing autoselects": a reload or a
       // return from Home must show its progress and Stop control, not an enabled Find leads button.
       const active = jobs.find(x => !x.csv_domain && (x.status === 'pending' || x.status === 'running' || x.status === 'enriching'))
@@ -1027,6 +1038,39 @@ export default function LeadsClient() {
       }
     } }).catch(() => {})
   }, [jobId])
+  // The page after the last card shown, by its search id, so a search started meanwhile neither repeats nor shifts a card.
+  const showOlderJobs = async () => {
+    const last = pastJobs?.at(-1)
+    if (!last || olderReading.current) return
+    olderReading.current = true
+    const read = historyRead.current
+    setOlderJobs('loading')
+    try {
+      const before = encodeURIComponent(last.id)
+      const [j, runs] = await Promise.all([
+        fetch(`/api/scan/jobs?before=${before}`).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`/api/campaigns?view=history&before=${before}`, { signal: AbortSignal.timeout(20000) }).then(r => r.ok ? r.json() : null).catch(() => null),
+      ])
+      // the list reloaded meanwhile: its own read sets the button; one that failed leaves it ready to try again, not loading
+      if (read !== historyRead.current) { setOlderJobs(state => state === 'loading' ? 'more' : state); return }
+      if (!Array.isArray(j?.jobs)) { setOlderJobs('failed'); return }
+      const older = j.jobs as JobSummary[]
+      const current = Array.isArray(runs?.campaigns) ? new Map((runs.campaigns as CampaignRun[]).map(c => [c.id, c])) : null
+      setOlderRuns(known => {
+        const next = new Map(known)
+        if (current) for (const [id, run] of current) next.set(id, run)
+        else for (const job of older) next.set(job.id, null)
+        return next
+      })
+      setPastJobs(listed => {
+        const ids = new Set((listed ?? []).map(job => job.id))
+        return [...(listed ?? []), ...older.filter(job => !ids.has(job.id))]
+      })
+      setOlderJobs(j.more === true ? 'more' : 'none')
+    } finally {
+      olderReading.current = false
+    }
+  }
   useEffect(() => {
     if (!otherActiveJobId) return
     const controller = new AbortController()
@@ -1733,7 +1777,8 @@ export default function LeadsClient() {
             const o = scanOutcome(j)
             // The run's state in the same words as its Campaigns card, counted from the leads as they stand now (#1136,
             // lib/run-status.ts historyStatus); a scan Campaigns does not list keeps what it recorded
-            const h0 = historyStatus(j, currentRuns instanceof Map ? currentRuns.get(j.id) : undefined)
+            const olderRun = olderRuns.get(j.id)
+            const h0 = historyStatus(j, (currentRuns instanceof Map ? currentRuns.get(j.id) : undefined) ?? olderRun ?? undefined)
             const interrupted = interruptedSearch(j.status, j.error, j.lead_count > 0)
             const plain = plainRun(h0.run)
             const h = interrupted && !h0.run.spend_limit
@@ -1758,7 +1803,7 @@ export default function LeadsClient() {
                 <dl className="mb-3">
                   <div className="kv"><dt>Last run</dt><dd>{new Date(j.created_at * 1000).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })}</dd></div>
                   <div className="kv"><dt>Leads</dt><dd><span className="font-semibold">{j.lead_count}</span> saved</dd></div>
-                  <div className="kv"><dt>Result</dt><dd className="text-[var(--ink-2)]" data-testid="past-scan-result">{pending ? 'Counting its leads as they are now...' : <>{run.label}{run.detail && <InfoTip><span data-testid="outcome-detail">{run.detail}</span></InfoTip>}{!h.current && <span className="block text-xs text-[var(--ink-3)]" data-testid="as-recorded">As recorded when the scan finished{currentRuns instanceof Map ? ' (Campaigns does not list this scan)' : ''}.</span>}</>}</dd></div>
+                  <div className="kv"><dt>Result</dt><dd className="text-[var(--ink-2)]" data-testid="past-scan-result">{pending ? 'Counting its leads as they are now...' : <>{run.label}{run.detail && <InfoTip><span data-testid="outcome-detail">{run.detail}</span></InfoTip>}{!h.current && <span className="block text-xs text-[var(--ink-3)]" data-testid="as-recorded">As recorded when the scan finished{currentRuns instanceof Map && olderRun !== null ? ' (Campaigns does not list this scan)' : ''}.</span>}</>}</dd></div>
                 </dl>
                 {/* dazl-qa#14: a past scan that was cut short says so on its card, in plain sight, with the cause */}
                 {!pending && <PartialMark cause={run.partial} className="mb-3 -mt-1" />}
@@ -1774,6 +1819,10 @@ export default function LeadsClient() {
             )
           })}
           </div>
+          {olderJobs !== 'none' && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <button type="button" className="btn-ghost btn-sm" disabled={olderJobs === 'loading'} onClick={() => { void showOlderJobs() }}>{olderJobs === 'loading' ? 'Loading older searches…' : 'Show older searches'}</button>
+            <span role="status">{olderJobs === 'failed' ? 'Couldn’t load older searches. Try again.' : ''}</span>
+          </div>}
         </section>
       )}
       {jobId && leads.length > 0 && scanDrafts && barCopy(scanDrafts) && (

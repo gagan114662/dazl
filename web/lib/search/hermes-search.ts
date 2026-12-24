@@ -37,11 +37,12 @@ import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesN
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {findSocialPosts,socialSignalsEnabled} from './social-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
+import { traceStep, type StepNote } from '../evals/steps.ts'
 import {ownSitePosts} from './own-site-posts.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import {searchMarketTasks,type SearchMarket} from '../scan/search-market.ts'
-import {excludedCountries,marketWordingQuestion,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
+import {excludedCountries,marketWordingQuestion,namedCountries,planMarketQueries,readMarketWording,type LocalWording,type MarketPlan,type WordingOutcome} from './market-sources.ts'
 import { marketCountry, positiveBrief } from '../scan/search-audience.ts'
 import { researchBrief } from '../scan/brief-parts.ts'
 import { vacancyHints } from './vacancy-hints.ts'
@@ -101,9 +102,13 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
    signal?.throwIfAborted();const {queries:batch,locale:batchLocale}=batches[i];usage.searches+=batch.length;await onProgress?.()
    try{
     const ask=(waitMs:number)=>fetch(`${(process.env.HERMES_SEARCH_URL||SEARCH).replace(/\/$/,'')}/search`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(batchLocale?{queries:batch,locale:batchLocale}:{queries:batch}),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(waitMs)]):AbortSignal.timeout(waitMs)})
-    const response=await sourceBatch(ask,{
-     size:batch.length,singleTurn,followup,window,answered:()=>answered>0,signal,progress:onProgress,
-    })
+    const response=await traceStep('search','web.search',()=>({queries:batch,locale:batchLocale}),async note=>{
+     const answer=await sourceBatch(ask,{
+      size:batch.length,singleTurn,followup,window,answered:()=>answered>0,signal,progress:onProgress,
+     })
+     if(typeof answer!=='object')note.fail(`dropped:${answer}`)
+     return answer
+    },answer=>({hits:typeof answer==='object'?batch.map(q=>Array.isArray(answer.data[q])?answer.data[q].length:0):null}))
     if(typeof response!=='object')dropped(batch,response)
     else {
      answered++
@@ -179,6 +184,10 @@ export const seenPage=(url:string,page:Page):SeenPage=>{
   const jobs=page.navigation_links && page.structured ? buyerJobLinks(page.structured,url) : []
   return {url,title:page.title,page_age:null,text:page.text,...(page.lined?{lined:page.lined}:{}),navigation_links:page.navigation_links,navigation_hints:page.navigation_hints,structured_contacts:page.structured_contacts,shared_mailboxes:page.shared_mailboxes,...(page.heading_sections?{heading_sections:page.heading_sections}:{}),...(jobs.length?{job_links:jobs}:{}),...(page.structured?.length?{structured:page.structured,read_at:page.retrievedAt*1000,...(page.finalUrl?{read_url:page.finalUrl}:{})}:{})}
 }
+
+// A page read is one step of the search's trace (lib/evals/steps.ts): its address, whether text came back and how long it was.
+const tracedRead=(name:string,url:string,run:(note:StepNote)=>Promise<SeenPage|null>)=>traceStep('page_read',name,()=>({url}),async note=>{const page=await run(note);if(!page?.text)note.fail('unread');return page},page=>({read:!!page?.text,chars:page?.text?.length??null}))
+const publicRead=(url:string)=>tracedRead('page.public_reader',url,()=>readThroughPublicReader(url))
 
 function endpoint(): string {
   const u = new URL(process.env.HERMES_GATEWAY_URL || 'http://localhost:8900')
@@ -353,14 +362,19 @@ const holdForResearch = (slots: number) => {
   let held = true
   return () => { if (!held) return; held = false; researchHeld -= slots; nextTeamQuestion() }
 }
+// One model question is one step of the search's trace (lib/evals/steps.ts), its retries and health checks inside it; its wait
+// in line comes before the step.
 async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
-  const [, signal, usage, , kind, , options] = question
+  const [prompt, signal, usage, maxUsd, kind = 'buyer_verification', stableChars = 0, options = {}] = question
   const team = kind === 'buyer_team_read', stops = [signal, options?.leaveLine, interruptions.get(usage)?.signal]
   if (options?.together) questionsOut++
   else if (team) { if (!teamWaits.length && teamRoom()) { questionsOut++; teamOut++ } else await waitInLine(teamWaits, stops) }
   else if (questionsOut < GATEWAY_SLOTS && !lineWaits.length) questionsOut++
   else await waitInLine(lineWaits, stops)
-  try { return await askGateway(...question) } finally {
+  try {
+    return await traceStep('model_call', kind, () => ({ stage: kind, prompt_bytes: Buffer.byteLength(prompt, 'utf8') }),
+      note => askGateway(prompt, signal, usage, maxUsd, kind, stableChars, { ...options, note }))
+  } finally {
     if (team) teamOut--
     // A slot passes straight to the question waiting longest; one taken past GATEWAY_SLOTS by the plan is not passed on.
     const next = questionsOut <= GATEWAY_SLOTS ? lineWaits.shift() : undefined
@@ -368,7 +382,7 @@ async function analyze(...question: Parameters<typeof askGateway>): ReturnType<t
     else { questionsOut--; nextTeamQuestion() }
   }
 }
-async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal } = {}): Promise<unknown> {
+async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false, note }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal; note?: StepNote } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -554,6 +568,8 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     // Price the model actually served. Unknown billing holds the reservation and stops.
     // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
     const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
+    note?.cost(cost)
+    note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
     if (hold && cost === null) uncertainRuns.add(usage)
     await hold?.settle(cost)
     settled = true
@@ -835,11 +851,13 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   const interrupted = interruption.signal
   const sourcingSignal = deps.signal ? AbortSignal.any([deps.signal, interrupted]) : interrupted
   let qualifyState: QualifyState | null = null
-  let marketPlan: MarketPlan | null = null, marketsOverLimit = false
+  // marketsMissed: the request named more than MAX_SEARCH_MARKETS, or a path that does not split the search by market (people's
+  // requests) left a named market without an answered search of its own.
+  let marketPlan: MarketPlan | null = null, marketsMissed = false
   let reading: RequestReading | undefined
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
-  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(reading ? { reading: { ...reading } } : {}), ...(marketsOverLimit || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(reading ? { reading: { ...reading } } : {}), ...(marketsMissed || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -858,18 +876,24 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // The companies that fit (#1910, company-base.ts) are looked up beside the plan and saved the moment they are in, so they are on
     // screen before any research and stay there when it fails. Without the list the search goes on exactly as before.
     const onCompanies = deps.onCompanies
-    if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
-      { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId })
+    // The list lookup and its team read are steps of the search's trace (lib/evals/steps.ts), with counts only.
+    if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = traceStep('search', 'company_list', () => ({}), () => findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
+      { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId }),
+      found => ({ companies: found?.list.total ?? 0, with_website: found?.list.with_website ?? 0, with_email: found?.list.with_email ?? 0 }))
       .then(found => {
         if (found) onCompanies(found.list)
         // Every listed company with a website of its own has its team pages read, beside the research. It may spend at most
         // TEAM_READ_SHARE of the search's limit, so the research keeps the rest; one question that fails costs only its companies.
         if (found && process.env.DAZL_TEAM_READ !== '0') {
-          teamReading = readListTeams(found.list.id, (prompt, _companies, stop) => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read', 0, { leaveLine: stop }).then(String), {
-            share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
-            goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
-            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse, together: GATEWAY_SLOTS,
-            onPeople: (website, people) => { const host = accountHost(website); if (host) teamPeople.set(host, [...teamPeople.get(host) ?? [], ...people]) } })
+          teamReading = traceStep('page_read', 'company_list.team_pages', () => ({ companies: found.list.with_website }), async note => {
+            const read = await readListTeams(found.list.id, (prompt, _companies, stop) => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read', 0, { leaveLine: stop }).then(String), {
+              share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
+              goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
+              signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse, together: GATEWAY_SLOTS,
+              onPeople: (website, people) => { const host = accountHost(website); if (host) teamPeople.set(host, [...teamPeople.get(host) ?? [], ...people]) } })
+            if (read.stopped) note.fail(read.stopped)
+            return read
+          }, read => ({ ...read }))
         }
         return found?.best ?? []
       })
@@ -897,11 +921,12 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         blocked:()=>{}
       })
     }
-    const read=deps.readPage??(async (url:string)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);return 'text' in page?seenPage(url,page):null})
+    const readPage=deps.readPage??(async (url:string,note:StepNote)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);if(!('text' in page))note.fail(page.fail);return 'text' in page?seenPage(url,page):null})
+    const read=(url:string)=>tracedRead('page.read',url,note=>readPage(url,note))
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
     const sourceCooldown={until:0}
-    const requestLeads:CheckedLead[]=[]
+    const requestLeads:CheckedLead[]=[],requestsAnswered=new Set<string>()
     const limits=searchLimits()
     // The first question of every search, as a person would ask it: where do THESE buyers post requests or show they are buying?
     // Board and researcher callbacks can contain raw queries, URLs, hosts and provider replies.
@@ -916,7 +941,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return out
     }
     const venuesReady=plan.venues.then(venues=>{console.info(JSON.stringify({type:'buyer_venues',job_id:deps.jobId,venues:venues.length}));return venues})
-    const boardSearch=(followup:boolean)=>async(queries:string[]):Promise<SeenPage[]>=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,followup);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))}
+    const boardSearch=(followup:boolean)=>async(queries:string[]):Promise<SeenPage[]>=>{const hits=await freeQueries(queries,usage,sourcingSignal,pulse,undefined,locale,sourceCooldown,followup);for(const q of Object.keys(hits))requestsAnswered.add(q);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))}
     const askBoards=async(prompt:string):Promise<unknown>=>{if(budget.stop)throw budget.stop;return analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_requests').catch(error=>{outOfBudget(error);throw error})}
     const publishBoard=async(lead:CheckedLead):Promise<void>=>{await pulse();await deps.onLeadVerified?.(lead)}
     const requestLane=async():Promise<void>=>{
@@ -928,7 +953,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         requestLeads.push(...await findRequestPosts({offer:input.offer??null,brief:target,location:plan.location,queries:plan.request_queries,venues,procurementLimit},{
           search:boardSearch(procurementLimit!==undefined),
           // A board that answers a server with a browser challenge is read through the keyless public reader instead.
-          read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await readThroughPublicReader(url)},
+          read:async url=>{await pulse();if(interrupted.aborted||budget.stop)return null;return await read(url).catch(()=>null)??await publicRead(url)},
           ask:askBoards,publish:publishBoard,progress:pulse,signal:sourcingSignal,
           note:event=>console.info(JSON.stringify({type:'buyer_request_board',job_id:deps.jobId,...noteCounts(event)}))
         }))
@@ -957,10 +982,16 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // When no such request turns up and the plan also named kinds of organisation, those are looked for instead of ending empty.
     // A plan that also names kinds of organisation is searched both ways at once: the company search does not wait for the requests.
     const requestsRead=false
+    // #2257: the markets of a request naming two to four countries, its reviewed exclusions applied (null: more than four).
+    const tasks = input.market?.country ? undefined : searchMarketTasks(target)
+    marketsMissed = tasks === null
     if(plan.buyer_kind==='individuals'&&plan.buyer_types.length&&plan.search_queries.length)plan.buyer_kind='both'
     if(plan.buyer_kind==='individuals'){
       await requestLane()
       await socialLane()
+      // People's requests are searched as the plan wrote them, not split by market: a named market was searched only when an
+      // answered request search names it.
+      if(tasks&&tasks.length>1&&tasks.some(task=>![...requestsAnswered].some(q=>namedCountries(q,[task.country],new Map([[task.country,task.places]])).length)))marketsMissed=true
       // The budget ran out while the request pages were being read: the requests already found are the result; with none, it is the budget stop.
       const stopped=budget.stop
       if(stopped&&!requestLeads.length)throw stopped
@@ -1028,11 +1059,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Research takes its companies from the list, best first. With enough of them the web is not searched for companies at all (one
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
     // happened, about open jobs or about named people still starts from the web, because the list holds none of them; the list then fills what time is left.
-    const listed = agentMode ? (await pendingCompanies).filter(c => c.own_site).map(listedLead) : []
+    const listedCompanies = agentMode ? (await pendingCompanies).filter(c => c.own_site) : [], listed = listedCompanies.map(listedLead)
     const aboutEvent = DATED_REQUEST.test(target) || (plan.reading ? plan.reading.company_event : requestAsksForCompanyEvent(target, input.reviewed?.signals))
     // hiring.patterns holds named roles only: "companies that are hiring" names none and still asks for something the list cannot hold.
     const listFirst = !hiring.patterns.length && !(plan.reading ? plan.reading.hiring : requestAsksForHiring(target, input.reviewed?.signals)) && !peopleRoles.length && !aboutEvent
-    const fromList = listFirst && listed.length >= LIST_ENOUGH
+    // #2257: for a request naming several countries the list stands in for the web only when it holds companies in each of them;
+    // otherwise the web is searched as well, each market in its own share.
+    const listCoversMarkets = !tasks || tasks.length < 2 || tasks.every(task => listedCompanies.some(c => c.country?.toUpperCase() === task.country))
+    const fromList = listFirst && listed.length >= LIST_ENOUGH && listCoversMarkets
     const rounds: { initial: string[]; reserve: string[] } = fromList ? { initial: [], reserve: [] } : agentMode && deps.readYield && readyTarget > 0
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
     const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
@@ -1042,8 +1076,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // asked in its own locale, and the round is no larger than for one market. One wording question, asked only when the web is
     // searched, adds searches in each market's language; without its answer every market is still searched in its own locale.
     // The second round (recover below) is asked without a locale.
-    const tasks = input.market?.country ? undefined : searchMarketTasks(target)
-    marketsOverLimit = tasks === null
     let sourceLocale: string | null | ReadonlyMap<string, string | null> = locale, onWeb = receiveWeb, wordingRefused = false
     if (tasks && tasks.length > 1 && !fromList && rounds.initial.length) {
       const excluded = excludedCountries(target, tasks.map(task => task.country))
@@ -1053,7 +1085,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       const contract = question ? await gatewayContract(deps.signal) : null
       if (question && contract && typeof contract === 'object' && contract.market_wording === 'v1') {
         try {
-          wording = readMarketWording(await analyze(question.prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_market_wording'), question.asked, excluded)
+          wording = readMarketWording(await analyze(question.prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_market_wording'), question.asked, new Map(tasks.map(task => [task.country, task.places])))
           outcome = wording ? 'answered' : 'invalid'
         } catch (error) {
           // An unknown charge, a refusal or a stop ends the search here, before any search is sent; its budget ends it at its limit.
@@ -1228,13 +1260,14 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       let questions=0
       const answered=<T,>(reply:Promise<T>)=>reply.then(value=>{questions++;const arrived=answerArrived;nextAnswer=new Promise<void>(resolve=>{answerArrived=resolve});arrived();return value})
       researching.set(candidate,()=>questions)
-      const task:Promise<void>=researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
+      // One company's research is one step of the search's trace (lib/evals/steps.ts): its questions, searches and reads run inside it.
+      const task:Promise<void>=traceStep('research','buyer.research',()=>({company:found,url:lead.evidence_url}),()=>researchBuyer(lead,{location:plan.location,offer:input.offer??null,roles:plan.buyer_contacts,customer_kinds:plan.buyer_types,brief:target,...(plan.rival_types.length?{rival_kinds:plan.rival_types}:{})},{
         vacancyPatterns, localCompanies: plan.localCompanies, ...(plan.reading ? { reading: plan.reading } : {}),
         ask:(prompt,stable)=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',stable,{beforeRetry,turn:true})),
         fitCheck:process.env.DAZL_BUYER_FIT_CHECK==='0'?undefined:prompt=>{fitChecks++;return answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_research_turn',0,{beforeRetry}))},
         qualify:qualifyOn?prompt=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry})):undefined,
         read:readOnce,
-        readHard:deps.readPage?undefined:readThroughPublicReader,
+        readHard:deps.readPage?undefined:publicRead,
         sitePosts:deps.readPage?undefined:site=>ownSitePosts(site),
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
@@ -1244,7 +1277,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // any company is ruled out, this search asks no more early. Failed research releases its own reservation on settlement.
         publish:publishOnce,progress:pulse,signal:deps.signal,outOfBudget,spare:()=>{if(fitRuledOut||speculating!==null||!gatewayRoom())return false;speculating=candidate;return true},
         note:event=>{if(event.fit_check)fitRuledOut=true;if(event.fit_kept&&speculating===candidate)speculating=null;console.info(JSON.stringify({type:'buyer_research_note',job_id:deps.jobId,candidate,...noteCounts(event)}))},
-      }).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
+      }),done=>({proof:done.proof??null,saved:done.proof==='confirmed'&&isShown(done),reason:done.contact_research?.reason??null,turns:done.contact_research?.turns??null,pages_read:done.contact_research?.pages_read??null,questions})).then(lead=>{researchDone++;void live.done(found,lead.proof==='confirmed'&&isShown(lead));if(merged.has(lead))return;checked.push(lead);console.info(JSON.stringify({type:'buyer_research_done',job_id:deps.jobId,candidate,reason:lead.contact_research?.reason??null,saved:lead.proof==='confirmed'&&isShown(lead),contact:!!lead.person&&!!(lead.email||lead.linkedin_url),turns:lead.contact_research?.turns??null,pages_read:lead.contact_research?.pages_read??null,team_pages_read:lead.contact_research?.team_pages_read??null,person:!!lead.person,titled:!!lead.title,proof:lead.proof??null,quote_on_page:lead.quote_on_page??null,signal_seen:lead.signal_seen??null,claim_lacks:Array.isArray(lead.claim_lacks)?lead.claim_lacks.length:null}))}).catch(error=>{
         void live.done(found,false)
         if(error instanceof CompletionRejected){researchUnavailable++;console.warn(JSON.stringify({type:'buyer_research_unavailable',job_id:deps.jobId,candidate,status:error.status}));return}
         if(stopsSearch(error)){agentFailure??=error;return}

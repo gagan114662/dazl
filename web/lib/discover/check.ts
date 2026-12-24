@@ -488,7 +488,7 @@ type PostingIdentity = Pick<StructuredDay, 'title' | 'url' | 'postings' | 'names
 function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUrl: URL | null, quote: string | null = null, readAt: number | null = null) {
   const reads = readAt === null ? [now.getTime()] : [now.getTime(), readAt]
   let found: StructuredDay | null = null, postings = 0, rendered = false
-  let employer: string | null = null, postingTitle: string | null = null, postingText: string | null = null
+  let employer: string | null = null, postingTitle: string | null = null, postingText: string | null = null, postingUrl: string | null = null
   const expired: PostingIdentity[] = []
   const articleDays = new Set<string>()
   const visit = (value: unknown): void => {
@@ -504,6 +504,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
       employer = typeof name === 'string' ? name : null
       postingTitle = typeof o.title === 'string' ? o.title : null
       postingText = typeof o.description === 'string' ? o.description : null
+      postingUrl = typeof o.url === 'string' ? o.url : null
     }
     const type = types.find(t => schemaRoot(t) === (hiringOnly ? 'JobPosting' : 'Article'))
     const field = hiringOnly ? 'datePosted' : 'datePublished'
@@ -549,7 +550,7 @@ function structuredEvidence(html: string, now: Date, hiringOnly: boolean, pageUr
   const gone = expired.some(node => datesThisPosting({ ...node, postings }, heading, pageUrl))
   const date = gone || found === null || articleDays.size > 1 || rendered || siteHome(pageUrl) ? null : { ...(found as StructuredDay), postings }
   return { date, gone, hasExpiredPosting: expired.length > 0,
-    sole: postings === 1 ? { employer, title: postingTitle, description: postingText } : null }
+    sole: postings === 1 ? { employer, title: postingTitle, description: postingText, url: postingUrl } : null }
 }
 // Whether a typed node's own url names the page being read: same host, same path (a trailing slash and a query or fragment do not matter).
 function namesThisPage(url: string | null, pageUrl: URL | null): boolean {
@@ -737,7 +738,9 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
       const headings = [...body.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
       // the employer is this company when it is the same name, a legal tail aside ("<Name> Inc." for "<Name>", #2608), never a longer one
       const employer = bindMeta.sole.employer ?? ''
-      const exact = headings.length === 1 && norm(text(headings[0][1])) === title &&
+      // One heading is the posting's title. Another heading is the site's own (a careers banner, #2004) only when the sole typed posting
+      // names this very page as its url; otherwise it may be another opening's.
+      const exact = headings.filter(h => norm(text(h[1])) === title).length === 1 && (headings.length === 1 || namesThisPage(bindMeta.sole.url, u)) &&
         !!norm(c.company) && (norm(employer) === norm(c.company) || sameCompanyName(c.company, employer))
       const posting = exact ? structuredEvidence(bindMarkup, now, true, u, null, readAt) : null
       // a printed day's lead keeps what its original read's markup already said when this binding fails

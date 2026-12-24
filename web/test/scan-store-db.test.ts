@@ -35,6 +35,20 @@ async function fixture(db: Db, tenant: string, tag: string) {
   return { done, query, csv }
 }
 
+bothEngines('listJobs before a search lists the older ones next, same-second searches included, and never another tenant\'s', async ({ db }) => {
+  const ids: string[] = []
+  for (let i = 0; i < 7; i++) ids.push(await S.createJob(db, A, { business_name: `Biz ${i}`, industry: 'software', location: 'Toronto' }, null, T0 + Math.floor(i / 2)))
+  const other = await S.createJob(db, B, { business_name: 'Biz other', industry: 'software', location: 'Toronto' }, null, T0)
+  const newest = [...ids].reverse()
+  const first = await S.listJobs(db, A, 3)
+  assert.deepEqual(first.map(j => j.id), newest.slice(0, 3))
+  const second = await S.listJobs(db, A, 3, first.at(-1)!.id)
+  assert.deepEqual(second.map(j => j.id), newest.slice(3, 6))
+  assert.deepEqual((await S.listJobs(db, A, 3, second.at(-1)!.id)).map(j => j.id), newest.slice(6))
+  assert.deepEqual(await S.listJobs(db, A, 3, other), [])
+  assert.deepEqual(await S.listJobs(db, B, 3, ids[3]), [])
+})
+
 bothEngines('scan store on Db: each tenant reads, counts and exports only its own jobs and leads', async ({ db }) => {
   const a = await fixture(db, A, 'a'), b = await fixture(db, B, 'b')
   assert.equal((await S.getJob(db, A, a.done))!.lead_count, 4)
