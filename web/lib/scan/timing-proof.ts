@@ -19,9 +19,11 @@ import type { Db } from '../db/client.ts'
 import { domainConfirmedDb, domainConfirmedFromRows } from '../signals/domain-basis.ts'
 import type Database from 'better-sqlite3'
 import { addEnrichment, INTERNAL_ENRICHMENT_KIND } from '../connectors/store.ts'
-import { isHiringTrigger, proofBackedTiming, TIMING_REQUESTED } from './scoreboard.ts'
+import { proofBackedTiming, TIMING_REQUESTED } from './scoreboard.ts'
 import { companyFirstJobWindow, jobWindowDays } from './window.ts'
 import { currentSiteContact, siteContactFromRows, whoOf, type SiteContact, type SiteRow } from './site-contact.ts'
+import { discoveryHiringSignal, isDiscoveryHiringLead } from './hiring-lead.ts'
+export { isDiscoveryHiringLead } from './hiring-lead.ts'
 
 // v2 (#914): the person/route binding hashes the current evidence rows (value + source page), not the summary label.
 export const TIMING_PROOF_VERSION = 2
@@ -33,20 +35,6 @@ const ACTIONABLE_CONNECTOR = 'scan:actionable' // lib/scan/actionable.ts ACTIONA
 export type TimingProofGap = 'no_lead' | 'not_machine_verified' | 'needs_review' | 'quarantined' | 'unresolved_recency_bound' | 'timing_unproven'
   | 'no_domain' | 'domain_unconfirmed' | 'not_actionable' | 'no_record' | 'version_mismatch' | 'binding_changed'
 
-// isHiringTrigger reads "X is looking for a" as hiring. A posting's plural wording of the same claim ("The team at X are looking for a")
-// names hiring too. Any other "are looking for a" does not: customers look for a faster tool, and a buyer's "we're looking for a" names
-// a vendor at least as often as a hire.
-const discoveryHiringSignal = (signal: string): boolean =>
-  isHiringTrigger(signal) || /^\s*(?:recruiting|looking\s+for)\s+(?:an?\s+)?\S/i.test(signal) ||
-  /\bthe\s+team\s+at\s[^.!?;]{1,80}?\s+are\s+looking\s+for\s+an?\s/i.test(signal)
-
-export function isDiscoveryHiringLead(lead: { signal: string; evidence_url: string }): boolean {
-  if (discoveryHiringSignal(lead.signal)) return true
-  let url: URL
-  try { url = new URL(lead.evidence_url) } catch { return false }
-  if (/(^|\.)(?:jobbank\.gc\.ca|indeed\.[a-z.]+|ziprecruiter\.com|myworkdayjobs\.com|greenhouse\.io|lever\.co|ashbyhq\.com|workopolis\.com|workopia\.io)$/i.test(url.hostname)) return true
-  return /(?:^|\/)(?:jobs?|careers|vacancies|postings)(?:\/|$)/i.test(url.pathname)
-}
 
 // Discovery stores a display date separately from its origin. An index date can
 // describe a search result, but cannot establish when a hiring posting appeared.
