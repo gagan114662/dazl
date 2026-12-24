@@ -9,6 +9,8 @@ import test from 'node:test'
 import { requestAsksForHiring } from '../lib/discover/hiring-role-plan.ts'
 import { modelReading } from '../lib/discover/request-reading.ts'
 import { HIRING_UNPROVEN, plannerReadHiring, whyNow, type WhyNowLead } from '../lib/scan/why-now.ts'
+import { readStoredReading, withCompanyList } from '../lib/scan/company-list-store.ts'
+import type { CompanyList } from '../lib/search/company-base.ts'
 import { costing, gatewayEnv, scanOf, withEnv, world, type Scan } from './helpers/search-budget-world.ts'
 gatewayEnv()
 const { runJob } = await import('../lib/scan/runner.ts')
@@ -122,4 +124,19 @@ test('#2609 the planner\'s reading reaches the lead card while the search runs, 
     assert.equal(plannerReadHiring(s.status), true)
     assert.equal(plannerReadHiring(s.retried), null)
   })
+})
+
+// Review of this change: the reading shares the column (6000 characters) with the progress the search rewrites as it goes and the
+// company list. The list's shape and the fullest progress record are the ones company-base-1910.test.ts stores.
+test('#2609 the reading stays beside a full progress record and the company list, within the column\'s limit', () => {
+  const reading = modelReading(answer(HIRING[0]).signal_kinds, answer(HIRING[0]).query)!
+  const list: CompanyList = { id: 'ab'.repeat(12), release: '2026-12-16.0', total: 1389, kept: 1389, with_website: 998, with_email: 473, places: ['Hamilton, Ontario, Canada'], kinds: ['property_management'] }
+  const full = { found: 40, checking: 1, confirmed: 0, companies: Array.from({ length: 40 }, (_, i) => ({ name: `${i} `.padEnd(80, 'é"'), state: 'waiting' as const })) }
+  let raw = withCompanyList(withCompanyList(null, { list }), { reading: { attempt: 1, reading } })
+  raw = withCompanyList(raw, { progress: full })
+  assert.ok(raw.length <= 6000, `${raw.length} characters`)
+  assert.deepEqual(readStoredReading(raw), { attempt: 1, reading })
+  assert.deepEqual(JSON.parse(raw).list, list)
+  raw = withCompanyList(raw, { list: { ...list, total: 1 } })
+  assert.deepEqual(readStoredReading(raw), { attempt: 1, reading }, 'a later list keeps the reading')
 })

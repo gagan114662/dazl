@@ -127,7 +127,7 @@ export async function readScanStatus(db: Db, tenantId: string, jobId: string) {
   const cap = (run_report as { capacity?: { searches?: number; fetches?: number } | null }[] | null)?.at(-1)?.capacity ?? null
   const capacity_note = cap && ((cap.searches ?? 0) > 0 || (cap.fetches ?? 0) > 0) ? 'Platform search capacity reached today: results are thinner.' : null
   // While the search runs: the companies it has found and is checking, so the screen is never blank before the first lead.
-  // A store without the column (or a finished search) has none.
+  // A store without the column (or a finished search) has none. The column is read for a finished search too, for its reading below.
   const progressRaw = (await db.get<{ live_progress: string | null }>('SELECT live_progress FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId]).catch(() => undefined))?.live_progress
   const live = effectiveStatus(job) === 'running' ? parseLiveProgress(progressRaw) : null
   // #2609: whether the planner read the request as asking for an open role, and the attempt whose plan read it, for the lead card

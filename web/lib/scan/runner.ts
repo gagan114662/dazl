@@ -1698,7 +1698,8 @@ export const saveLiveProgress = (db: Database.Database, job: Pick<Job, 'id' | 'u
 // The companies that fit this search (#1910), stored beside its progress and kept when the search ends, however it ends.
 export const saveCompanyList = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, list: CompanyList): void => saveProgress(db, job, { list })
 // #2609: the planner's reading of the request, kept beside the progress for the lead card (company-list-store.ts). A plan with no
-// reading (a resumed round's no-plan fallback) leaves the one an earlier plan gave; the card reads it only for the attempt that planned it.
+// reading (a resumed round's no-plan fallback) leaves the one an earlier plan gave. The column is not cleared when a retry claims the
+// job, so the reading carries the attempt that planned it.
 const saveRequestReading = (db: Database.Database, job: Pick<Job, 'id' | 'user_id' | 'attempts'>, reading: RequestReading): void => saveProgress(db, job, { reading: { attempt: job.attempts, reading } })
 
 function profileMatch(q: NonNullable<CheckedLead['qualification']>, now: number): Enrichment {
