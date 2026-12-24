@@ -30,11 +30,21 @@ const home = (j: object) => journey({ profile: { sells: 'bread', website: '', bu
 const listed = (j: ScanRecord) => plainCampaign(campaignStatus({ id: j.id, next: { label: 'x', href: '/y' } }, j))
 
 test('#2124 #1727 a real search whose research answers in flight are all lost saves nothing, is not charged to the person, and can be run again from every screen', async t => {
-  // #2608: a priced search takes on one company until a research answer prices a question, so the service answers one research turn
-  // (a company confirmed, no person yet) and then stops, with that company's next turn and four more companies' first turns in flight
-  let research = 0
-  const w = world({ companies: 6, holdMs: 20, twoTurns: () => true, onModel: call => {
-    if (call.kind === 'buyer_research_turn' && ++research > 1) throw new TypeError('lost response')
+  // #2608: metered admission completes one bootstrap company before fan-out. Its priced answer rules it out as a buyer,
+  // so no lead is saved; the next five companies then lose their research answers in flight, preserving this outage scenario.
+  const lostCompanies = new Set<string>()
+  let allLost!: () => void
+  const fiveInFlight = new Promise<void>(resolve => { allLost = resolve })
+  const w = world({ companies: 6, holdMs: 20, onModel: async call => {
+    if (call.kind !== 'buyer_research_turn') return
+    if (call.company === 'Buyer 0 Offices') return Response.json({
+      text: JSON.stringify({ action: 'finish', record: { competitive_relation: 'not_buyer', status: 'not_publicly_found' } }),
+      model: 'claude-sonnet-4-6', usage: { input_tokens: 1000, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    })
+    lostCompanies.add(call.company!)
+    if (lostCompanies.size === 5) allLost()
+    await fiveInFlight
+    throw new TypeError('lost response')
   } })
   const previous = globalThis.fetch
   t.after(() => { globalThis.fetch = previous })
@@ -46,6 +56,7 @@ test('#2124 #1727 a real search whose research answers in flight are all lost sa
     // dazl's own ledger: the calls answered before settled at their cost, the lost ones stay held at their reserve
     const calls = scan.calls()
     assert.ok(calls.some(c => c.status === 'settled' && (c.actual_usd ?? 0) > 0), JSON.stringify(calls))
+    assert.equal(lostCompanies.size, 5, 'five distinct companies reached the concurrent outage')
     assert.equal(calls.filter(c => c.actual_usd === null).length, 5, 'five research answers were in flight and lost')
     assert.ok(scan.row().spent > 0, 'the per-scan ledger still counts what dazl may have paid')
 
