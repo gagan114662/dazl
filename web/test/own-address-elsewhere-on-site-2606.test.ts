@@ -92,3 +92,27 @@ test('#2606 research keeps the person\'s own address the company printed elsewhe
   const other = await research(email, { email: null, email_source_url: null }, billing)
   assert.deepEqual([other.person, other.title, other.email], ['Alex Rivera', 'Office Manager', null], 'the contact page gives the address to someone else')
 })
+
+
+test('#2606 a surname-first colleague blocks an ambiguous cross-page mailbox', () => {
+  const email = `alex@${domain}`
+  const seen = pages(email, '<h2>Chen, Alex</h2><p>Our hygienist.</p>')
+  assert.equal(verifyContact(lead, proposed(email), seen).email, null)
+  const own = pages(email, '<p>Rivera, Alex is our office manager.</p>')
+  assert.equal(verifyContact(lead, proposed(email), own).email, email, 'own surname-first rendering is not a colleague')
+})
+
+
+test('#2606 explicit recipient labels survive unrelated lowercase name reuse', () => {
+  const email = `alex@${domain}`
+  for (const line of [
+    `Billing questions? Write to Jordan Blake at ${email}. For help ask jordan.`,
+    `Billing questions? Jordan Blake: ${email}. For help ask blake.`,
+    `Billing questions? Blake, Jordan at ${email}. For help ask jordan.`,
+  ]) {
+    const seen = pages(email)
+    seen.set(contact, page(contact, `<title>Contact</title><p>${line}</p>`))
+    assert.equal(verifyContact(lead, proposed(email), seen).email, null, line)
+  }
+  assert.equal(verifyContact(lead, proposed(email), pages(email)).email, email, 'ordinary contact prose still keeps a unique personal mailbox')
+})

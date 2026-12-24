@@ -309,13 +309,15 @@ const ownSurnameBusiness = (first: string, buyer: string) => {
 }
 const addressFits = (local: string, name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
 // Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
-// Only a name printed first name first is read here, and its words the address does not spell must be ones the text never writes in
-// lower case: in prose "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
+// Names may be printed given-name first or surname first. Words the address does not spell must not occur in lower-case prose:
+// "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
 const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
 // Readings that share words with the buyer's own printed name ("Contact Müller, Jörg") are not someone else.
-const otherPeople = (source: string, buyer: string) => {
+const otherPeople = (source: string, buyer: string, explicitLabel = false) => {
   const people = printedPeople(source), buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
-  return people.filter(p => !p.reversed && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
+  // A comma inside prose ("Northshire, Alex is ...") is not a surname-first directory label.
+  // Keep reversed labels at the end, before punctuation or another capitalised field.
+  return people.filter(p => !(p.reversed && !explicitLabel && /^\s+\p{Ll}/u.test(source.slice(p.end))) && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
 }
 function anotherNameFits(text: string, buyer: string, email: string): boolean {
   const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
@@ -326,8 +328,9 @@ function anotherNameFits(text: string, buyer: string, email: string): boolean {
 // name after a house number is a street ("12 Fairview Rd, Lakeside. alex@"), and prose between them gives the address to no one.
 const LABEL_ONLY = /^(?:\s*(?:[:|–—-]|at)\s*|[^\S\n]*,[^\S\n]*(?:\p{Lu}[\p{L}’'-]*[^\S\n]*){1,3}[.:,|–—-]?[^\S\n]*)$/u
 function anotherNameBefore(text: string, buyer: string, email: string): boolean {
-  const source = text.normalize('NFC'), lower = lowerWords(source)
-  const named = otherPeople(source, buyer).filter(p => p.names[0].split(' ').every(w => !lower.has(w.toLowerCase())) && !/\d[^\S\n]*$/.test(source.slice(0, p.start)))
+  const source = text.normalize('NFC')
+  // An explicit recipient label is stronger evidence than unrelated lowercase prose elsewhere on the page.
+  const named = otherPeople(source, buyer, true).filter(p => !/\d[^\S\n]*$/.test(source.slice(0, p.start)))
   const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
     named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
