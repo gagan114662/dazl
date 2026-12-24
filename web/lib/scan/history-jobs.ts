@@ -63,7 +63,8 @@ export async function historyJobs(db: Db, userId: string, page: { limit?: number
 }
 
 // One page of the Leads history: the newest HISTORY_PAGE searches, or those older than `before` (a search id from the page
-// before), and whether older ones remain. One search more is read to tell, and left off the page.
+// before), and whether older ones remain. One search more is read to tell, and left off the page; it goes through the same
+// read-path settle as a listed one, which the next page would run on it anyway.
 export const HISTORY_PAGE = 20
 export async function historyPage(db: Db, userId: string, before?: string) {
   const jobs = await historyJobs(db, userId, { limit: HISTORY_PAGE + 1, before })

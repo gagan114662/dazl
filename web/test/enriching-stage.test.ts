@@ -87,7 +87,7 @@ test('status route, jobs route and the leads page use the effective status', asy
   assert.doesNotMatch(service, /\b(?:getDb|getScanDb)\s*\(/)
   assert.match(service, /status: effectiveStatus\(job\), enrichment: \{ state: enrichState\(job\)/)
   // The jobs route serves historyPage, a page of historyJobs (lib/scan/history-jobs.ts), which maps the effective status (behaviour: test/history-jobs.test.ts).
-  assert.match(rd('../app/api/scan/jobs/route.ts'), /historyPage\(/); assert.match(rd('../lib/scan/history-jobs.ts'), /historyPage[^]*historyJobs\(db, userId/); assert.match(rd('../lib/scan/history-jobs.ts'), /status: effectiveStatus\(j\)/)
+  assert.match(rd('../app/api/scan/jobs/route.ts'), /historyPage\(/); assert.match(rd('../lib/scan/history-jobs.ts'), /export async function historyPage\([^)]*\) \{\s*const jobs = await historyJobs\(db, userId/); assert.match(rd('../lib/scan/history-jobs.ts'), /status: effectiveStatus\(j\)/)
   const ui = rd('../app/app/leads/leads-client.tsx')
   assert.match(ui, /status === 'enriching'/); assert.match(ui, /The scan is not done until this ends/)
 })

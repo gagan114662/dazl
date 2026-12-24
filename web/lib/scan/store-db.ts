@@ -155,8 +155,9 @@ export async function latestJobId(db: Db, userId: string): Promise<string | unde
   return (await db.get<{ id: string }>(`SELECT id FROM scan_jobs WHERE user_id = ? ORDER BY created_at DESC, insert_seq DESC LIMIT 1`, [userId]))?.id
 }
 
-// before: a search id of the same account; only searches older than it are listed, in the same order, so the pages of a
-// long history follow on from each other. A search that is not the account's (or no longer exists) lists nothing.
+// before: a search id of the same account; only searches older than it are listed, in the same order (created_at, then
+// insert_seq for same-second searches), so the pages of a long history follow on from each other with no search skipped or
+// repeated. A search that is not the account's (or no longer exists) lists nothing.
 export function listJobs(db: Db, userId: string, limit = 20, before?: string): Promise<JobSummary[]> {
   return db.all<JobSummary>(
     `SELECT j.id, j.status, j.error, j.query, j.business_name, j.industry, j.location, j.csv_domain, j.created_at, j.finished_at,
