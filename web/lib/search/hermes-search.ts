@@ -312,19 +312,63 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-// #2607: the model gateway answers eight questions at a time (ops/hermes_buyer_gateway.py) and turns away one that waits too long
-// behind them. questionsOut counts this file's questions from the moment they are asked until they end, whatever the search. A
-// company asks its qualify question beside its fit question only while fewer than GATEWAY_SLOTS are out (gatewayRoom). It is an
-// estimate of a free slot, not a reservation: the questions each company asks in turn are not held to it, and other servers or
-// other parts of this one may share the gateway.
+// #2607: the model gateway answers eight questions at a time for every search (ops/hermes_buyer_gateway.py), lets eight more
+// wait 15 s and turns away the rest, and a research question turned away loses its company. Overlapping searches asked past
+// that and lost half their leads or more, so this server keeps at most GATEWAY_SLOTS of its questions out at once, whatever
+// the search: the next waits here, first come first served, until one ends or its search is stopped or interrupted (leaveLine,
+// interruptions: an interrupted search's question is refused once sent, checkAttempt). questionsOut counts the questions out,
+// from the moment they leave this line until they end. A company asks its qualify question beside its fit question only while
+// fewer than GATEWAY_SLOTS are out (gatewayRoom). The plan's two questions (`together`) are not held: each waits at a barrier
+// for the other (askGateway), and one held here would hold the other's slot until its own came. Questions this server asks
+// elsewhere (lib/llm/subscription-provider.ts) and other servers sharing the gateway are not counted.
+//
+// A team read question (list-team-read.ts) is long, about 75 s against a research turn's 10 s, and is waited for only to show
+// each listed company's people. It waits behind every other question and goes out only into a slot no search's research may
+// need: each search holds its research width (searchLimits parallel) from its start until its research is over
+// (holdForResearch), and the read takes what is left, always at least one. Counting only the companies being researched would
+// let the read into the moment between one company and the next, and the next would then wait the length of a team question.
+// Kept to three at a time, the read of a 40-company list went on two minutes past its search's research.
 export const GATEWAY_SLOTS = 8
-let questionsOut = 0
+let questionsOut = 0, teamOut = 0, researchHeld = 0
+const lineWaits: (() => void)[] = [], teamWaits: (() => void)[] = []
 const gatewayRoom = (): boolean => questionsOut < GATEWAY_SLOTS
-async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
-  questionsOut++
-  try { return await askGateway(...question) } finally { questionsOut-- }
+const teamRoom = (): boolean => questionsOut < GATEWAY_SLOTS && !lineWaits.length && teamOut < Math.max(1, GATEWAY_SLOTS - researchHeld)
+const waitInLine = (line: (() => void)[], signals: (AbortSignal | undefined)[]): Promise<void> => new Promise((resolve, reject) => {
+  const stops = signals.filter(signal => !!signal)
+  for (const signal of stops) signal.throwIfAborted()
+  const take = () => { for (const signal of stops) signal.removeEventListener('abort', leave); resolve() }
+  const leave = (event: Event) => {
+    const at = line.indexOf(take)
+    if (at >= 0) line.splice(at, 1)
+    for (const signal of stops) signal.removeEventListener('abort', leave)
+    reject((event.target as AbortSignal).reason)
+  }
+  line.push(take)
+  for (const signal of stops) signal.addEventListener('abort', leave)
+})
+const nextTeamQuestion = () => { while (teamWaits.length && teamRoom()) { questionsOut++; teamOut++; teamWaits.shift()!() } }
+// Returns what gives the slots back; a second call gives nothing back.
+const holdForResearch = (slots: number) => {
+  researchHeld += slots
+  let held = true
+  return () => { if (!held) return; held = false; researchHeld -= slots; nextTeamQuestion() }
 }
-async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean } = {}): Promise<unknown> {
+async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
+  const [, signal, usage, , kind, , options] = question
+  const team = kind === 'buyer_team_read', stops = [signal, options?.leaveLine, interruptions.get(usage)?.signal]
+  if (options?.together) questionsOut++
+  else if (team) { if (!teamWaits.length && teamRoom()) { questionsOut++; teamOut++ } else await waitInLine(teamWaits, stops) }
+  else if (questionsOut < GATEWAY_SLOTS && !lineWaits.length) questionsOut++
+  else await waitInLine(lineWaits, stops)
+  try { return await askGateway(...question) } finally {
+    if (team) teamOut--
+    // A slot passes straight to the question waiting longest; one taken past GATEWAY_SLOTS by the plan is not passed on.
+    const next = questionsOut <= GATEWAY_SLOTS ? lineWaits.shift() : undefined
+    if (next) next()
+    else { questionsOut--; nextTeamQuestion() }
+  }
+}
+async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
   // Gives back what this question set aside in the search's room: its answer is in, or it was never sent.
@@ -774,7 +818,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   // The team read of the company list (list-team-read.ts). The search ends only once it has: its questions are this search's spend.
   // It starts once the list is found, so the list is waited for first, also by a search that ends before it needs the list.
   let teamReading: Promise<ListRead | null> = Promise.resolve(null)
-  const ended = async <T>(made: () => T): Promise<T> => { await pendingCompanies; await teamReading; return made() }
+  const researchOver = holdForResearch(searchLimits().parallel)
+  const ended = async <T>(made: () => T): Promise<T> => { researchOver(); await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
   const pulse = async () => {
@@ -817,10 +862,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         // Every listed company with a website of its own has its team pages read, beside the research. It may spend at most
         // TEAM_READ_SHARE of the search's limit, so the research keeps the rest; one question that fails costs only its companies.
         if (found && process.env.DAZL_TEAM_READ !== '0') {
-          teamReading = readListTeams(found.list.id, prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read').then(String), {
+          teamReading = readListTeams(found.list.id, (prompt, _companies, stop) => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_team_read', 0, { leaveLine: stop }).then(String), {
             share: { usd: (deps.maxUsd ?? 1) * TEAM_READ_SHARE, spent: () => stageUse.get(usage)?.buyer_team_read?.usd ?? 0, worst: prompt => modelCostUsd(TEAM_READ_MODEL, prompt + 'x'.repeat(4096), MAX_TOKENS) },
             goOn: error => (error instanceof CompletionRejected && !(error instanceof ResearchInterrupted)) || (error instanceof Error && error.message === 'model_response_invalid'),
-            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse })
+            signal: deps.signal, jobId: deps.jobId, within: deps.timeLeft?.(), renew: pulse, together: GATEWAY_SLOTS })
         }
         return found?.best ?? []
       })
@@ -1598,7 +1643,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     if (confirmedCount() >= limits.confirmed || acceptedCount >= limits.accepted) break
     }
     if (!listFirst) await admitListed()
-    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning;notePace()}
+    } finally {sourceController.abort();await sourcing;await starting;await Promise.all(active);await requestsRunning;notePace();researchOver()}
     if(agentFailure)throw agentFailure
     // #2326: a search with fewer companies than RESEARCH_STALLS never reaches the outage count. When no company's research ended
     // and no research turn was answered after the last stall, it is the same outage: it ends interrupted, which the runner takes

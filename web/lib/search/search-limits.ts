@@ -21,9 +21,9 @@ export interface SearchLimits {
 }
 export function searchLimits(env: Record<string, string | undefined> = process.env): SearchLimits {
   // #2607: the operator's own plans take the same setting as every other account. A cap of two there held a list of 192
-  // companies to about one proven lead a minute on staging, which sets five. The plan link runs eight answers at once and
-  // queues the rest in the order they arrive (ops/hermes_buyer_gateway.py), so research delays planning and sorting
-  // questions rather than shutting them out.
+  // companies to about one proven lead a minute on staging, which sets five. The plan link runs eight answers at once, and the
+  // search server holds its questions past that in the order they arrive, a team read's last (hermes-search.ts GATEWAY_SLOTS),
+  // so research delays planning and sorting questions, and other searches', rather than shutting them out.
   const parallel = whole(env.DAZL_SEARCH_RESEARCH_PARALLEL, 3, 1, 12)
   return {
     planQueries: whole(env.DAZL_SEARCH_PLAN_QUERIES, 40, 1, 200),

@@ -113,11 +113,24 @@ test('a refusal ends the read only once the questions already out are answered, 
   assert.deepEqual([done.stopped, asked, done.read, saved.length], ['spend_refused:scan_spend_cap', 2, TEAM_READ_COMPANIES, TEAM_READ_COMPANIES])
 })
 
+// #2607: a search asks as many team read questions at once as the gateway has slots. Each answer here costs a tenth of what one
+// question may cost at most, as answers do: a question that fits the share only once fewer are out waits for one to end, so the
+// read takes in every company its share pays for, and one that cannot fit even alone ends it.
 test('questions asked at once together stay within the read\'s share, counting what the ones still out may cost', { timeout: 10_000 }, async () => {
-  let asked = 0
-  const done = await readListTeams('e'.repeat(24), async (_prompt, batch) => { asked++; await new Promise(resolve => setTimeout(resolve, 50)); return answer(batch) },
-    { fetch: host(TEAM_READ_COMPANIES * 6).fetch, goOn: () => false, together: 3, share: { usd: 1, spent: () => 0, worst: () => 0.4 } })
-  assert.deepEqual([asked, done.stopped], [2, 'spend_refused:team_read_share'])
+  let asked = 0, spent = 0, out = 0, highest = 0
+  const share = { usd: 1, spent: () => spent, worst: () => 0.4 }
+  const done = await readListTeams('e'.repeat(24), async (_prompt, batch) => {
+    asked++; out++; highest = Math.max(highest, spent + out * 0.4)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    out--; spent += 0.04
+    return answer(batch)
+  }, { fetch: host(TEAM_READ_COMPANIES * 6).fetch, goOn: () => false, together: 3, share })
+  assert.deepEqual([asked, done.read, done.stopped], [6, TEAM_READ_COMPANIES * 6, null], 'every company the share pays for is read')
+  assert.ok(highest <= share.usd, `the questions out could together cost ${highest}`)
+  let tried = 0
+  const alone = await readListTeams('e'.repeat(24), async (_prompt, batch) => { tried++; return answer(batch) },
+    { fetch: host(TEAM_READ_COMPANIES).fetch, goOn: () => false, together: 3, share: { usd: 0.3, spent: () => 0, worst: () => 0.4 } })
+  assert.deepEqual([tried, alone.stopped], [0, 'spend_refused:team_read_share'])
 })
 
 test('a host answer that ends before its last line keeps what came and says the list was not read whole', { timeout: 10_000 }, async () => {
