@@ -293,8 +293,9 @@ test('an undated lead that is Ready as a profile fit can be drafted, and one und
     try { createDraft(db, 'T', id, 'Fit-out Co', { manual: true }); return 'created' } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
   }
   assert.equal(attempt('MATCH 84/100: three clinics', 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
-  assert.equal(attempt('MATCH 84/100: three clinics', null, 'info@northwind-dental.example'), 'created', 'a company inbox with no named person is Ready too')
-  assert.equal(attempt('MATCH 84/100: three clinics', null, 'service@northwind-dental.example'), 'created')
+  // #2606: a company inbox with no named person is shown on the card but never drafted to
+  assert.equal(attempt('MATCH 84/100: three clinics', null, 'info@northwind-dental.example'), 'no_email_contact')
+  assert.equal(attempt('MATCH 84/100: three clinics', null, 'service@northwind-dental.example'), 'no_email_contact')
   assert.notEqual(attempt('MATCH 79/100: three clinics', 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
   assert.notEqual(attempt(null, 'Dana Ruiz', 'dana@northwind-dental.example'), 'created')
 })
