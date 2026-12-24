@@ -1,7 +1,7 @@
-// Operator-only: run reviewed prebuilt staging revisions against disposable workspaces on the signed-in Mac.
+// Operator-only: run reviewed prebuilt staging revisions against disposable workspaces on a machine signed in to a Claude subscription.
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage } from 'node:http'
 import { once } from 'node:events'
@@ -11,7 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import Database from 'better-sqlite3'
 import { saveKey } from '../lib/llm/key-store.ts'
-import { childEnv, cliTurn, codexCommand, personalTransport, signedIn } from './codex-local.mts'
+import { CLAUDE_EFFORT, CLAUDE_MODEL, claudeTurn, subscriptionLogin } from './claude-local.mts'
+import { personalTransport } from './codex-local.mts'
 import { sellerLineFor, spentUsd } from './matrix-run.mts'
 import { measureCase, type MatrixCase, type MatrixThresholds } from './matrix-score.mts'
 
@@ -27,6 +28,11 @@ process.once('SIGINT', () => interrupted.abort())
 process.once('SIGTERM', () => interrupted.abort())
 
 class Refusal extends Error {}
+
+// NEVER-AGAIN #1: nothing installs or builds on the production and staging box, and this runner runs npm ci. These are the box paths
+// ops/staging/deploy.sh checks for; DAZL_BOX_MARKERS can only add paths to them, never remove one.
+const boxMarkers = ['/usr/local/lib/dazl-prod', '/usr/local/lib/dazl-staging/pull-prebuilt.sh', '/etc/dazl-staging', '/var/lib/dazl-staging-deploy', '/srv/dazl-prod', '/srv/dazl-staging']
+const onDazlBox = () => [...boxMarkers, ...(process.env.DAZL_BOX_MARKERS ?? '').split(/\s+/).filter(Boolean)].some(path => existsSync(path))
 
 async function requestBody(req: IncomingMessage) {
   const chunks: Buffer[] = []
@@ -99,10 +105,18 @@ async function artifact(root: string, commit: string, bundle: string, env: NodeJ
   return cwd
 }
 
-async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: number, work: string, env: NodeJS.ProcessEnv) {
+async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: number, version: string, work: string, env: NodeJS.ProcessEnv) {
   const local = await mkdtemp(join(work, 'case-'))
   const signal = AbortSignal.any([AbortSignal.timeout(timeoutS * 1000), interrupted.signal])
-  const transport = personalTransport(cliTurn())
+  const turn = claudeTurn(undefined, version)
+  const transport = personalTransport(async (...args) => {
+    try { return await turn(...args) }
+    catch (error) {
+      // A child error cannot prove Claude did not consume the turn, so the shared transport must not retry it.
+      if (error instanceof Error && error.message === 'codex_turn_failed') throw new Error('codex_incomplete')
+      throw error
+    }
+  })
   const gateway = await bridge(transport, signal)
   let proc: ChildProcess | undefined
   let db: Database.Database | undefined
@@ -152,7 +166,7 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
     if (typeof job !== 'string' || !/^[a-f0-9]{24}$/.test(job)) throw new Refusal('scan_job_missing')
     for (;;) {
       signal.throwIfAborted()
-      if (transport.stopped()) throw new Refusal(transport.reason() ?? 'codex_stopped')
+      if (transport.stopped()) throw new Refusal((transport.reason() ?? 'codex_stopped').replace(/^codex_/, 'claude_'))
       const reading = await Promise.race([processExit, get(`/api/scan/status?job_id=${job}`, { headers })])
       if (!reading.ok) throw new Refusal(`scan_status_http_${reading.status}`)
       const state = await reading.json()
@@ -164,12 +178,13 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
         throw new Refusal('incomplete_scan')
       const spend = db.prepare(`SELECT COUNT(*) AS calls, SUM(CASE WHEN status = 'settled' AND actual_usd IS NOT NULL THEN 1 ELSE 0 END) AS settled
         FROM scan_spend_calls WHERE scan_job_id = ?`).get(job) as { calls: number; settled: number | null }
-      if (!spend.calls || spend.calls !== spend.settled) throw new Refusal('unsettled_or_refused_spend')
+      const modelUse = turn.report()
+      if (!spend.calls || spend.calls !== spend.settled || modelUse.unpriced_turns) throw new Refusal('unsettled_or_refused_spend')
       const usd = spentUsd(db, job)
       if (usd > cap) throw new Refusal('scan_over_cap')
       const { candidates, leads, ready, domain_pct, named_pct, dated_pct } = measureCase(db, tenant, job, entry)
       console.log(JSON.stringify({ commit, case: entry.id, status: 'done', candidates, leads, ready, domain_pct, named_pct, dated_pct,
-        seconds: Math.round((Date.now() - started) / 1000), usd, settled_calls: spend.settled, ...usage }))
+        seconds: Math.round((Date.now() - started) / 1000), usd, settled_calls: spend.settled, ...usage, ...modelUse }))
       return
     }
   } catch (error) {
@@ -186,29 +201,27 @@ async function runCase(cwd: string, commit: string, entry: MatrixCase, cap: numb
 
 async function main() {
   const [base, candidate, baseBundle, candidateBundle, ids] = process.argv.slice(2)
-  if (process.platform !== 'darwin' || process.env.CI || !base || !candidate || !sha(base) || !sha(candidate) || base === candidate || !baseBundle || !candidateBundle || !ids || process.argv.length !== 7)
-    throw new Refusal('usage on the authorized Mac: staging-benchmark.mts BASE_SHA PR_SHA BASE_ARTIFACT PR_ARTIFACT CASE_ID[,CASE_ID...]')
+  if (process.env.CI || !base || !candidate || !sha(base) || !sha(candidate) || base === candidate || !baseBundle || !candidateBundle || !ids || process.argv.length !== 7)
+    throw new Refusal('usage, never in CI: staging-benchmark.mts BASE_SHA PR_SHA BASE_ARTIFACT PR_ARTIFACT CASE_ID[,CASE_ID...]')
+  if (onDazlBox()) throw new Refusal('refused_on_dazl_box: run the matched staging benchmark on another Linux server or a Mac')
   const source = await readFile(join(repo, 'bench/prompts.json'), 'utf8')
   const plan = JSON.parse(source) as { cases: MatrixCase[]; thresholds: MatrixThresholds }
   const selected = ids.split(',')
   const cases = selected.map(id => plan.cases.find(entry => entry.id === id))
   const cap = Math.min(1, plan.thresholds.per_case_confirm_cap_usd)
   if (cases.some(c => !c) || new Set(selected).size !== selected.length || !(cap > 0)) throw new Refusal('invalid_case_selection')
+  const { version } = await subscriptionLogin().catch(() => { throw new Refusal('claude_subscription_login_unavailable') })
   const work = await mkdtemp(join(tmpdir(), 'dazl-staging-benchmark-'))
   try {
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: work, TMPDIR: work, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1' }
     const before = await artifact(join(work, 'base'), base, baseBundle, env)
     const after = await artifact(join(work, 'candidate'), candidate, candidateBundle, env)
-    if (!await signedIn().catch(() => false)) throw new Refusal('chatgpt_codex_login_unavailable')
-    const [command, ...commandArgs] = codexCommand()
-    const version = (await exec(command, [...commandArgs, '--version'], { env: childEnv(), timeout: 15_000 })).stdout.trim()
-    if (!/^codex-cli \d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(version)) throw new Refusal('codex_cli_version_unavailable')
-    console.log(JSON.stringify({ base, candidate, environment: 'staging', provider: 'openai', mode: 'chatgpt-codex-cli', cli_version: version,
-      model: 'chatgpt-codex', effort: 'low', prompt_set: createHash('sha256').update(source).digest('hex'), cases: selected, cap_usd: cap,
+    console.log(JSON.stringify({ base, candidate, environment: 'staging', provider: 'claude', mode: 'claude-cli', cli_version: version,
+      model: CLAUDE_MODEL, effort: CLAUDE_EFFORT, prompt_set: createHash('sha256').update(source).digest('hex'), cases: selected, cap_usd: cap,
       timeout_s: timeoutS, limits }))
     for (const entry of cases as MatrixCase[]) {
-      await runCase(before, base, entry, cap, work, env)
-      await runCase(after, candidate, entry, cap, work, env)
+      await runCase(before, base, entry, cap, version, work, env)
+      await runCase(after, candidate, entry, cap, version, work, env)
     }
     console.log(JSON.stringify({ base, candidate, completed_cases_per_side: cases.length, status: 'complete' }))
   } finally { await rm(work, { recursive: true, force: true }) }
