@@ -9,7 +9,8 @@
 //      conflicting websites, restricted inbox, past-title people; only cited/own-site/user-checked reads "Confirmed";
 //   2. "Write a message" on an eligible lead sends one POST /api/outreach { lead_id } per attempt (the existing draft
 //      action), even on a double click against a slow server; after a failure it can be retried; a made draft opens in
-//      Outreach (a11287f4) and the lead is under Approved back on Leads; nothing else is written;
+//      Outreach (a11287f4); back on Leads the lead is still under To decide, marked Draft written, and moves to Approved
+//      only once its email is approved (#2611); nothing else is written;
 //   3. held leads omit the draft action and show the reason (no email, window, timing);
 //   4. Reject opens an optional-reason step (presets, free text, Cancel/Escape writes nothing and Escape leaves the lead
 //      open); Confirm reject sends the existing quarantine POST with "Rejected: <reason>" (or just "Rejected" with none);
@@ -70,7 +71,8 @@ let heldMode = false; const retryCalls = []
 const feedbackPath = '/api/leads/' + 'c'.repeat(24) + '/feedback'
 LEADS[1].useful_feedback_id = null
 const writes = []; const outreachBodies = []; const quarantineCalls = []
-const drafted = [] // leads with a draft made from them: the campaign record Leads reads its Approved tab from
+const drafted = [] // leads with a draft made from them: the campaign record Leads reads its tabs from
+const approvedEmails = new Set() // leads whose email was approved in Outreach (#2611): only these are under Approved
 const DRAFT_ID = 'e'.repeat(24)
 const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: 1280, height: 1000 } })
 await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
@@ -107,7 +109,7 @@ const routeApi = async route => {
   if (u.pathname === '/api/scan/jobs') return json({ jobs: [] })
   if (m === 'GET' && u.pathname === '/api/settings/profile') return json({ sells: 'Practice management software' })
   if (m === 'GET' && u.pathname === '/api/monitors') return json({ monitors: [] })
-  if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: 'draft', created_at: 1, sent_at: null })) })
+  if (u.pathname === `/api/campaigns/${JOB}`) return json({ job: { id: JOB }, leads: [], messages: drafted.map((lead_id, i) => ({ id: `${i}`.padStart(24, 'f'), lead_id, to_email: 'hello@brightdental.example', subject: 'Hi', status: approvedEmails.has(lead_id) ? 'approved' : 'draft', created_at: 1, sent_at: null })) })
   if (u.pathname === '/api/outreach' && m === 'POST') {
     const body = JSON.parse(req.postData()); outreachBodies.push(body)
     await new Promise(res => setTimeout(res, 800)) // a slow server: a double click lands while the first request is in flight
@@ -340,11 +342,23 @@ try {
   await page.waitForURL(url => url.pathname === '/app/outreach' && url.searchParams.get('message_id') === DRAFT_ID && url.searchParams.get('job_id') === JOB, { timeout: 15000 })
   assert.deepEqual(outreachBodies, [{ lead_id: 'a'.repeat(24) }, { lead_id: 'a'.repeat(24) }], 'one request per attempt: the failed one and the retry')
   assert.deepEqual(writes, [`POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, `POST /api/leads/${C}/quarantine`, `DELETE /api/leads/${C}/quarantine`, 'POST /api/outreach', 'POST /api/outreach'], 'no other writes')
-  // Back on Leads, the lead with a draft is under Approved, not To decide.
+  // #2611: back on Leads, writing and opening the draft has not approved the lead: it is still under To decide, marked
+  // Draft written, and Approved counts none.
+  await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
+  await rowsOf(page).first().waitFor({ timeout: 15000 })
+  await page.waitForFunction(() => /Approved 0/.test(document.querySelector('[data-testid=tab-approved]')?.textContent ?? ''))
+  assert.match(await rowOf(page, 'Bright Dental').textContent(), /Draft written/)
+  const written = await (await open(page, 'Bright Dental')).textContent()
+  assert.match(written, /^BDBright Dental Draft written/)
+  assert.doesNotMatch(written, /Approved/)
+  await closePanel(page)
+  // Approving its email in Outreach is what moves it to Approved.
+  approvedEmails.add('a'.repeat(24))
   await page.goto(LEADS_URL, { waitUntil: 'networkidle' })
   await rowsOf(page).first().waitFor({ timeout: 15000 })
   await page.waitForFunction(() => ![...document.querySelectorAll('[data-testid=leads-row]')].some(r => r.textContent.includes('Bright Dental')))
   await page.getByTestId('tab-approved').click()
+  assert.match(await rowOf(page, 'Bright Dental').textContent(), /Approved/)
   assert.match(await (await open(page, 'Bright Dental')).textContent(), /^BDBright Dental Approved/)
   await closePanel(page)
 
