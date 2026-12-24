@@ -52,7 +52,9 @@ function listed(v: unknown): ListedCompany[] {
     if (!id || !name) return []
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
-    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), filings: filings(r.signals) }]
+    // A company with no filing carries no filings key, so a list from a host without company signals reads back as it was sent.
+    const filed = filings(r.signals)
+    return [{ id, name, category: text(r.category, 80), website, own_site: r.own_site === true && !!accountHost(website), listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), ...(filed.length ? { filings: filed } : {}) }]
   })
 }
 

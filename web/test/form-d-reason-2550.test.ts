@@ -31,7 +31,7 @@ test('a company of the list carries the SEC filings joined to it, each on its ow
     'a filing on another site, on another filing\'s page, from another source, with no ISO day or of an unknown kind is not taken')
   assert.deepEqual(listedLead(company).listed_filings, company.filings)
   const [plain] = (await companyPage('ab'.repeat(12), 0, 1, async () => Response.json({ rows: [{ ...row([]), signals: undefined }] })))!
-  assert.deepEqual([plain.filings, listedLead(plain).listed_filings], [[], undefined])
+  assert.deepEqual([plain.filings, listedLead(plain).listed_filings], [undefined, undefined], 'a company with no filing carries none')
 })
 
 async function research(t: TestContext, filingText: string | null, { now = '2026-12-23T15:00:00Z', brief = 'Property managers in Oakland, California', signals = [signal] }: { now?: string; brief?: string; signals?: unknown[] } = {}) {
