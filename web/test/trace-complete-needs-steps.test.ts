@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { trajectSpans } from '../lib/evals/trajectdb.ts'
 
 const row = { id: 't1', job_id: 'j1', tenant_id: 'u1', created_at: 1_800_000_000 } as never
-const trace = (spans: unknown[]) => ({ id: 't1', path: 'scan.discovery', started_at: '2027-01-15T00:00:00.000Z', synthetic: true, redacted: true, input: { request: 'dentists' }, spans, output: { outcome: 'done', leads: [] }, capture: { complete: true } }) as never
+const trace = (spans: unknown[]) => ({ id: 't1', path: 'scan.discovery', started_at: '2027-01-15T00:00:00.000Z', synthetic: true, redacted: true, agent: { label: 'test' }, input: { request: 'dentists' }, spans, output: { outcome: 'done', leads: [] }, capture: { complete: true } }) as never
 const complete = (spans: unknown[]) => {
   const a = trajectSpans(row, trace(spans))[0].attributes.find(x => x.key === 'dazl.capture_complete')
   return Object.values(a!.value)[0]
