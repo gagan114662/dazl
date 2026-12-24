@@ -113,7 +113,7 @@ test('#2249 a reviewed vacancy replaces a generic query without adding searches 
     const { searches } = await run(['Studios'], event, event, '', brief, { earlier })
     assert.ok(searches.slice(0, 3).includes(event))
     assert.ok(!earlier.some(q => searches.includes(q)))
-    assert.equal(searches.length, 8, 'three planned queries plus the five existing employer searches')
+    assert.equal(searches.length, 13, 'three planned queries plus the eleven searches of its one kind of buyer, one of which the plan asked already')
   } finally {
     process.env.DAZL_SEARCH_PLAN_QUERIES = plan
     process.env.DAZL_SEARCH_QUERIES = queries
@@ -437,7 +437,9 @@ test('a local company search reads distinct sites before repeated pages and prof
     process.env.DAZL_SEARCH_QUERIES = '90'
     const { searches, prompts } = await run(['design businesses'], 'design businesses Anytown', 'Anytown studios', '', query,
       { kind: 'organisations', rows })
-    assert.equal(searches.length, 8)
+    // the plan's three queries and its one kind's eleven lanes, less the plain lane the plan asked already; the local contact search
+    // is added and the list is cut back to that length
+    assert.equal(searches.length, 13)
     assert.ok(!searches.includes(query), 'paraphrased categories cannot release the original brief')
     assert.ok(searches.slice(0, 6).some(q => q.includes('design businesses Anytown') && q.includes('phone')))
     const sources = prompts.flatMap(prompt => JSON.parse(prompt.split('EVIDENCE: ')[1]).map((r:{url:string}) => r.url))

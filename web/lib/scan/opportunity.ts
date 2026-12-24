@@ -14,6 +14,7 @@ import { leadPerson } from '../people/lead-person.ts'
 import { discoverState, discoverApprove, discoverContact, discoverLinkedIn, discoverMissing, discoverProofHold, discoverSite, isDiscoverLead } from '../discover/card.ts'
 import { domainBasisFor, publishedContact, PUBLISHED_EMAIL_RE, type DomainBasisKind } from '../outreach/published-email.ts'
 import { eventDateCopy } from './date-copy.ts'
+import { reasonStaleDay } from '../discover/reason-dates.ts'
 import { domainReviewFor } from '../outreach/domain-review-view.ts'
 
 export interface CardLead {
@@ -115,7 +116,9 @@ export function opportunityCard(l: CardLead, buyerRoles = '', now: Date = new Da
       // #1579: the same rule as the "Message on LinkedIn" button (discoverLinkedIn). A proof hold (no date, a required check, not a fit)
       // is the next step in its own words; "Message ... on LinkedIn" is said only when that button is on the card.
       : hold ? hold : reach ? `Message ${reach.name} on LinkedIn yourself: open their profile and mention the event only as context.` : who ? `Find a way to reach ${who.name}.` : 'Find the person to contact before reaching out.'
-    const dateNote = !l.event_date ? 'event date unknown'
+    const stale = l.event_date ? null : reasonStaleDay(d.timing_note)
+    const dateNote = stale ? `${stale.day}, ${stale.future ? 'in the future, so not trusted' : `older than the ${stale.limitDays ? `${stale.limitDays}-day ` : ''}limit`}`
+      : !l.event_date ? 'event date unknown'
       : d.date_status !== 'verified' ? `${l.event_date}, event date unconfirmed`
       : d.event_date_proof === 'page_structured' ? `${l.event_date}, from the source page’s structured data`
       : d.event_date_proof === 'ats_structured' ? `${l.event_date}, from the job posting record`

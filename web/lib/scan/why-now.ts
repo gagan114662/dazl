@@ -12,7 +12,7 @@ import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
 type StoredRow = { connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }
 export interface WhyNowLead {
-  signal: string; source_url: string; event_date: string | null; published_at?: string | null
+  signal: string; source_url: string; event_date: string | null; published_at?: string | null; timing_note?: string | null
   signal_kind?: string | null; event_date_proof?: string | null; day_verified?: boolean; window_missed?: boolean
   score: number; fit: number | null; intent?: number | null; source_kind?: string | null; qualification?: string | null
   enrichments?: ReadonlyArray<StoredRow> | null
@@ -60,9 +60,12 @@ export function whyNowKind(l: KindFields): string | null {
   if (isHiringTrigger(l.signal, l.signal_kind) || l.signal_kind === 'open_role_language') return HOT_SIGNAL_LABEL.hiring
   if (l.signal_kind) return STORED_KIND_LABEL[l.signal_kind] ?? signalLabel(l.signal_kind)
   if (hiringPage(l)) return HOT_SIGNAL_LABEL.hiring
-  // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
   const hot = hotSignalKind(l.signal)
-  return hot && hot !== 'hiring' ? HOT_SIGNAL_LABEL[hot] : null
+  if (hot !== 'hiring') return hot ? HOT_SIGNAL_LABEL[hot] : null
+  // The search's word list reads "not hiring" and "hiring is on hold" as hiring; isHiringTrigger above already turned those down.
+  // The list also reads "recruiting" as hiring, which isHiringTrigger takes only as "is recruiting": read as "hiring", the same
+  // negation and freeze rules decide ("not recruiting", "a recruiting freeze").
+  return isHiringTrigger(l.signal.replace(/\brecruiting\b/gi, 'hiring')) ? HOT_SIGNAL_LABEL.hiring : null
 }
 
 // The qualify step's grade out of 100 when the company was graded from its own pages; else the stored grade in the list's own words
@@ -97,7 +100,7 @@ export function whyNow(l: WhyNowLead, query?: string | null, readHiring?: boolea
   return {
     kind,
     claim: l.signal.replace(/\s+/g, ' ').trim(),
-    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true }),
+    date: cardDate(l.event_date, l.published_at, { dayVerified: l.day_verified === true, windowMissed: l.window_missed === true, timingNote: l.timing_note }),
     proof: { url: l.source_url, host },
     score: scoreOf(l),
     missing: (readHiring ?? requestAsksForHiring(query)) && !holdsPosting(l) ? [HIRING_UNPROVEN] : [],
