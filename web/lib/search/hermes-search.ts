@@ -302,17 +302,34 @@ async function qualifyOffered(signal: AbortSignal | undefined): Promise<QualifyS
   return contract.qualify === 'v1' ? 'on' : 'off:gateway_without_qualify_v1'
 }
 
-// #2607: the model gateway answers eight questions at a time (ops/hermes_buyer_gateway.py) and turns away one that waits too long
-// behind them. questionsOut counts this file's questions from the moment they are asked until they end, whatever the search. A
-// company asks its qualify question beside its fit question only while fewer than GATEWAY_SLOTS are out (gatewayRoom). It is an
-// estimate of a free slot, not a reservation: the questions each company asks in turn are not held to it, and other servers or
-// other parts of this one may share the gateway.
+// #2607: the model gateway answers eight questions at a time for every search (ops/hermes_buyer_gateway.py), lets eight more wait
+// 15 s and turns away the rest, and a research question turned away loses its company. Overlapping searches asked past that and
+// lost half their leads or more, so this server keeps at most GATEWAY_SLOTS of its questions out at once, whatever the search:
+// the next waits here, first come first served, until one ends or its search is stopped. questionsOut counts the questions out,
+// from the moment they leave this wait until they end. A company asks its qualify question beside its fit question only while
+// fewer than GATEWAY_SLOTS are out (gatewayRoom), so an early question never makes another company's wait. The plan's two
+// questions (`together`) are not held: each waits at a barrier for the other (askGateway), and halves held there could take every
+// slot. Another server sharing the gateway is not counted.
 export const GATEWAY_SLOTS = 8
 let questionsOut = 0
+const slotWaits: (() => void)[] = []
 const gatewayRoom = (): boolean => questionsOut < GATEWAY_SLOTS
+const gatewaySlot = (signal: AbortSignal | undefined): Promise<void> => new Promise((resolve, reject) => {
+  signal?.throwIfAborted()
+  const take = () => { signal?.removeEventListener('abort', leave); resolve() }
+  const leave = () => { const at = slotWaits.indexOf(take); if (at >= 0) slotWaits.splice(at, 1); reject(signal!.reason) }
+  slotWaits.push(take)
+  signal?.addEventListener('abort', leave, { once: true })
+})
 async function analyze(...question: Parameters<typeof askGateway>): ReturnType<typeof askGateway> {
-  questionsOut++
-  try { return await askGateway(...question) } finally { questionsOut-- }
+  const [, signal, , , , , options] = question
+  if (options?.together || (questionsOut < GATEWAY_SLOTS && !slotWaits.length)) questionsOut++
+  else await gatewaySlot(signal)
+  try { return await askGateway(...question) } finally {
+    // A slot passes straight to the question waiting longest; one taken past GATEWAY_SLOTS by the plan is not passed on.
+    const next = questionsOut <= GATEWAY_SLOTS ? slotWaits.shift() : undefined
+    if (next) next(); else questionsOut--
+  }
 }
 async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void> } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>

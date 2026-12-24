@@ -3,13 +3,14 @@
 // follows the operator's setting on every route, and each search says how fast its research went and what a proven lead cost.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { costing, gatewayEnv, withEnv, world } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
 
 publicDns()
 
 gatewayEnv()
-const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { runHermesDiscovery, GATEWAY_SLOTS } = await import('../lib/search/hermes-search.ts')
 const { runWithoutAccountSpend } = await import('../lib/scan/spend-cap.ts')
 const { withChatgptTest, CODEX_MODEL } = await import('../lib/llm/chatgpt-test.ts')
 const { isShown } = await import('../lib/discover/check.ts')
@@ -95,5 +96,42 @@ test('a search the person stops still reports the pace of the research it finish
     assert.equal(pace[0].parallel, 2)
     assert.equal(pace[0].proven, shown.size, 'each lead the person was shown is counted as proven')
     assert.ok(shown.size >= 3 && pace[0].researched < COMPANIES, JSON.stringify(pace[0]))
+  } finally { globalThis.fetch = real }
+})
+
+// #2607: searches that overlap share the gateway, which answers eight questions at once, lets eight more wait and turns away any
+// past that (ops/hermes_buyer_gateway.py); a research question turned away loses its company once the gateway stays full. Three
+// searches researching six companies each asked it for eighteen answers together.
+test('searches that overlap never ask the gateway for more answers than it runs at once, and every company of each is a lead', async () => {
+  const real = globalThis.fetch
+  const running = Number(/^\s*concurrency = (\d+)$/m.exec(readFileSync(new URL('../../ops/hermes_buyer_gateway.py', import.meta.url), 'utf8'))![1])
+  assert.equal(GATEWAY_SLOTS, running, 'the search server keeps to the slots the gateway runs')
+  // The gateway's admission, each answer taking 20 ms: the most questions it held at once, running or waiting for one of the
+  // running slots (busy), and those it turned away.
+  let admitted = 0, busy = 0, peak = 0, turnedAway = 0
+  const slots: (() => void)[] = []
+  const w = world({ companies: COMPANIES, flatPlan: true })
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const u = new URL(String(input))
+    if (u.hostname !== 'hermes.fixture.test' || u.pathname === '/health') return w.fetch(input as string, init)
+    if (admitted >= running * 2) { turnedAway++; return Response.json({ error: 'gateway_refused' }, { status: 429 }) }
+    admitted++; peak = Math.max(peak, admitted)
+    if (busy >= running) await new Promise<void>(resolve => slots.push(resolve)); else busy++
+    try { await new Promise(resolve => setTimeout(resolve, 20)); return await w.fetch(input as string, init) } finally {
+      admitted--
+      const next = slots.shift()
+      if (next) next(); else busy--
+    }
+  }) as typeof fetch
+  try {
+    const searches = await paced(() => withEnv({ DAZL_CHATGPT_TEST_USERS: 'private', DAZL_SEARCH_RESEARCH_PARALLEL: '6' }, () => withChatgptTest('private', () =>
+      Promise.all([1, 2, 3].map(() => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 1, readPage: w.readPage })))))))
+    assert.equal(turnedAway, 0, 'no question was turned away')
+    assert.equal(peak, GATEWAY_SLOTS, `${peak} questions were at the gateway at once`)
+    for (const r of searches.result) {
+      assert.equal(r.stop, 'end_turn', r.note ?? '')
+      assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, COMPANIES, 'every company of the search is a proven lead')
+    }
+    assert.deepEqual(searches.pace.map(p => [p.parallel, p.researched, p.proven]), [1, 2, 3].map(() => [6, COMPANIES, COMPANIES]))
   } finally { globalThis.fetch = real }
 })

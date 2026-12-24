@@ -10,9 +10,9 @@ import { searchHost } from './company-base.ts'
 import { readTeams, type TeamAsk, type TeamCompany, type TeamRead } from './team-read.ts'
 
 export const LIST_READ_MOST = 1000
-// Questions asked at once. The gateway answers eight at a time for all searches together and refuses a question past sixteen
-// waiting (ops/hermes_buyer_gateway.py), and this search's research asks there three at a time (search-limits.ts): the read
-// keeps to as many, so one search uses six of the eight and two searches still fit.
+// Questions asked at once. The search server sends the gateway eight questions at a time for all searches together and holds the
+// rest in the order they arrive (hermes-search.ts GATEWAY_SLOTS): the read keeps to three, so a search's own research still has
+// most of the eight.
 const TOGETHER = 3
 // The longest a list's read may take, and what it leaves of the search's own time. A stopped read still waits for the questions
 // it has out, each up to two minutes (hermes-search.ts), and the search then needs a minute to finish in.
