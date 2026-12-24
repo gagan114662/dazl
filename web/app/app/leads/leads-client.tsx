@@ -1752,7 +1752,7 @@ export default function LeadsClient() {
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
       {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
-      {jobId && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />}
+      {jobId && !leads.length && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} />}
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1864,14 +1864,6 @@ export default function LeadsClient() {
           </ul>
         </section>
       )}
-      {jobId && (() => {
-        const rows=undatedProofProspects([...remainingResearch,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
-        return rows.length>0 ? <details className="mb-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
-          <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
-          <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
-          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
-        </details>:null
-      })()}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
         const n = cardCounts([...decisionLeads, ...rejectedHeld], scanEmails?.approved ?? null)
@@ -1919,6 +1911,17 @@ export default function LeadsClient() {
           <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!scanEmails?.approved.has(l.id) : !l.quarantined_at && !scanEmails?.approved.has(l.id))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={scanEmails?.drafted ?? null} approved={Object.fromEntries([...scanEmails?.approved ?? []].map(id => [id, true]))} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
+      {/* #1038: a search with leads gives the top of the page to the list (15 rows at 1440x900); the research kept with no
+          date and the folded list of matching companies follow it. */}
+      {jobId && (() => {
+        const rows=undatedProofProspects([...remainingResearch,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
+        return rows.length>0 ? <details className="mt-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
+          <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
+          <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
+          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
+        </details>:null
+      })()}
+      {jobId && leads.length > 0 && <div className="mt-4"><CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} folded /></div>}
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
         {panelHeader}

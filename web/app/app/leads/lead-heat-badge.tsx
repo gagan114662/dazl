@@ -9,7 +9,7 @@ export function LeadHeatBadge({lead, badgeOnly}:{lead:DiscoverStateLead; badgeOn
   const hold = !badgeOnly && isDiscoverLead(lead) ? discoverNotReady(lead) : null
   if (!hold) return null
   const label = hold.charAt(0).toUpperCase() + hold.slice(1)
-  return <span className="block whitespace-normal [overflow-wrap:anywhere] text-xs text-[var(--ink-2)]">{label}</span>
+  return <span className="text-xs text-[var(--ink-2)]" title={label}>{label}</span>
  }
  const cls='pill pill-mint mr-2 mb-2'
  // Ready on the qualify step's grade alone, with no dated reason: said so, so nobody reads it as timely.
