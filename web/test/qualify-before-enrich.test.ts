@@ -312,3 +312,64 @@ test('a company taken from the business list carries the website the list gives 
   assert.equal(lead.listed_site, 'kes-power.example')
   assert.equal(lead.domain, null, 'the research still establishes the website before it is the company\'s')
 })
+
+// dazl.ai, 2026-12-24: four searches for one town's dental clinics each left 7 to 9 companies from the business list with no qualify
+// grade, the same companies every time, so they sat in Research only while every graded neighbour was Ready as a profile fit. Five
+// listed home pages could not be read when the company was qualified (the old domain the list gives refused, or the page needed a
+// browser), and three were read but graded on a sentence the check refused. The research then confirmed each one's proof on another
+// page of the company's own website, which nothing graded. The shapes below are those leads'; companies, places and wording are made up.
+test('a company the qualify step could not grade is graded once on its own website when its research confirms the proof there', async () => {
+  const company = 'Fernhill Dental Studio', site = 'fernhill-dentist.example', about = `https://${site}/about/`, home = `https://${site}/`
+  const local = { location: 'Brookvale, Ontario, Canada', offer: 'Appointment reminders for clinics', roles: ['Owner'] }
+  const named = 'Fernhill Dental Studio, your trusted Brookvale dental clinic, welcomes new patients of every age.'
+  const unnamed = 'We care for families across Brookvale with gentle, modern dentistry.'
+  const proof = 'Fernhill Dental Studio has cared for families in Brookvale since 2009.'
+  const aboutPage = { url: about, title: `About ${company}`, page_age: null, text: `${proof} ${unnamed}` }
+  const homePage = { url: home, title: company, page_age: null, text: `${named} Book online today.` }
+  const directory = 'https://listings.example/fernhill-dental-studio'
+  const cases: { name: string; listed: string; readHome?: boolean; evidence?: string; first?: string; late?: string | null; score?: number; verdict?: string; refuse?: boolean; asked: number; kept: string | null }[] = [
+    { name: 'listed home unreadable, proof on another website', listed: 'https://www.fernhill-old.example/', late: named, asked: 1, kept: named },
+    { name: 'listed home unreadable, proof on the listed website', listed: `http://www.${site}/`, late: unnamed, asked: 1, kept: unnamed },
+    { name: 'another website: a sentence that does not name it decides nothing', listed: 'https://www.fernhill-old.example/', late: unnamed, asked: 1, kept: null },
+    { name: 'graded under the bar: kept as it was, not cut', listed: 'https://www.fernhill-old.example/', late: named, score: 70, asked: 1, kept: null },
+    { name: 'graded NO: kept as it was, not cut', listed: 'https://www.fernhill-old.example/', late: named, verdict: 'NO', score: 10, asked: 1, kept: null },
+    { name: 'proof on a listing site, not the company website', listed: 'https://www.fernhill-old.example/', evidence: directory, late: named, asked: 0, kept: null },
+    { name: 'listed home read and refused, proof on another page of it', listed: home, readHome: true, first: 'your trusted Brookvale dental clinic', late: unnamed, asked: 2, kept: unnamed },
+    { name: 'listed home read and refused, proof on that same page', listed: home, readHome: true, evidence: home, first: 'your trusted Brookvale dental clinic', late: named, asked: 1, kept: null },
+    { name: 'a spending refusal leaves the lead as it was', listed: 'https://www.fernhill-old.example/', late: named, refuse: true, asked: 1, kept: null },
+  ]
+  for (const c of cases) {
+    const evidence = c.evidence ?? about
+    const quote = evidence === home ? named : proof
+    const lead = { ...listedLead({ id: 'x', name: company, category: 'dentist', website: c.listed, own_site: true, listed_email: null, listed_phone: null, address: null,
+      city: 'Brookvale', region: 'ON', country: 'CA', locations: 1, sources: ['meta'], site: null, team: null }) } as CheckedLead
+    const published: CheckedLead[] = [], prompts: string[] = []
+    let turns = 0, refused = 0
+    const checked = await researchBuyer(lead, local, {
+      read: async u => u === about ? aboutPage : u === home && (c.readHome || u !== lead.evidence_url) ? homePage : u === directory ? { url: directory, title: company, page_age: null, text: proof } : null,
+      search: async () => [], mx: async () => false, publish: row => { published.push(row) },
+      outOfBudget: e => e instanceof Error && e.message.startsWith('spend_refused') ? (refused++, true) : false,
+      qualify: async p => {
+        prompts.push(p)
+        if (prompts.length === 1 && c.first) return { verdict: 'MATCH', score: 93, deciding_quote: c.first }
+        if (c.refuse) throw new Error('spend_refused:scan_spend_cap')
+        return { sells: 'dental care', sells_to: 'families', verdict: c.verdict ?? 'MATCH', score: c.score ?? 91, deciding_quote: c.late }
+      },
+      ask: async () => {
+        turns++
+        if (turns === 1 && evidence !== lead.evidence_url) return { action: 'read', url: evidence }
+        return { action: 'finish', record: { company, domain: site, evidence_url: evidence, evidence_quote: quote, signal: quote, why: quote, competitive_relation: 'end_buyer', status: 'not_publicly_found' } }
+      },
+    })
+    assert.equal(checked.proof, 'confirmed', c.name)
+    assert.notEqual(checked.contact_research?.reason, 'qualify_below_bar', `${c.name}: research already done, a late grade cuts nothing`)
+    assert.equal(prompts.length, c.asked, `${c.name}: qualify questions asked`)
+    assert.equal(published.at(-1)?.qualification, checked.qualification, c.name)
+    if (c.kept) {
+      assert.deepEqual([checked.qualification?.verdict, checked.qualification?.score, checked.qualification?.quote], ['MATCH', 91, c.kept], c.name)
+      assert.ok([about, home].includes(checked.qualification!.url), c.name)
+      assert.ok(prompts.at(-1)!.includes(proof), `${c.name}: the confirmed proof page is among the pages graded`)
+    } else assert.equal(checked.qualification, undefined, c.name)
+    assert.equal(refused, c.refuse ? 1 : 0, `${c.name}: a spending refusal is reported to the search`)
+  }
+})

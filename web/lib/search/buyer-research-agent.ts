@@ -350,6 +350,8 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
  const rank=(l:CheckedLead)=>(l.proof==='confirmed'&&isShown(l)?4:0)+(l.person&&(l.email||l.linkedin_url)?2:l.person?1:0)
  let qualification:Qualification|null=null
  let reconsider:((site:string)=>Qualification|null)|undefined
+ // The pages the qualify question was asked on (their addresses, one per line), so the same pages are never graded twice.
+ let gradedOn:string|null=null
  let previousClaim:CheckedLead|null=null
  let best=lead,bestRecord:Record<string,unknown>|null=null,routeSearched=false,roleSearched=false,peopleSearched=false,signSearched=false
  // The last record whose proof passed and that named a person, verified or not: the one a LinkedIn search for that person re-checks.
@@ -583,6 +585,20 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
    const match=reconsider(ownSite)
    if(match?.verdict==='MATCH'&&match.score>=QUALIFY_BAR)qualification=match
   }
+  // Still ungraded, though the research confirmed the proof on a page of the company's own website: its listed home page could not
+  // be read when it was qualified, or the sentence the answer rested on was refused. The question is asked once more, on that
+  // website's pages read by now (proof page first), unless those are the pages already graded. As above, only a MATCH at the bar is
+  // kept and nothing is cut, since its contact research is done; the sentence must name the company unless ownSite shows the website
+  // is its own. A spending-limit refusal leaves the record as it is; any other failure stops the search, as a research turn's does.
+  if(!qualification&&deps.qualify&&reason!=='verification_unavailable'&&reason!=='research_budget_stopped'&&site&&accountHost(record.evidence_url)===site&&
+     record.company===lead.company&&record.proof==='confirmed'&&isShown(record)&&record.quote_on_page&&!record.buyer_excluded&&!record.proof_check&&
+     !record.unconfirmed_conditions?.length&&!record.reason_stale&&record.date_certain!==false){
+   const read=[...new Set([pages.get(record.evidence_url),...pages.values()])].filter((p):p is SeenPage=>!!p?.text&&accountHost(p.url)===site).slice(0,3)
+   if(read.length&&read.map(p=>p.url).join('\n')!==gradedOn){
+    const late=await qualifyCompany(lead.company,read,context,deps.qualify,ownSite,deps.vacancyPatterns).catch((e:unknown)=>{if(deps.outOfBudget?.(e))return null;throw e})
+    if(late?.verdict==='MATCH'&&late.score>=QUALIFY_BAR)qualification=late
+   }
+  }
   let checked:CheckedLead={...record,...(qualification?{qualification}:{}),contact_research:{reason,pages_read:reads,team_pages_read:teamReads,linkedin_match:!!record.linkedin_url,turns}}
   // The telephone numbers this organisation prints: on the pages of its own website that were read, or, with no website known,
   // just after its name on the page it was found on. Used only to tell the same-place question which names share a number.
@@ -756,6 +772,7 @@ export async function researchBuyer(lead:CheckedLead,context:{location:string;of
   if(ahead&&ahead.read.map(p=>p.url).join('\n')!==read.map(p=>p.url).join('\n'))await drop()
   if(read.length){
    const asking=ahead??qualifying(read)
+   gradedOn=asking.read.map(p=>p.url).join('\n')
    asking.go()
    const verdict=answerOf(await asking.verdict),reply=asking.reply()
    if(!verdict&&!own&&reply)reconsider=site=>checkedQualification(lead.company,read,reply,site)
