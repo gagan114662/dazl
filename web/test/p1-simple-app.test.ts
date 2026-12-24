@@ -48,7 +48,8 @@ test('Settings is three sections: Plan, Account, Connect your email; every other
   assert.deepEqual([...top.matchAll(/<([A-Z]\w+Panel)\b/g)].map(m => m[1]), ['PlanPanel', 'SellsPanel', 'AccountPanel', 'GmailPanel'], 'what shows before anything is opened')
   for (const kept of ['TeamPanel', 'SessionsPanel', 'LifecyclePanel', 'AuditPanel', 'MemoryPanel', 'CompetitorsPanel', 'RepliesPanel', 'AutopilotPanel', 'CrmPanel', 'CalcomPanel', 'EnrichmentPanel', 'UsagePanel', 'AdvancedPanel', 'LinkedInExtensionPanel', 'SearchMarketPanel'])
     assert.equal((page.match(new RegExp('<' + kept + '\\b', 'g')) ?? []).length, 1, kept + ' is still reachable')
-  assert.equal((page.match(/<details className="drawer card mb-4"/g) ?? []).length, 3)
+  // one group in Plan (#2340), two in Account, one in Connect your email
+  assert.equal((page.match(/<details className="drawer card mb-4"/g) ?? []).length, 4)
   assert.equal(/<details[^>]*\bopen\b/.test(page), false, 'groups start closed')
   // a link to a part inside a closed group still lands on it
   assert.match(code('app/app/settings/open-on-hash.tsx'), /group\.open = true/)

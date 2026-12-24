@@ -10,14 +10,16 @@ import { denied } from '@/lib/workspace-access'
 import { systemMailAvailable } from '@/lib/system-mail'
 import { competitorTargets } from '@/lib/linkedin-tasks/competitor-targets'
 import { hasExtension } from '@/lib/linkedin-tasks/buyers'
+import { watchIntervalS } from '@/lib/play-cadence'
 
 export async function GET() {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   // emails: whether this host can send the new-leads email after a run (#1042, lib/play-mail.ts), so the Plays page
-  // never promises an email the host cannot send
+  // never promises an email the host cannot send. saved_play_interval_s: how often a play saved now repeats (#2591), for
+  // the Leads button's words
   const db = await getDb()
-  return NextResponse.json({ watches: await listWatches(db, user.tenantId), emails: systemMailAvailable(), linkedin_connected: await hasExtension(db, user.tenantId) })
+  return NextResponse.json({ watches: await listWatches(db, user.tenantId), emails: systemMailAvailable(), linkedin_connected: await hasExtension(db, user.tenantId), saved_play_interval_s: watchIntervalS(false) })
 }
 
 export async function POST(req: NextRequest) {
@@ -39,7 +41,7 @@ export async function POST(req: NextRequest) {
   const query = typeof body?.query === 'string' ? body.query.trim() : ''
   const icp = normalizeIcp(body?.icp)
   if (query.length < 3 || query.length > 600 || !icp) return NextResponse.json({ error: 'A search and its profile are needed' }, { status: 400 })
-  // Optional per-run budget, validated like POST /api/scan; each weekly run is bounded separately (not the watch in total).
+  // Optional per-run budget, validated like POST /api/scan; each run is bounded separately (not the watch in total).
   const budgetSupplied = body !== null && typeof body === 'object' && 'budget' in body
   const nb = normalizeScanBudget(budgetSupplied ? body.budget : undefined, budgetSupplied)
   if (!nb.ok) return NextResponse.json({ error: 'invalid_budget', detail: nb.error }, { status: 400 })

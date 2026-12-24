@@ -36,10 +36,10 @@ export function cleanVenues(raw:unknown):Venue[] {
  }
  return out
 }
-const fold=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}@]+/gu,' ').trim()
+export const fold=(s:string)=>s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N}@]+/gu,' ').trim()
 const host=(url:string)=>new URL(url).hostname.replace(/^www\./,'')
 // The poster is selling, or is a business recruiting staff: never a buyer, whatever label the reading gave it.
-const SELLING=/\bwe (?:offer|provide|specialize|specialise)\b|\bour (?:services?|company|business|rates|prices|(?:growing |professional |friendly )?(?:team|staff|crew|clients|customers))\b|\bfree (?:quotes?|estimates?|consultations?)\b|\bcall (?:us|now|today)\b|\bbook (?:now|online|today)\b|\bcontact us\b|\b(?:i am|i'm|we are|we're) (?:a |an )?(?:professional|experienced|certified|licensed|reliable|trusted|local)\b|\b(?:i|we) (?:am|are) (?:available|offering)\b|\bjoin our\b|\bnow hiring\b/i
+export const SELLING=/\bwe (?:offer|provide|specialize|specialise)\b|\bour (?:services?|company|business|rates|prices|(?:growing |professional |friendly )?(?:team|staff|crew|clients|customers))\b|\bfree (?:quotes?|estimates?|consultations?)\b|\bcall (?:us|now|today)\b|\bbook (?:now|online|today)\b|\bcontact us\b|\b(?:i am|i'm|we are|we're) (?:a |an )?(?:professional|experienced|certified|licensed|reliable|trusted|local)\b|\b(?:i|we) (?:am|are) (?:available|offering)\b|\bjoin our\b|\bnow hiring\b/i
 const MONTHS=['january','february','march','april','may','june','july','august','september','october','november','december']
 const iso=(y:number,m:number,d:number)=>{const t=new Date(Date.UTC(y,m,d));return t.getUTCFullYear()===y&&t.getUTCMonth()===m&&t.getUTCDate()===d?t.toISOString().slice(0,10):null}
 function printedDate(value:string,today:Date):string|null {

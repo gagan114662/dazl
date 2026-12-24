@@ -1,6 +1,6 @@
 'use client'
-import { useEffect, useState } from 'react'
-import type { CompanyList, ListedCompany } from '@/lib/search/company-base'
+import { Fragment, useEffect, useState } from 'react'
+import type { CompanyList, ListedCompany, SiteContacts } from '@/lib/search/company-base'
 
 // #1910: the companies that fit this search, from public business listings, a page at a time, and all of them in one file (#2550).
 // Shown apart from the leads: nothing here is ready to contact, and it says so. It appears while the research is still running and
@@ -9,6 +9,37 @@ interface Page { list: CompanyList; offset: number; page_size: number; attributi
 const POLL_MS = 4000
 const words = (kind: string) => kind.replace(/^b2b_/, '').replaceAll('_', ' ')
 const number = (n: number) => n.toLocaleString('en')
+const pageName = (u: string) => { try { const url = new URL(u); return (url.hostname.replace(/^www\./, '') + url.pathname).replace(/\/$/, '') } catch { return u } }
+// The read day is a UTC date (ops/company_base.py), so it is shown as that day wherever the reader is.
+const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+// #2550: what the company's own website publishes, each beside the page it is on, so a reader can open that page and check it.
+export function OnItsWebsite({ site }: { site: SiteContacts }) {
+  if (!site.emails.length && !site.phones.length) return null
+  const from = (page: string) => <span className="text-[var(--ink-3)]"> (<a className="underline" href={page} target="_blank" rel="noopener noreferrer nofollow">{pageName(page)}</a>)</span>
+  // A phone number is kept on one line: broken across two it reads as two numbers.
+  const found = [...site.emails.map(e => <span key={e.address}>{e.address}{from(e.page)}</span>),
+    ...site.phones.map(p => <span key={p.number}><span className="whitespace-nowrap">{p.number}</span>{from(p.page)}</span>)]
+  return (
+    <span className="block text-xs text-[var(--ink-2)]" data-testid="company-site">
+      On its website: {found.map((f, i) => <Fragment key={i}>{i > 0 && ' · '}{f}</Fragment>)}{' '}
+      <span className="text-[var(--ink-3)]">read {day(site.read)}, not checked</span>
+    </span>
+  )
+}
+
+// The people and addresses the company's own website prints, as dazl read and checked them there (list-team-read.ts).
+function OnSite({ company }: { company: ListedCompany }) {
+  const { people, emails } = company.team!
+  const others = emails.filter(e => !people.some(p => p.email === e))
+  if (!people.length && !others.length) return <span className="block text-xs text-[var(--ink-3)]" data-testid="company-team">No names or addresses on the pages dazl read</span>
+  return (
+    <span className="block text-xs mt-0.5" data-testid="company-team">
+      On its website: {people.map(p => [p.name, p.title, p.email].filter(Boolean).join(', ')).join(' · ')}
+      {others.length > 0 && <>{people.length > 0 && ' · '}{others.join(', ')}</>}
+    </span>
+  )
+}
 
 // Folded to one line once the search has leads, so the leads are what the first screen shows (#1038); one press opens it.
 export default function CompanyListPanel({ jobId, running, folded = false }: { jobId: string; running: boolean; folded?: boolean }) {
@@ -25,7 +56,8 @@ export default function CompanyListPanel({ jobId, running, folded = false }: { j
         const r = await fetch(`/api/scan/companies?job_id=${encodeURIComponent(jobId)}&offset=${offset}`, { signal: AbortSignal.timeout(15000) })
         const j = r.ok ? await r.json() : null
         if (!live) return
-        if (j?.list) { setPage(j as Page); setFailed(false) } else { waiting = !!j; setFailed(!j && offset > 0) }
+        // While the search runs, a shown page is read again: the people on each company's website come in as their sites are read.
+        if (j?.list) { setPage(j as Page); setFailed(false); waiting = true } else { waiting = !!j; setFailed(!j && offset > 0) }
       } catch { if (!live) return; waiting = true; setFailed(offset > 0) }
       if (waiting && running) timer = setTimeout(() => void read(), POLL_MS)
     }
@@ -45,7 +77,7 @@ export default function CompanyListPanel({ jobId, running, folded = false }: { j
         </div>
       </div>
       <div id="company-list-body" hidden={!shown}>
-      <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.</p>
+      <p className="text-sm text-[var(--ink-2)] mt-1">{list.more && 'This is a large area, so dazl lists the ones that are easiest to reach. '}From public business listings: {number(list.with_website)} with a website, {number(list.with_email)} with a listed email. These are not ready leads. dazl has not checked their listed emails or found a reason to contact them yet{running ? '; it is researching the best ones now' : ''}.{companies?.some(c => c.team) && ' Names and addresses “on its website” are printed on that company’s own pages.'}</p>
       {list.kinds.length > 0 && <p className="text-xs text-[var(--ink-2)] mt-1 [overflow-wrap:anywhere]">Kinds of business: {list.kinds.map(words).join(', ')}</p>}
       {companies ? (
         <ul className="mt-3 divide-y divide-[var(--line)] border-t border-[var(--line)]" aria-busy={busy}>
@@ -58,6 +90,8 @@ export default function CompanyListPanel({ jobId, running, folded = false }: { j
                 {c.listed_phone && <> · {c.listed_phone}</>}
                 {c.listed_email && <> · {c.listed_email} (listed, not checked)</>}
               </span>
+              {c.site && <OnItsWebsite site={c.site} />}
+              {c.team && <OnSite company={c} />}
               {c.sources.length > 0 && <span className="block text-xs text-[var(--ink-3)]">Listed by {c.sources.join(', ')}</span>}
             </li>
           ))}
