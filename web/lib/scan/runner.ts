@@ -70,6 +70,7 @@ import { collectAdvanced, xSearchQuery } from '../advanced/index.ts'
 import { markWatchLeads } from '../watch.ts'
 import type { AdvPlatform } from '../advanced/config.ts'
 import { beginScanTrace } from '../evals/capture.ts'
+import { withTraceSteps } from '../evals/steps.ts'
 import { buildSourcePrompt, canonUrl, collectEvidenceReport, normalizeSources, selfDescribedUrls } from '../sources/index.ts'
 import { SearchTrace, summarizeTrace, evidenceSplit, type SourceStats } from '../search/trace.ts'
 import { directQueries, hasHiringSignal } from '../search/direct-queries.ts'
@@ -1516,7 +1517,8 @@ function holdTrialBudget(db: Database.Database, job: Job): void {
 }
 
 // Production trace capture (lib/evals/capture.ts) is OFF unless DAZL_TRACE_CAPTURE=1: then this attempt is recorded and,
-// once it ends, its redacted trace is stored. Off, the run is exactly runJobUntraced.
+// once it ends, its redacted trace is stored. Off, the run is exactly runJobUntraced. The buyer search records its own steps
+// (lib/evals/steps.ts) into the same recorder.
 // Qodo High on #1511 (+ #1521 follow-up): enough raw candidates stops further company-first passes, except that an OR request's only
 // funding-announcement pass is always reached: board passes after the target are skipped, the funding pass runs. Board hits are
 // unverified, so stopping first would mean no funding prospect is ever searched for. Spend, deadline and cap stops still apply.
@@ -1533,7 +1535,7 @@ export async function runJob(db: Database.Database, job: Job, deps: RunDeps = {}
   const capture = beginScanTrace(job, deps)
   if (!capture) return runJobUntraced(db, job, deps)
   let outcome = 'threw'
-  try { const r = await runJobUntraced(db, job, capture.deps); outcome = r; return r } finally { await capture.finish(outcome) }
+  try { const r = await withTraceSteps(capture.recorder, () => runJobUntraced(db, job, capture.deps)); outcome = r; return r } finally { await capture.finish(outcome) }
 }
 
 // The hard per-scan spend cap (lib/scan/spend-cap.ts, #377/#533): the whole attempt, post-finish enrichment included, runs
