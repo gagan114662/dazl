@@ -2,6 +2,7 @@ import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { fetchPublicHtml } from '../net/public-fetch.ts'
 import { atsPostingRef, type AtsRecord } from '../sources/ats-posting.ts'
 import { sameCompanyName } from '../connectors/free-site-finder.ts'
+import { sameWebsite } from '../search/buyer-candidate-filter.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
 import type { DiscoveredLead, SeenPage } from './agent.ts'
@@ -752,6 +753,17 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
         out = { ...out, signal: 'Job posting for ' + (titled ? c.signal : (bindMeta.sole.title ?? '').replace(/\s+/g, ' ').trim()) }
       }
     }
+  }
+  // #2004: a company's own job page with no typed posting prints the title as its one heading and a single "Posted" day (judge reads
+  // only one). A claim that opens with that heading is the posting's own header, so the printed day is the posting's: the claim is
+  // restated as the posting. A line of the page's boilerplate never opens with its heading, and keeps no job day (#2250).
+  if (printedDay && bindMarkup && u && c.quote_on_page && c.signal_seen && quotedClaim(c) && !discoveryHiringSignal(c.signal) &&
+      (!c.signal_date || c.signal_date === printedDay) && sameWebsite(c.domain, u.hostname) &&
+      ![...jsonLdBodies(bindMarkup)].some(block => /JobPosting/.test(block))) {
+    const headings = [...visibleHtml(bindMarkup).matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)]
+    const heading = headings.length === 1 ? text(headings[0][1]).replace(/\s+/g, ' ').trim() : ''
+    const quote = fold(c.evidence_quote ?? ''), head = fold(heading)
+    if (head && (quote === head || quote.startsWith(head + ' '))) out = { ...out, signal: 'Job posting for ' + heading }
   }
   if (metadata?.gone) return {
     ...c, proof: 'gone', quote_on_page: false, signal_seen: false, email: null, email_source_url: null,
