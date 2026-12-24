@@ -232,3 +232,14 @@ test('#2607 once a fit answer rules a company out, the search asks no more quali
     assert.equal(r.leads.filter(l => l.proof === 'confirmed' && isShown(l)).length, companies - 1, 'every other company is a proven lead')
   } finally { globalThis.fetch = real }
 })
+
+test('#2607 spending refusal is heard before a slow fit answer completes', async () => {
+  const events: string[] = []
+  await research({ fit: fitRecord({ competitive_relation: 'same_category', primary_business_quote: said }), spare: () => true, fitTurns: 12, qualifyTurns: 1, events,
+    qualify: () => { throw new Error('spend_refused:scan_spend_cap') },
+    outOfBudget: () => { events.push('budget stop'); return true },
+  })
+  assert.ok(events.includes('qualify answered'))
+  assert.ok(events.includes('fit answered'))
+  assert.ok(events.indexOf('budget stop') < events.indexOf('fit answered'), JSON.stringify(events))
+})
