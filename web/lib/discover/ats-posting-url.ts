@@ -24,7 +24,7 @@ export function atsPosting(url: string | URL): AtsPosting | null {
   const host = u.hostname.toLowerCase(), seg = u.pathname.split('/').filter(Boolean)
   const enc = encodeURIComponent
 
-  if (/(^|\.)greenhouse\.io$/.test(host) && seg.length >= 3 && seg[1] === 'jobs' && /^\d+$/.test(seg[2]))
+  if ((host === 'boards.greenhouse.io' || host === 'job-boards.greenhouse.io') && seg.length >= 3 && seg[1] === 'jobs' && /^\d+$/.test(seg[2]))
     return {
       platform: 'greenhouse',
       apiUrl: `https://boards-api.greenhouse.io/v1/boards/${enc(seg[0])}/jobs/${seg[2]}`,

@@ -36,9 +36,9 @@ const reasonIsPosting = (l: WhyNowLead): boolean => l.event_date_proof === 'ats_
 const hiringPage = (l: WhyNowLead): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
 
 // Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting page in the lead's records lifts the note. Board
-// rows are written only when a board lists a role (lib/signals); "Unconfirmed: " marks a board nobody tied to this company.
+// rows may name a whole board, so require an individual supported posting; "Unconfirmed: " marks a board nobody tied to this company.
 const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(e =>
-  (e.kind === 'hiring' || e.kind === 'hiring-role') && !!e.source_url?.trim() && !(e.value ?? '').startsWith('Unconfirmed: '))
+  (e.kind === 'hiring' || e.kind === 'hiring-role') && atsPosting(e.source_url ?? '') !== null && !(e.value ?? '').startsWith('Unconfirmed: '))
 
 function kindOf(l: WhyNowLead): string | null {
   // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
