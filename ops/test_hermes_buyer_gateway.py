@@ -136,6 +136,10 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(record['properties']['event_kind'], {'type': 'string', 'enum': ['funding', 'expansion', 'launch', 'contract', 'other', 'none']})
         self.assertIn('event_kind', record['required'])
         self.assertIn('area', record['required'])
+        # #2673: the two facts sorting asks, null when the sources do not say (web/lib/search/end-buyer.ts).
+        for fact in ('requested_kind', 'sells_offer'):
+            self.assertEqual(record['properties'][fact], {'type': ['boolean', 'null']})
+            self.assertIn(fact, record['required'])
 
     def test_native_gateway_refuses_api_key_auth_before_client_creation(self):
         import sys
