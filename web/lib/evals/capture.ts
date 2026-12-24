@@ -17,6 +17,7 @@ import { getDb, type Db, type Tx, type TxBody } from '../db/client.ts'
 import { resolveServedCommit } from '../commit-marker.ts'
 import { TraceRecorder, TRACE_VERSION, type Trace, type TraceLead } from './trace.ts'
 import { redactTrace } from './redact.ts'
+import { jobReadiness } from './lead-readiness.ts'
 
 export type Env = Record<string, string | undefined>
 export const DEFAULT_RETENTION_DAYS = 14
@@ -112,9 +113,16 @@ const parseIcp = (s: string | null | undefined): unknown => { try { return s ? J
 // logged by class, nothing kept): a trace stored with an empty lead list and complete: true would replay as a complete
 // zero-lead run. Legitimately empty when the leads live in another store (the scan still runs on SQLite while
 // DATABASE_URL points the Db layer at Postgres before cutover): the table exists there and has no rows.
-function jobLeads(db: Db, job: TraceJob): Promise<TraceLead[]> {
-  return db.all<TraceLead>(`SELECT l.name, l.company, l.contact, l.source_url, l.evidence_excerpt AS excerpt, l.event_date, l.review_reason, l.confidence
+// Each lead also carries when it was saved and its readiness (./lead-readiness.ts), for the trace loop's scores. Those are a reading of
+// the leads, not part of them: a readiness read that fails leaves them out, and the trace is stored without them.
+async function jobLeads(db: Db, job: TraceJob): Promise<TraceLead[]> {
+  const rows = await db.all<TraceLead & { id: string }>(`SELECT l.id, l.name, l.company, l.contact, l.source_url, l.evidence_excerpt AS excerpt, l.event_date, l.review_reason, l.confidence, l.created_at AS saved_at
     FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.id = ? AND j.user_id = ? ORDER BY l.company`, [job.id, job.user_id])
+  const readiness = await jobReadiness(db, job.user_id, job.id).catch(e => { console.error(JSON.stringify({ trace_capture: 'readiness_unread', job: job.id, error: errorKind(e) })); return null })
+  return rows.map(({ id, saved_at, ...l }) => {
+    const r = readiness?.get(id)
+    return { ...l, saved_at: saved_at == null ? null : Number(saved_at), ...(r ? { readiness: r } : {}) }
+  })
 }
 
 // Fits a trace into `maxBytes` of UTF-8 JSON - the exact bytes stored - dropping content in stages, each recorded in
