@@ -68,7 +68,7 @@ test('finding 1: the Leads page renders the two lists from that split, each unde
   assert.match(leadsPage, /const researchLeads = \[\.\.\.reviewSplit\.research, \.\.\.unconfirmedTiming\.filter\(kept\)\]/)
   // #1592: a third list, split from the same research leads, for companies without the event the search asked for
   assert.match(leadsPage, /const \{ noEvent, other: remainingResearch \} = splitNoEvent\(researchLeads\.filter\(l => !researchIds\.has\(l\.id\)\)\)/)
-  assert.match(leadsPage, /const n = cardCounts\(\[\.\.\.decisionLeads, \.\.\.rejectedHeld\], draftedLeads, approved\)/)
+  assert.match(leadsPage, /const n = cardCounts\(\[\.\.\.decisionLeads, \.\.\.rejectedHeld\], scanEmails\?\.approved \?\? null\)/)
   assert.match(leadsPage, /researchIds\.has\(panelLead\.id\)[\s\S]{0,180}researchDetails\(panelLead\)/)
   const details = leadsPage.slice(leadsPage.indexOf('const researchDetails ='), leadsPage.indexOf('if (!jobId && invalidSearchLink)'))
   assert.match(details, /channels\.email && <ResearchPublishedEmail/)
@@ -110,10 +110,10 @@ test('finding 2: Home prints that count beside Latest leads for each state of th
 
 
 test('finding 4: a badge after a company name is separated from it by a space in the text', () => {
-  // the decision card: new, Rejected and Approved badges each follow the name with a text space
+  // the decision card: new, Rejected, Approved and Draft written (#2611) badges each follow the name with a text space
   const line = leadsPage.match(/<h2 className="lead-company\b[^"]*">[\s\S]*?<\/h2>/)?.[0]
   assert.ok(line && line.includes('{c.company}'), 'the lead panel heading names the company')
-  assert.equal(line.match(/&& <>\{' '\}<span className="ml-1"><Pill /g)?.length, 3)
+  assert.equal(line.match(/&& <>\{' '\}<span className="ml-1"><Pill[ >]/g)?.length, 4)
   assert.doesNotMatch(line, /&& <span className="ml-2"><Pill /, 'no badge glued to the name')
   // the older row layout's badge too
   assert.equal(leadsPage.match(/\{!!l\.watch_new && <>\{' '\}<span /g)?.length, 2)
