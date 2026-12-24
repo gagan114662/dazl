@@ -133,7 +133,7 @@ export default function FollowupsClient() {
     <div className="@container p-4 sm:p-8 max-w-3xl">
       <h1 className="text-2xl font-semibold tracking-tight mb-1">Follow-ups</h1>
       <p className="text-[#555] text-sm mb-6">
-        Automatic follow-ups only go to people who replied with interest, at most two per thread, 3 and 5 days after the last activity. A new reply from them stops the sequence.
+        {ask === 'unavailable' ? 'You manage replies in your own email during the beta.' : data ? 'Automatic follow-ups only go to people who replied with interest, at most two per thread, 3 and 5 days after the last activity. A new reply from them stops the sequence.' : 'Review your follow-ups here.'}
         {data && !data.enabled && ask !== 'unavailable' && ' They are off right now.'}
       </p>
       {data?.hold && data.hold !== 'followups_off' && data.threads.some(t => t.scheduled_at) && (
