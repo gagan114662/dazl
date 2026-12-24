@@ -881,6 +881,22 @@ class ClaudeCodeRoute(unittest.TestCase):
         command = seen[0][0]
         self.assertEqual(command[command.index('--model') + 1], gateway.CLAUDE_CODE_MODEL)
 
+    def test_a_team_read_is_answered_without_thinking_and_other_kinds_as_before(self):
+        import json
+        def settings(command):
+            return json.loads(command[command.index('--settings') + 1]) if '--settings' in command else {}
+        run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+        gateway.claude_code_complete({'prompt': 'x', 'model': 'claude-haiku-4-5', 'response_kind': 'buyer_team_read'}, run=run, environ=self.ENV)
+        command, kwargs = seen[0]
+        self.assertIs(settings(command).get('alwaysThinkingEnabled'), False)
+        # The settings files stay unread and the environment stays PATH and HOME.
+        self.assertEqual(command[command.index('--setting-sources') + 1], '')
+        self.assertEqual(kwargs['env'], self.ENV)
+        for kind in ('buyer_research_turn', 'buyer_company_kinds', None):
+            run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
+            gateway.claude_code_complete({'prompt': 'x', **({'response_kind': kind} if kind else {})}, run=run, environ=self.ENV)
+            self.assertNotIn('alwaysThinkingEnabled', settings(seen[0][0]), kind)
+
     def test_the_model_asked_is_the_one_the_gateway_says_it_serves(self):
         # dazl stops a search whose answer comes from a model it has no price for.
         run, seen = self.run_with(self.stream(self.INIT, self.RESULT))
