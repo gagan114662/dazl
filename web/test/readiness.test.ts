@@ -209,9 +209,14 @@ test('first scan, leads reviewed and first approved email: done only on evidence
   assert.deepEqual([rows({ jobs: [done] }).scan.state, rows({ jobs: [done] }).scan.detail], ['done', '1 finished; latest: counts unavailable'])
   // Leads reviewed.
   assert.deepEqual([rows({ jobs: [done], messages: [], campaigns: [{ id: 'd1', qualification: { rejected: 0 } }] }).review.state, rows({ jobs: [done], messages: [], campaigns: [] }).review.fix], ['todo', { kind: 'link', href: '/app/leads?job_id=d1', label: 'Review leads' }])
-  assert.equal(rows({ messages: [{ status: 'draft' }], campaigns: [] }).review.detail, 'leads approved into drafts')
-  assert.equal(rows({ messages: [], campaigns: [{ id: 'x', qualification: { rejected: 2 } }] }).review.detail, 'leads approved into drafts or rejected (2 rejected)')
-  assert.equal(rows({ messages: [{ status: 'skipped' }], campaigns: [] }).review.state, 'todo', 'a skipped email is not an approval')
+  // #2611: writing a draft never approves a lead (Leads keeps it under To decide until its email is approved in Outreach),
+  // so no state of this row calls a lead approved.
+  assert.equal(rows({ jobs: [done], messages: [], campaigns: [] }).review.detail, 'write a message to the leads of a finished scan, or reject them')
+  assert.equal(rows({ messages: [{ status: 'draft' }], campaigns: [] }).review.detail, 'leads written into drafts')
+  assert.equal(rows({ messages: [], campaigns: [{ id: 'x', qualification: { rejected: 0 }, outreach: { drafts: 1, approved: 0, sent: 0 } }] }).review.detail, 'leads written into drafts')
+  assert.equal(rows({ messages: [], campaigns: [{ id: 'x', qualification: { rejected: 2 } }] }).review.detail, 'leads written into drafts or rejected (2 rejected)')
+  assert.equal(rows({ messages: [{ status: 'skipped' }], campaigns: [] }).review.state, 'todo', 'a skipped email is not a written draft')
+  for (const o of [{ jobs: [done], messages: [], campaigns: [] }, { messages: [{ status: 'draft' }], campaigns: [] }, { messages: [{ status: 'draft' }], campaigns: [{ id: 'x', qualification: { rejected: 2 } }] }]) assert.doesNotMatch(rows(o).review.detail, /approv/i)
   assert.deepEqual([rows({ messages: null, campaigns: [] }).review.state, rows({ messages: null, campaigns: [] }).review.detail], ['unknown', 'could not check - your emails did not load'])
   assert.equal(rows({ messages: null, campaigns: [{ id: 'x', qualification: { rejected: 1 } }] }).review.state, 'done', 'positive evidence from the read that worked')
   // Instinct #285: a capped list is not complete history. 200 emails (the read's cap) with none from a lead, or 10
@@ -223,6 +228,7 @@ test('first scan, leads reviewed and first approved email: done only on evidence
   assert.equal(rows({ messages: capped, campaigns: [{ id: 'x', qualification: { rejected: 0 }, outreach: { drafts: 1, approved: 0, sent: 0 } }] }).review.state, 'done', 'a complete per-scan count proves it')
   // First email approved in Outreach.
   assert.deepEqual([rows({ messages: [{ status: 'draft' }] }).approved.state, rows({ messages: [{ status: 'draft' }] }).approved.detail], ['todo', 'a draft is waiting for your review'])
+  assert.deepEqual([rows({ messages: [] }).approved.state, rows({ messages: [] }).approved.detail], ['todo', 'write a message to a lead first, then approve its draft'])
   assert.equal(rows({ messages: [{ status: 'sent' }] }).approved.detail, 'an email approved or sent')
   assert.equal(rows({ messages: null }).approved.state, 'unknown')
   assert.deepEqual([rows({ messages: capped }).approved.state, rows({ messages: capped }).approved.detail], ['unknown', 'could not check - only your latest 200 emails could be checked'])
