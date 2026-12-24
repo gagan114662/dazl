@@ -55,9 +55,9 @@ test('on the flat plan the qualify question, asked twice for a company that pass
   const real = globalThis.fetch
   // #2609: a company graded a match on the request is asked once more on the offer alone (lib/search/buyer-research-agent.ts
   // qualifyCompany). As measured on the Claude plan (2026-12-22), a researched company asks about eight questions with one qualify
-  // question; with the second it asks nine. Here two companies are researched at once, as on the flat plan; the first two finish on
-  // their first research turn and each later one on its seventh, so each later one asks nine. How many companies fit beside the plan's
-  // questions differs with the setting, so every setting from 20 to 64 is tried.
+  // question; with the second it asks nine. Here companies are researched several at once (searchLimits parallel); the first two finish
+  // on their first research turn and each later one on its seventh, so each later one asks nine. How many companies fit beside the
+  // plan's questions differs with the setting, so every setting from 20 to 64 is tried.
   for (let allowance = 20; allowance <= 64; allowance += 4) {
     const order: string[] = []
     const qualified: string[] = []
