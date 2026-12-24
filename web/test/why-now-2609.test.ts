@@ -72,6 +72,14 @@ test('#2609 a search that asked for hiring notes each lead whose records hold no
   assert.deepEqual([whyNow(postLanguage, hiringSearch).kind, whyNow(postLanguage, hiringSearch).missing], ['Hiring', [HIRING_UNPROVEN]], 'a grade naming a posting nobody saved')
   assert.deepEqual(whyNow({ ...seriesB, enrichments: [...seriesB.enrichments!, { ...boardRow, value: `Unconfirmed: ${boardRow.value}` }] }, hiringSearch).missing, [HIRING_UNPROVEN], 'a board nobody tied to this company')
   assert.deepEqual(whyNow({ ...seriesB, enrichments: [{ ...boardRow, source_url: '' }] }, hiringSearch).missing, [HIRING_UNPROVEN], 'a row with no posting page')
+  // The review of #2623: a careers page or a board's own front page lists roles in general; it is not one posting.
+  for (const source_url of ['https://www.saas-three.example/careers', 'https://www.saas-three.example/careers?team=sales', 'https://www.saas-three.example/jobs/',
+    'https://jobs.lever.co/saas-three', 'https://jobs.eu.lever.co/saas-three', 'https://boards.greenhouse.io/saasthree', 'https://job-boards.eu.greenhouse.io/saasthree',
+    'https://jobs.ashbyhq.com/saas-three', 'https://apply.workable.com/saas-three/', 'https://apply.workable.com/en/saas-three', 'https://saas-three.workable.com/',
+    'https://jobs.smartrecruiters.com/SaasThree']) {
+    const landing = { ...seriesA, signal: "We're always looking for great people to join us.", source_url }
+    assert.deepEqual(whyNow(landing, hiringSearch).missing, [HIRING_UNPROVEN], `${source_url} lists no one posting`)
+  }
   assert.deepEqual(whyNow(announcement, 'Series A SaaS startups in Toronto that are not hiring').missing, [])
 })
 
@@ -81,6 +89,9 @@ test('#2609 a job posting in the lead\'s records lifts the note: its proof page,
   assert.deepEqual([whyNow(embedded, hiringSearch).kind, whyNow(embedded, hiringSearch).missing], ['Hiring', []], "the day was read from the posting's own board record")
   const funded = { ...seriesB, enrichments: [...seriesB.enrichments!, boardRow] }
   assert.deepEqual([whyNow(funded, hiringSearch).kind, whyNow(funded, hiringSearch).missing], ['Funding', []], 'funding news beside a posting the board check saved')
+  const workable = { ...seriesA, signal: 'We are hiring a Senior Account Executive to own new business.', source_url: 'https://apply.workable.com/saas-three/j/4F2A9C1B7E/',
+    event_date: '2026-11-30', event_date_proof: 'page_bound', day_verified: true }
+  assert.deepEqual([whyNow(workable, hiringSearch).kind, whyNow(workable, hiringSearch).missing], ['Hiring', []], 'one posting on Workable, dated on its page')
 })
 
 function load(file: string, modules: Record<string, unknown> = {}) {
