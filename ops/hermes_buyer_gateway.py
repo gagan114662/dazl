@@ -73,6 +73,8 @@ SCHEMAS = {
             # The company event the quoted sentence states (#1592, web/lib/discover/agent.ts EVENT_KINDS). A plain list of words, not
             # one more nullable field: the app reads 'none' as no event.
             'event_kind': {'type': 'string', 'enum': ['funding', 'expansion', 'launch', 'contract', 'other', 'none']},
+            # #2673: the two facts sorting asks (buyer_candidates), null when the sources do not say (web/lib/search/end-buyer.ts).
+            'requested_kind': {'type': ['boolean', 'null']}, 'sells_offer': {'type': ['boolean', 'null']},
         }), 'type': ['object', 'null']},
     }),
     # Contact depth (2026-12-14): qualify a company before its contact research. MATCH, NO or UNSURE against the seller's
