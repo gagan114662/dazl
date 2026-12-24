@@ -107,9 +107,31 @@ for (const stage of ['buyer_research_turn', 'buyer_qualify']) {
   })
 }
 
-test('two reaped turns stop the queue, settle individually and keep a parallel confirmation', async () => {
+// #2326: on the operator's own route, production searches researched two companies at a time, so slow companies at the front
+// of the queue held back the first lead for minutes. Production sets DAZL_SEARCH_RESEARCH_PARALLEL=5.
+test('#2326 the operator route researches as many companies at once as configured', async () => {
+  let open = 0, widest = 0, wide!: () => void
+  const allOpen = new Promise<void>(resolve => { wide = resolve })
+  const { scan, result, w } = await run({ onModel: async call => {
+    if (call.kind !== 'buyer_research_turn') return
+    widest = Math.max(widest, ++open)
+    if (open === 5) wide()
+    // Bounded only so that a narrower search fails this test instead of hanging it.
+    await Promise.race([allOpen, new Promise(resolve => setTimeout(resolve, 1000))])
+    open--
+  } }, { parallel: 5 })
+  assert.equal(widest, 5)
+  assert.equal(result, 'done')
+  assert.deepEqual(scan.leads().map(l => l.company), w.companies)
+})
+
+// #2326, from a production search: one company's research turn was stopped by the gateway twice (504 codex_turn_timeout)
+// while another company's research confirmed it in the same second. That one company is skipped; the search goes on.
+test('#2326 a company whose turn is reaped twice is skipped and the search finishes with the others', async t => {
   let release!: () => void
   const both = new Promise<void>(resolve => { release = resolve })
+  const logs: string[] = []
+  for (const level of ['info', 'warn'] as const) t.mock.method(console, level, (entry: string) => logs.push(entry))
   const { scan, result, w } = await run({ onModel: async call => {
     if (call.company === 'Buyer 0 Offices') { await both; return timedOutTurn() }
     if (call.company === 'Buyer 1 Offices') {
@@ -117,14 +139,69 @@ test('two reaped turns stop the queue, settle individually and keep a parallel c
       await new Promise(resolve => setTimeout(resolve, 50))
     }
   } }, { parallel: 2 })
-  assert.equal(result, 'failed')
-  assert.equal(scan.row().error, 'research_interrupted')
-  assert.deepEqual(scan.leads().map(l => l.company), [w.companies[1]])
-  assert.equal(scan.report().discover?.shown, 1)
-  assert.deepEqual(w.calls.filter(c => c.company).map(c => c.company).sort(), [w.companies[0], w.companies[0], w.companies[1]])
+  assert.equal(result, 'done')
+  assert.equal(scan.row().error, null)
+  assert.deepEqual(scan.leads().map(l => l.company).sort(), w.companies.slice(1))
+  assert.equal(scan.report().discover?.shown, 5)
+  assert.deepEqual(scan.report().discover?.cut_short, ['companies_unchecked'], 'the result says a company went unchecked')
+  assert.equal(w.calls.filter(c => c.company === w.companies[0]).length, 2, 'one retry, never a third turn')
   assert.equal(scan.calls().length, w.calls.length)
   assert.equal(scan.report().discover?.requests, w.calls.length)
   assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+  const parsed = logs.filter(s => /"buyer_research_(timeout|unavailable)"/.test(s)).map(s => JSON.parse(s))
+  assert.deepEqual(parsed.map(e => e.type === 'buyer_research_timeout' ? [e.type, e.attempt, e.retry] : [e.type, e.status]), [
+    ['buyer_research_timeout', 1, true], ['buyer_research_timeout', 2, false], ['buyer_research_unavailable', 504],
+  ])
+})
+
+test('#2326 a confirmed company whose follow-up turn is reaped twice keeps its lead', async () => {
+  const { scan, result, w } = await run({
+    twoTurns: company => company === 'Buyer 0 Offices',
+    onModel: call => { if (call.company === 'Buyer 0 Offices' && call.turn >= 2) return timedOutTurn() },
+  })
+  assert.equal(result, 'done')
+  assert.deepEqual(scan.leads().map(l => l.company).sort(), w.companies)
+  assert.equal(w.calls.filter(c => c.company === w.companies[0]).length, 3)
+})
+
+test('#2326 three companies reaped twice in a row are an outage: research stops and keeps what was confirmed', async () => {
+  const stalled = ['Buyer 2 Offices', 'Buyer 3 Offices', 'Buyer 4 Offices']
+  const { scan, result, w } = await run({ onModel: call => { if (stalled.includes(call.company ?? '')) return timedOutTurn() } })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'research_interrupted')
+  assert.deepEqual(scan.leads().map(l => l.company), w.companies.slice(0, 2))
+  assert.equal(scan.report().discover?.shown, 2)
+  assert.deepEqual(w.calls.filter(c => c.company).map(c => c.company), [0, 1, 2, 2, 3, 3, 4, 4].map(i => w.companies[i]))
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+})
+
+test('#2326 a search of fewer companies than the outage count, every one reaped twice, is an outage too', async () => {
+  const { scan, result, w } = await run({ companies: 2, onModel: call => { if (call.kind === 'buyer_research_turn') return timedOutTurn() } })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'research_interrupted')
+  assert.equal(scan.leads().length, 0)
+  assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), [0, 0, 1, 1].map(i => w.companies[i]))
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+})
+
+test('#2326 answered qualify questions do not hide research turns that all time out', async () => {
+  const { scan, result, w } = await run({ onModel: call => {
+    if (call.kind === 'buyer_qualify') return Response.json({ text: '{}' })
+    if (call.kind === 'buyer_research_turn') return timedOutTurn()
+  } }, { qualify: true })
+  assert.equal(result, 'failed')
+  assert.equal(scan.row().error, 'research_interrupted')
+  assert.equal(scan.leads().length, 0)
+  assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), [0, 0, 1, 1, 2, 2].map(i => w.companies[i]))
+})
+
+test('#2326 a research answer between reaped companies starts the outage count again', async () => {
+  const stalled = ['Buyer 1 Offices', 'Buyer 2 Offices', 'Buyer 4 Offices', 'Buyer 5 Offices']
+  const { scan, result, w } = await run({ onModel: call => { if (stalled.includes(call.company ?? '')) return timedOutTurn() } })
+  assert.equal(result, 'done')
+  assert.equal(scan.row().error, null)
+  assert.deepEqual(scan.leads().map(l => l.company), [w.companies[0], w.companies[3]])
+  assert.equal(w.calls.filter(c => c.company).length, 10)
 })
 
 for (const scenario of ['metered', 'other 504', 'wrong status', 'conflicting envelope', 'uncertain', 'cancelled', 'refused']) {
