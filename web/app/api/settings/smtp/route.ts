@@ -4,7 +4,8 @@ import { getDb } from '@/lib/db/client'
 import { verifySmtpMailbox } from '@/lib/email/smtp-connect'
 import { cleanAppPassword } from '@/lib/email/provider-notes'
 import { EMAIL_RE } from '@/lib/gmail/mime'
-import { carriedIncoming, disconnectSmtpMailbox, imapMailboxStatus, removeImapSettings, savedIncoming, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { carriedIncoming, disconnectSmtpMailbox, imapMailboxStatus, ownMailboxSignIn, removeImapSettings, savedIncoming, saveSmtpMailbox, smtpMailboxStatus } from '@/lib/email/smtp-store'
+import { microsoftConfigured } from '@/lib/email/microsoft-sign-in'
 import { IMAP_TLS_PORT, verifyImapMailbox } from '@/lib/email/imap-client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { requireUser } from '@/lib/scan/service'
@@ -15,9 +16,13 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = await getDb()
   // imap: present only when the mailbox was saved with its incoming server (Refs #2122): where replies are read from and
-  // how the last read went. Never the sign-in.
+  // how the last read went. Never the sign-in. Refs #2402: sign_in 'microsoft' marks a mailbox connected with Microsoft
+  // sign-in, and microsoft: true says this server can offer it; both are absent otherwise, so an app-password mailbox
+  // reads as before.
   const imap = await imapMailboxStatus(db, user.tenantId)
-  return NextResponse.json({ mailbox: await smtpMailboxStatus(db, user.tenantId), ...(imap ? { imap } : {}) })
+  const mailbox = await smtpMailboxStatus(db, user.tenantId)
+  const microsoftMailbox = !!mailbox && await ownMailboxSignIn(db, user.tenantId) === 'microsoft'
+  return NextResponse.json({ mailbox: microsoftMailbox ? { ...mailbox, sign_in: 'microsoft' } : mailbox, ...(imap ? { imap } : {}), ...(microsoftConfigured() ? { microsoft: true } : {}) })
 }
 
 export async function PUT(req: NextRequest) {

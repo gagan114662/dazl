@@ -6,7 +6,7 @@
 import type { Db } from '../db/client.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
 import { readGmailStatus } from '../gmail/oauth.ts'
-import { imapMailboxStatus, imapReadingAddress, type ImapMailboxStatus } from '../email/smtp-store.ts'
+import { imapMailboxStatus, imapReadingAddress, ownMailboxSignIn, type ImapMailboxStatus } from '../email/smtp-store.ts'
 import { norm, UNREADABLE_MESSAGE_HOLD_S } from './store.ts'
 import { unreadSend } from './sent-from.ts'
 import { imapProblemLine, imapUnreadableLine } from '../email/imap-state-copy.ts'
@@ -79,6 +79,6 @@ export async function readingState(db: Db, tenantId: string, now = Math.floor(Da
     : undefined
   return {
     consent_accepted: consent, read_granted: (gmail?.read_granted ?? false) || !!imap, account: gmailReads ? gmail.email : imap ?? (gmail?.status === 'active' ? gmail.email : null),
-    reading_problem: imapProblemLine(state), reading_notice: imapUnreadableLine(Number(skipped?.n ?? 0)),
+    reading_problem: imapProblemLine(state, state ? await ownMailboxSignIn(db, tenantId) : null), reading_notice: imapUnreadableLine(Number(skipped?.n ?? 0)),
   }
 }

@@ -1037,7 +1037,7 @@ CREATE TABLE tenant_memory (
       exclusions  TEXT NOT NULL DEFAULT '[]',
       objections  TEXT NOT NULL DEFAULT '[]',
       updated_at  BIGINT NOT NULL DEFAULT (CAST(floor(extract(epoch from now())) AS BIGINT))
-    );
+    , forgotten_replies TEXT NOT NULL DEFAULT '[]');
 
 CREATE TABLE tenant_plans (
       tenant_id TEXT PRIMARY KEY,

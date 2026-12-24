@@ -1,5 +1,6 @@
 import {checkLead,quoteOnPage,wholeStatementOnPage,isShown,oneSpelling,type CheckedLead} from '../discover/check.ts'
 import {EVENT_KINDS,type SeenPage} from '../discover/agent.ts'
+import {withEarlierCopy} from '../discover/page-copies.ts'
 import {parseEnriched,verifyContact,pickSeenProfile,verifiedCompanyNames,profileRole} from '../discover/enrich.ts'
 import {discoverContact,discoverEmailLabel,PAGE_BESIDE_NAME_EMAIL_LABEL,PAGE_PROVEN_EMAIL_LABEL} from '../discover/card.ts'
 import {addressBesideName,type Enriched} from '../discover/enrich.ts'
@@ -176,7 +177,7 @@ function quotedEvent(quote:string, signal:string, day:string|null, source:string
 export async function verifyBuyerEvidence(lead:CheckedLead,pages:SeenPage[],answer:unknown,now=new Date(),opts:{narrowQuote?:boolean;recoverPrintedMailbox?:boolean}={}):Promise<CheckedLead>{
  if(!answer||typeof answer!=='object'||Array.isArray(answer))return lead
  const a=answer as Record<string,unknown>,seen=new Map<string,SeenPage>()
- for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,page)
+ for(const page of pages)if(!seen.get(page.url)?.text||page.text)seen.set(page.url,withEarlierCopy(page,seen.get(page.url)))
  const normalize=(text:string)=>text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
  const names=(text:string,name:string)=>(' '+oneSpelling(normalize(text))+' ').includes(' '+oneSpelling(normalize(name))+' ')
  const identityPage=seen.get(lead.evidence_url)
