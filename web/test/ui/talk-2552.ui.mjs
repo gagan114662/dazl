@@ -21,6 +21,8 @@
 //   0. with the flag off, Home is the search box it was and no message goes to POST /api/talk;
 //   7. (#2591 row 4, voice) spoken words land in the box in the person's own language and go only when Send is pressed; a
 //      blocked microphone says so; a browser without speech recognition shows no microphone;
+//   8. (review of #2618) a workspace switched in another tab leaves this tab with that workspace's offer and thread: a
+//      search started there goes with the new workspace's offer, never the old one's;
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -314,6 +316,22 @@ await scene('voice', { sells: SAVED, init: [recognizer, [{ words: SPOKEN, ms: 15
   await page.getByTestId('voice-status').getByText('The microphone is blocked for this site. Allow it in your browser, or type your message.').waitFor()
   assert.equal(await box.inputValue(), 'only Ontario', 'a blocked microphone leaves the typed words alone')
   assert.equal(s.talk.length, 1)
+})
+// 8. Review of #2618 (XHawk, High): another tab switched the session to a second workspace. This tab must not keep
+// showing, or search with, the first workspace's offer: the search route would save that offer into the second one.
+const OTHER = 'Commercial oven servicing for bakeries'
+await scene('workspace switched in another tab', { sells: SAVED }, async ({ page, log, s, say }) => {
+  s.answer = body => body.search || /bakeries/i.test(body.message) ? { do: 'search', query: 'bakeries in Halifax', sells: null } : { do: 'say', text: 'Which place should I look in?' }
+  await page.goto(base + '/app', { waitUntil: 'networkidle' })
+  await page.getByText(`Selling · ${SAVED}`).waitFor()
+  await say('Restaurants opening a second location', 'Which place should I look in?')
+  s.tenant = 't2'; s.sells = OTHER
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByText(`Selling · ${OTHER}`).waitFor({ timeout: 15000 })
+  assert.equal(await page.getByText(`Selling · ${SAVED}`).count(), 0, 'the first workspace\'s offer is no longer shown')
+  assert.equal(await log.count(), 0, 'nor its thread')
+  await say('Bakeries in Halifax', 'I am looking for: bakeries in Halifax.')
+  assert.deepEqual(s.scans, [{ offer: OTHER, query: 'bakeries in Halifax' }], 'the search goes with the second workspace\'s own offer')
 })
 await scene('no voice', { sells: SAVED, init: [() => { for (const k of ['SpeechRecognition', 'webkitSpeechRecognition']) Object.defineProperty(window, k, { value: undefined, configurable: true }) }] }, async ({ page }) => {
   await page.goto(base + '/app', { waitUntil: 'networkidle' })

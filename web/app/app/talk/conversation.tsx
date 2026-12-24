@@ -48,6 +48,7 @@ const leadsHref = (job: string) => `/app/leads?job_id=${job}`
 const outreachHref = (id: string) => `/app/outreach?message_id=${encodeURIComponent(id)}`
 // Loading another page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
+function reload() { window.location.reload() }
 const post = (url: string, body: unknown, ms = 30000) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) })
 const readJson = async (r: Response) => r.json().catch(() => null) as Promise<Record<string, unknown> | null>
 // A route's own refusal sentence is shown as it is; a bare code never is.
@@ -119,8 +120,9 @@ export default function Conversation() {
     }).catch(() => {})
     return () => { live = false }
   }, [])
-  // A workspace switched in another tab switches it for this one too: the thread shown, and saved, is the one of the
-  // workspace the session is in now. Thread and key change in one render, so one is never saved under the other.
+  // A workspace switched in another tab leaves everything this page read (the offer, the thread, the plan) belonging to
+  // the workspace it was in, and a search started from it would carry that offer into the new one, where the search
+  // route saves it. So the page loads again, as a switch in its own tab does, and reads all of it for the new workspace.
   useEffect(() => {
     if (!key) return
     let live = true
@@ -128,11 +130,9 @@ export default function Conversation() {
       if (document.visibilityState !== 'visible') return
       void fetch('/api/workspace', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => {
         const tenant = j?.current?.tenant_id, actor = j?.you?.id
-        if (!live || typeof tenant !== 'string' || typeof actor !== 'string') return
-        const k = storeKey(tenant, actor)
-        if (k === key) return
-        const saved = restore(k) ?? EMPTY
-        cRef.current = saved; setC(saved); setKey(k)
+        if (!live || typeof tenant !== 'string' || typeof actor !== 'string' || storeKey(tenant, actor) === key) return
+        live = false
+        reload()
       }).catch(() => {})
     }
     window.addEventListener('focus', check); document.addEventListener('visibilitychange', check)
