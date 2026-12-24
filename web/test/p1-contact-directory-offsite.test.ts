@@ -111,6 +111,10 @@ test('a company proven on a directory gets its own website\'s people pages read 
 })
 
 import { pickSeenProfile } from '../lib/discover/enrich.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
+
 const results = (rows: [string, string][]) => new Map(rows.map(([url, title]) => [url, { url, title, search_title: title, page_age: null, text: null }])) as never
 test('letters after a name on a profile are not part of the name', () => {
   const a = 'https://ca.linkedin.com/in/robin-vale-b-ed-953895108', b = 'https://ca.linkedin.com/in/robinvaleceo'

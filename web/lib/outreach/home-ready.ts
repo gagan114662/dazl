@@ -154,6 +154,7 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
   // on its scan's Leads page); otherwise it is held for the reason of the first lead met (newest scan first).
   const identities = new CompanyIdentities(), byKey = new Map<string, ReadyCompany>()
   let checked = 0, judgedLeads = 0, capped = false
+  const names = new Map<string, string>()   // #1181: normalise each repeated company name once
   scan: for (const j of jobs) {
     const { id, n } = j
     const leads = index.get(id) ?? []
@@ -161,7 +162,10 @@ export async function homeReady(tenantId: string, now: number = Math.floor(Date.
     let shown: Awaited<ReturnType<typeof companyFirstShown>> | undefined
     for (const row of leads) {
       const position = offset++
-      const key = identities.observe(companyKey(row.company ?? ''), row.company_domain, row.id)
+      const name = row.company ?? ''
+      let nameKey = names.get(name)
+      if (nameKey === undefined) names.set(name, nameKey = companyKey(name))
+      const key = identities.observe(nameKey, row.company_domain, row.id)
       let v = byKey.get(key)
       if (v?.ready) continue
       if (judgedLeads >= maxLeads) { capped = true; whole = false; break }

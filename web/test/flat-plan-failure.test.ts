@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
 import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // The operator's ChatGPT test route bills nothing per question (the gateway answers a transport=codex request only with
 // `codex exec` on the flat plan, never with Claude). So a question on it that never came back, from a dropped tunnel or a

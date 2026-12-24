@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useRef, useState } from 'react'
-import { readBatchReviewState, reviewDrafts } from '@/lib/outreach/review-drafts'
+import { outreachIntro, readBatchReviewState, reviewDrafts } from '@/lib/outreach/review-drafts'
 import { accessCode, ACCESS_WORDS, hasDraftPlaceholder, placeholderWarning } from '@/lib/outreach/draft-feedback'
 import type { PlayOffer } from '@/lib/scan/play-offer-text'
 import { PlayOfferCard } from '../play-offer'
@@ -63,6 +63,7 @@ const ERR: Record<string, string> = Object.assign(Object.create(null), {
   lead_evidence_withdrawn: 'The lead confirmation behind this draft was withdrawn. Re-confirm the lead on the Leads page - dazl has not verified it.',
   lead_research_only: 'This lead is research only now, so this draft cannot be approved or sent. Your words are kept. Review the lead to see why.',
   lead_needs_review: 'This lead needs your review again. Check its source on Leads first; until then this draft cannot be approved or sent.',
+  lead_shared_inbox: 'This draft goes to a shared inbox (such as info@ or sales@), which is not a contact, so it cannot be approved or sent. Your words are kept.',
   already_sending: 'This message is already being sent.',
   send_outcome_unknown: 'Your mailbox did not confirm that send. Check your Sent folder before trying again. An empty Sent folder alone does not show it was not delivered.',
   smtp_sign_in_failed: 'Your mailbox refused the sign-in. Nothing was sent. Check the app password in Settings, then try again.',
@@ -118,7 +119,7 @@ export default function OutreachClient() {
   const [edit, setEdit] = useState<Record<string, ReturnType<typeof draftEdit>>>({})
   const [sequenceMessages,setSequenceMessages] = useState<string[]>([])
   // #1679: with reply reading off (every new, send-only Gmail connection) a sequence can never be approved, so it is not offered
-  const [sequencesOff,setSequencesOff] = useState(false)
+  const [sequencesOff,setSequencesOff] = useState<boolean | null>(null)
   const [autopilotOn,setAutopilotOn] = useState(false) // whether autopilot may be offered at all (false during the beta); the server decides
   const [selection, setSelection] = useState<Set<Msg>>(new Set())
   const [batchReady, setBatchReady] = useState(false)
@@ -377,10 +378,11 @@ export default function OutreachClient() {
   }
   // #1711: a list that failed to load (or has not loaded yet) is not "0 emails from one scan"
   const scanUnread = !!scan && (scan.leadIds === null || (loaded && loadFailed && msgs.length === 0))
+  const intro = outreachIntro({ autopilot: autopilotOn, sequencesOff })
   return (
     <div className="p-8 max-w-3xl">
       <h1 className="text-2xl font-bold mb-1">Outreach</h1>
-      <Caveat className="text-[#555] text-sm mb-6" summary={autopilotOn ? 'Review and approve each email, then send it; only autopilot (if you turn it on) and the later steps of a sequence you approved send without a click.' : 'Review and approve each email, then send it; only the later steps of a sequence you approved send without a click.'}>Review each email, approve it, then send. Manual emails send only after your click. {autopilotOn ? 'If you turn on autopilot, it can send first emails on its own after you approve the first sends (its consent text is in Settings).' : ''} A sequence sends its later steps only after you approve all three steps together. Every email gets your name, mailing address and an unsubscribe link added automatically.</Caveat>
+      <Caveat className="text-[#555] text-sm mb-6" summary={intro.summary}>{intro.detail}</Caveat>
       {gmailDown && <div className="card p-4 mb-4 text-sm" role="alert" data-testid="gmail-reconnect-banner"><p className="font-medium mb-1">Gmail is disconnected</p><p className="text-[#555]">Your approved emails stay queued and nothing is lost. Reconnect Gmail, then press Send again on each approved email.</p><a className="btn-primary inline-block mt-3" href="/app/connect-gmail">Reconnect Gmail</a></div>}
       {/* #1804 (Qodo): readiness re-reads its settings when the gmail state flips, so the page never says 'Ready to send' beside the disconnect banner. */}
       <SendReadiness key={gmailDown ? 'gmail-down' : 'gmail-up'} />

@@ -1,17 +1,14 @@
-// Email finder (docs/design/email-finder.md). Part 1 learns a company's address FORMAT from personal addresses it
-// publishes on its own site and prepares candidate addresses for people the crawl found on that site. Part 2 (US-only,
+// Email finder (docs/design/email-finder.md). The crawl records only personal addresses a company PRINTS on its own site
+// (tier 'published', with the page URL), attributed to the named person they belong to. Nothing is built from a name:
+// no address format is learned and no address is guessed, whatever flags are set (#1036 / #1250). Part 2 (US-only,
 // docs/DECISIONS.md 2026-10-26) records candidates only for a lead whose confirmed site states a US address, keeping that
 // basis as provenance. Part 3 (mailbox verification) runs a pluggable verifier under a code-enforced per-tenant daily cap
-// and fails closed: only an explicit "deliverable" answer from a real check makes a candidate verified; catch-all,
-// unknown, refused, errors and a check that never finished stay non-verified and are surfaced as such.
-// Nothing here is shown, stored as a contact, or sent: candidates live in their own tables (email_patterns,
-// email_candidates). Readiness can use a recorded mailbox outcome for an independently published address.
+// and fails closed; it reads only guessed rows earlier releases left at rest. Nothing here is shown, stored as a contact,
+// or sent: candidates live in their own tables (email_candidates). Readiness can use a recorded mailbox outcome for an
+// independently published address.
 // The one wired verifier is ZeroBounce's FREE tier (#899 decision,
 // lib/people/zerobounce.ts), used only when ZEROBOUNCE_API_KEY is set and capped at its free monthly allowance. Off unless
 // EMAIL_GUESS_ENABLED=1.
-// #1036 / #1250: the crawl (recordEmailGuesses) now records only addresses the company PRINTS on its own site (tier 'published');
-// no format is learned and no address is built from a name, flag on or off. The verifier reads only guessed rows earlier releases
-// left at rest.
 import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { ROLE, sameSite } from '../connectors/sitecrawl.ts'
@@ -51,17 +48,6 @@ export function localFor(f: Format, n: Name): string {
   }
 }
 
-// Personal (non-role) local parts of addresses on the company's own domain, as published on one of its pages.
-export function personalLocals(html: string, site: string): string[] {
-  const out = new Set<string>()
-  for (const m of html.matchAll(/([A-Z0-9._%+-]{2,64})@([A-Z0-9.-]+\.[A-Z]{2,})/gi)) {
-    const local = m[1].toLowerCase(), domain = m[2].toLowerCase()
-    if (!sameSite(domain, site) || ROLE.test(local.replace(/[._-]/g, ''))) continue
-    out.add(local)
-  }
-  return [...out]
-}
-
 // The same addresses, kept whole (local part AND domain), for the published tier: a published address is stored lower-cased as
 // the site printed it, never rebuilt onto another domain.
 // at: where the address is printed on the page (its first 12 places, with the printed length), recorded in this ONE pass so nothing
@@ -92,38 +78,6 @@ export function personalAddresses(html: string, site: string, trackCase = false)
     }
   }
   return [...out.values()]
-}
-
-// A format counts only when it reproduces a published address for a person named on the same site. The best format
-// needs 2+ distinct supporting people and must be strictly ahead of the runner-up; anything else is no pattern.
-export function inferPattern(locals: string[], people: Name[]): { format: Format; support: number } | null {
-  const r = rankPattern(locals, people)
-  return r && r.support >= 2 ? { format: r.format, support: r.support } : null
-}
-
-// Evidence-based confidence for the winning format (free-first finder, owner direction 2026-11-06):
-//   high   - 2+ people support it and no other format is supported at all (score 90, 95 with 3+);
-//   medium - 2+ people support it but another format has (fewer) supporters too: mixed formats (score 70 * share);
-//   low    - exactly one published address supports it (score 35).
-// A tie between formats is no pattern. Only 'high' guesses may ever reach the (optional, capped) mailbox check.
-export type Confidence = 'high' | 'medium' | 'low'
-export interface RankedPattern { format: Format; support: number; runnerUp: number; confidence: Confidence; score: number; supporters: Name[] }
-export function rankPattern(locals: string[], people: Name[]): RankedPattern | null {
-  // A printed local part that two named people could both own (e.g. 'asmith' for Anna and Alex Smith) is ambiguous:
-  // it proves nothing about whose address it is, so it supports no format and cannot inflate a pattern's support.
-  const have = new Set(locals.filter(l => ownersOf(l, people).length <= 1))
-  const support = new Map<Format, Map<string, Name>>()
-  for (const p of people) for (const f of FORMATS) if (have.has(localFor(f, p))) {
-    if (!support.has(f)) support.set(f, new Map())
-    support.get(f)!.set(`${p.first} ${p.last}`, p)
-  }
-  const ranked = [...support.entries()].map(([format, s]) => ({ format, support: s.size, supporters: [...s.values()] })).sort((a, b) => b.support - a.support)
-  if (!ranked.length) return null
-  const top = ranked[0], runnerUp = ranked[1]?.support ?? 0
-  if (runnerUp === top.support) return null // ambiguous (e.g. single-name people fit two formats, or one each)
-  const confidence: Confidence = top.support >= 2 ? (runnerUp === 0 ? 'high' : 'medium') : 'low'
-  const score = confidence === 'high' ? (top.support >= 3 ? 95 : 90) : confidence === 'medium' ? Math.round(70 * top.support / (top.support + runnerUp)) : 35
-  return { format: top.format, support: top.support, runnerUp, confidence, score, supporters: top.supporters }
 }
 
 const nameKey = (n: Name) => `${n.first} ${n.last}`
@@ -226,8 +180,6 @@ export function publishedFor(name: Name, seen: { address: string; url: string; c
     return owners.length === 1 && nameKey(owners[0]) === nameKey(name)
   }) ?? null
 }
-
-export const candidateAddress = (n: Name, site: string, f: Format) => `${localFor(f, n)}@${site}`
 
 export function migrateEmailGuess(db: Database.Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS email_patterns (
@@ -504,7 +456,7 @@ export function candidateLabel(r: { verification: string; checked_at: number | n
 // Ambiguity (2026-11-06 review): a printed address two named people could own is attributed to neither (counted in
 // `ambiguous`, not stored), and a guess is skipped when it collides with another person's guess or with an ambiguous
 // printed address, so no address is ever filed under the wrong person.
-export function recordEmailGuesses(db: Database.Database, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx: { env?: Record<string, string | undefined>; homeText?: string; where?: string[]; seen?: { address: string; url: string; ctx?: AddressContext[] }[] } = {}): { format: Format | null; confidence: Confidence | null; candidates: number; published: number; ambiguous: number } | null {
+export function recordEmailGuesses(db: Database.Database, tenantId: string, leadId: string, site: string, locals: string[], people: string[], ctx: { env?: Record<string, string | undefined>; homeText?: string; where?: string[]; seen?: { address: string; url: string; ctx?: AddressContext[] }[] } = {}): { format: Format | null; confidence: null; candidates: number; published: number; ambiguous: number } | null {
   const us = usEvidence(ctx.homeText, ctx.where)
   const seenAll = (ctx.seen ?? []).filter(x => x.address.includes('@') && sameSite(x.address.split('@')[1], site))
   const namesAll = people.map(p => ({ person: p, name: splitName(p.split(',')[0] ?? '') })).filter((x): x is { person: string; name: Name } => !!x.name)

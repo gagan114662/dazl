@@ -8,6 +8,7 @@
 // Instrumentation only: nothing here changes a lead or a decision.
 import type Database from 'better-sqlite3'
 import { ENRICH_SKIP_STATUSES, NO_KEY_STATUS, PAID_VENDOR_OFF_STATUS } from './provider-issue-text.ts'
+import { disclosuresOnly } from './run-report.ts'
 
 export type StageStatus = 'ok' | 'attempted_no_result' | 'skipped' | 'failed' | 'unavailable'
 export interface StageNote { stage: string; status: StageStatus; reason: string | null; detail?: Record<string, number | string> }
@@ -61,7 +62,7 @@ export function mergeIntoRunReport(db: Database.Database, jobId: string, attempt
     const row = db.prepare('SELECT report FROM scan_run_report WHERE job_id = ? AND attempt = ?').get(jobId, attempt) as { report: string } | undefined
     if (!row) return false
     const current = JSON.parse(row.report) as Record<string, unknown>
-    if (typeof current.market_notice === 'string' && Object.keys(current).every(key => key === 'attempt' || key === 'market_notice')) return false
+    if (disclosuresOnly(current)) return false
     const r = { ...current, ...patch }
     const s = JSON.stringify(r); if (s.length > 120_000) return false
     db.prepare('UPDATE scan_run_report SET report = ? WHERE job_id = ? AND attempt = ?').run(s, jobId, attempt)

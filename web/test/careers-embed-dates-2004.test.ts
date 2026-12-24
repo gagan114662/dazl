@@ -7,6 +7,9 @@ import assert from 'node:assert/strict'
 import { careersAtsDate, embeddedAtsPosting } from '../lib/discover/ats-dates.ts'
 import { checkLead } from '../lib/discover/check.ts'
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 const CAREERS = 'https://careers.example.test/jobs/sales-development-representative'

@@ -13,6 +13,9 @@ import { dayOf } from '../lib/discover/ats-dates.ts'
 import { runDiscovery } from '../lib/discover/run.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-12-07T12:00:00Z')
 const dayBefore = (days: number, from: Date = NOW) => new Date(from.getTime() - days * 86_400_000).toISOString().slice(0, 10)

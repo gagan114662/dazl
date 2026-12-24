@@ -9,6 +9,9 @@ import { checkLead, datesThisPosting, structuredDay, type CheckedLead } from '..
 import type { DiscoveredLead } from '../lib/discover/agent.ts'
 import { discoveredLead } from '../lib/scan/runner.ts'
 import { eventDayVerified } from '../lib/scan/scoreboard.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 type Rec = { company: string; country: string; industry: string; url: string; fetched: string; blocks: string[]; text: string }

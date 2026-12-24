@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { modelCostUsd, runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 process.env.HERMES_GATEWAY_URL = 'http://hermes.fixture.test:8900/api/hermes/analyze'
 process.env.DAZL_GATEWAY_OUTAGE_WAIT_MS = '0' // these tests count every request to the gateway; waiting for a restart has its own (test/gateway-restart-2124.test.ts)
@@ -156,9 +159,10 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
         // (facb3cb6) and one research turn that finishes with the record.
         assert.deepEqual([...kinds].sort(), ['buyer_candidates', 'buyer_company_plan', 'buyer_research_turn', 'buyer_research_turn', 'buyer_venues'])
         assert.equal(modelCalls, 5)
-        // the plan's three queries plus the lanes expandBuyerQueries adds (3ec03397), asked in batches of three, then the one
-        // look for a dated sign of the shown lead, whose proof prints no day (#2250); its only result is that same proof page
-        assert.equal(searchCalls, 4, 'the planned and expanded discovery queries and the dated-sign look all run')
+        // the plan's three queries and the eleven lanes its one kind of buyer gets (expandBuyerQueries, #2608), less the plain lane
+        // the plan asked already: thirteen queries asked in batches of three, then the one look for a dated sign of the shown lead,
+        // whose proof prints no day (#2250); its only result is that same proof page
+        assert.equal(searchCalls, 6, 'the planned and expanded discovery queries and the dated-sign look all run')
         assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
         assert.equal(rows.length, modelCalls, 'one ledger row per dispatch, and no row without a dispatch')
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd !== null && r.actual_usd > 0))

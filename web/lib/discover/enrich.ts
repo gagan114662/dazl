@@ -235,7 +235,7 @@ function* aroundName(text: string, name: string, radius: number) {
 // when it is the first address after the name (or the last one before it), no further than a card is long, and its local part
 // spells their name. Another address in between means another person's card began; far away is another part of the page.
 // So does another person's name label ("Another Person: ...") standing between the name and the address.
-const PERSON_BLOCK = 1200
+export const PERSON_BLOCK = 1200
 // A line that starts with another person's name and a colon: their entry in a list, not this person's.
 const OTHER_NAME_LABEL = /(?:^|[\n;|])\s*(?:[\p{Lu}][\p{L}'’-]+ +){1,3}[\p{Lu}][\p{L}'’-]+\s*:/u
 function addressInPersonBlock(text: string, name: string, email: string): boolean {
@@ -287,33 +287,96 @@ function namesakeNearer(field: string, buyer: string, local: string): boolean {
 // Pages often run cards together on one line ("Dana Ruiz Owner Diego (Dee) Ruiz Designer"), so every two capitalised words side by
 // side are read as a name, with a nickname in brackets or quotes or an initial allowed between them.
 const NAME_GAP = /^[^\S\n]+(?:(?:[("“'‘](\p{Lu}[\p{L}’'-]*)[)"”'’]|\p{Lu}\.)[^\S\n]+)?$/u
-function otherPersonFits(text: string, buyer: string, email: string): boolean {
-  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
-  const fits = (name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
-  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+// The names a text prints as two capitalised words in a row, with where each stands. reversed: read surname first ("Ruiz, Dana").
+function printedPeople(source: string): { start: number; end: number; first: string; names: string[]; reversed?: true }[] {
   const words = [...source.matchAll(/(?<![\p{L}’'(“‘"-])\p{Lu}[\p{L}’'-]+/gu)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }))
-  const people = words.slice(1).flatMap((last, i) => {
+  return words.slice(1).flatMap((last, i) => {
     const first = words[i], separator = source.slice(first.end, last.at)
     // A directory can print surname first. Keep the printed span for proximity
     // but use the given name for both mailbox matching and the surname guard.
     if (/^[^\S\n]*,[^\S\n]*$/.test(separator) && NAME_WORD.test(last.w)) {
-      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`] }]
+      return [{ start: first.at, end: last.end, first: last.w, names: [`${last.w} ${first.w}`], reversed: true }]
     }
     const gap = separator.match(NAME_GAP)
     if (!gap || !NAME_WORD.test(first.w)) return []
     return [{ start: first.at, end: last.end, first: first.w, names: [`${first.w} ${last.w}`, ...(gap[1] ? [`${gap[1]} ${last.w}`] : [])] }]
   })
-  const buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+}
+// The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
+const ownSurnameBusiness = (first: string, buyer: string) => {
+  const buyerWords = nameSpellings(buyer), own = new Set(buyerWords.flat())
+  return nameSpellings(first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))
+}
+const addressFits = (local: string, name: string) => nameSpellings(name).some(parts => nameBound(local, parts.join(' ')))
+// Someone else the text names whose name the address fits as well: two staff called Alex, and alex@ printed on the contact page.
+// Names may be printed given-name first or surname first. Words the address does not spell must not occur in lower-case prose:
+// "Lakeside, Alex is" and "Meet Alex" name no one else, while "Alex Chen" stays a person beside "ask alex".
+const lowerWords = (source: string) => new Set(source.replace(/[^\s@]+@[^\s@]+/g, ' ').match(/(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*/gu))
+// A comma inside prose ("Northshire, Alex is ...") is not a surname-first directory label.
+// Keep reversed labels at the end, before punctuation or another capitalised field.
+const commaInProse = (source: string, p: { end: number; reversed?: true }) => !!p.reversed && /^\s+\p{Ll}/u.test(source.slice(p.end))
+// Readings that share words with the buyer's own printed name ("Contact Müller, Jörg") are not someone else.
+const otherPeople = (source: string, buyer: string, explicitLabel = false) => {
+  const people = printedPeople(source), buyerAt = people.filter(p => p.names.some(n => samePerson(buyer, n)))
+  return people.filter(p => !(!explicitLabel && commaInProse(source, p)) && !buyerAt.some(b => p.start < b.end && b.start < p.end) && !ownSurnameBusiness(p.first, buyer))
+}
+function anotherNameFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC'), spelled = local.replace(/[._-]/g, ''), lower = lowerWords(source)
+  return otherPeople(source, buyer).some(p => p.names.some(n => addressFits(local, n) && n.split(' ').every(w => spelled.includes(fold(w)) || !lower.has(w.toLowerCase()))))
+}
+// Another person's entry ending in the address: their name, then only "at", a colon or a short role ("Write to Jordan Blake at
+// alex@", "Jordan Blake: alex@", "Jordan Blake, Partner alex@"). The page gives the address to them, whatever name it carries. A
+// name after a house number is a street ("12 Fairview Rd, Lakeside. alex@"), and prose between them gives the address to no one.
+const LABEL_ONLY = /^(?:\s*(?:[:|–—-]|at)\s*|[^\S\n]*,[^\S\n]*(?:\p{Lu}[\p{L}’'-]*[^\S\n]*){1,3}[.:,|–—-]?[^\S\n]*)$/u
+function anotherNameBefore(text: string, buyer: string, email: string): boolean {
+  const source = text.normalize('NFC')
+  // An explicit recipient label is stronger evidence than unrelated lowercase prose elsewhere on the page.
+  const named = otherPeople(source, buyer, true).filter(p => !/\d[^\S\n]*$/.test(source.slice(0, p.start)))
+  const literal = email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return [...source.matchAll(new RegExp(`(?<![a-z0-9._%+-])${literal}`, 'gi'))].some(({ index: at }) =>
+    named.some(p => p.end <= at && LABEL_ONLY.test(source.slice(p.end, at))))
+}
+// Where the text prints the buyer's whole name, every word in order. Two words of a longer name ("Dana Ruiz" in "Dana Ruiz Moreno")
+// are not the whole name, yet they are the buyer, not someone else.
+function wholeNamePlaces(source: string, buyer: string): { start: number; end: number }[] {
+  const words = buyer.normalize('NFC').match(/[\p{L}\p{M}]+/gu) ?? []
+  if (words.length < 2) return []
+  // Spaces, a hyphen or an apostrophe between the words, or an initial's full stop; never an address's own dana.ruiz@ or dana-ruiz@,
+  // nor the start of a longer double-barrelled name ("Dana Ruiz-Lee" is someone else).
+  const name = new RegExp(`(?<![\\p{L}\\p{M}])${words.join('(?:[^\\S\\n]+|[-‐’\'][^\\S\\n]*|\\.[^\\S\\n]+)')}(?![\\p{L}\\p{M}@]|[-‐][\\p{L}\\p{M}])`, 'giu')
+  return [...source.matchAll(name)].map(m => ({ start: m.index, end: m.index + m[0].length }))
+}
+export function otherPersonFits(text: string, buyer: string, email: string): boolean {
+  const local = email.split('@')[0].replace(/\d+$/, ''), source = text.normalize('NFC')
+  const fits = (name: string) => addressFits(local, name)
+  const people = printedPeople(source)
+  const buyerAt = [...people.filter(p => p.names.some(n => samePerson(buyer, n))), ...wholeNamePlaces(source, buyer)]
+  // A page calls the buyer by their given name after a heading or a title ("Meet Dana", "Work With Dana"), and that reads the given
+  // name as a surname. When the address spells nothing but that word, the page writes the words before it in lower case too
+  // ("meet", "with") and prose runs on from the reading, they are page words, not someone's entry. Lee Dana, whose given name the
+  // page never writes in lower case, and "Will Dana dana@", printed as an entry, are still someone else.
+  const mailbox = local.split('+')[0].replace(/[._-]/g, ''), given = new Set(nameSpellings(buyer).map(parts => parts[0])), lower = lowerWords(source)
+  const givenAsSurname = (name: string) => given.has(mailbox) && nameSpellings(name).every(parts => !nameBound(local, parts.join(' ')) || (parts.length >= 2 && parts.at(-1) === mailbox))
+    && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
+  // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
+  const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
+  // Prose runs on from the reading along its own line: three lower-case words in a row ("Work With Dana and her team are"), never a
+  // field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@") nor a role or contact line below a name.
+  const prose = (line: string) => !/^[^\S\n]*[,:;|(–—-]/u.test(line) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(line)
+  // A comma reading inside a sentence ("As Head of Operations, Dana makes") follows lower-case words of that sentence; a "Lee, Dana"
+  // label opens its own line or sentence.
+  const midSentence = (at: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(Math.max(0, at - PERSON_BLOCK), at).split(/[.!?]\s|\n/).at(-1)!.replace(/[^\s@]+@[^\s@]+/g, ' '))
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
-    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits)) continue
-    // The buyer's own surname printed again as a business name ("Ruiz Design") is not another person.
-    if (nameSpellings(p.first).flat().some(w => own.has(w) && !buyerWords.some(parts => parts[0] === w))) continue
+    if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
+    // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
+    if ((commaInProse(source, p) && midSentence(p.start)) || /['’]s$/u.test(p.first)) continue
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) return true
+    const pageWords = p.names.filter(fits).every(givenAsSurname) && prose(source.slice(p.end, after?.index).split('\n')[0])
+    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || pageWords) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] === email) return true
+    if (before?.[0] === email && !buyerBetween(before.index + email.length, p.start) && !pageWords) return true
   }
   return false
 }
@@ -713,16 +776,20 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     }
     return found.size===1?[...found.values()][0]:null
   })()
-  // Owner decision 2026-12-11: with no verified role and no LinkedIn match, a person is still a contact when the company's own
-  // website prints an address that carries their own name. The role stays blank ("contact found, role not confirmed").
+  // Owner decision 2026-12-11: a person's own address is one the company's own website prints and that carries their own name.
   // The address must be printed on a page that was read on the company's own domain, be on that domain, and not be a shared or
   // role inbox. Its local part must carry the surname (samina.sial@, ssial@); a first-name address (samina@) counts only when a
   // page of the company's own site prints the full name. A guessed address is on no page, so it never passes.
+  // With no verified role and no LinkedIn match the person is still a contact through it, the role blank ("contact found, role not
+  // confirmed"). A verified person keeps it too, whichever page of the site prints it (a contact page, a footer): their role being
+  // verified never makes their own address count less (#2606).
   const ownNameEmail = (() => {
-    if (verifiedPerson || profilePerson || !person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
+    if (!person || !isPersonName(person) || !candidate.email || !ownPage(candidate.email_source_url)) return null
     const address = candidate.email.trim().toLowerCase(), [local, addressDomain] = address.split('@')
     const source = seen.get(candidate.email_source_url!)?.text
     if (!local || !addressDomain || !source || !printedForBuyer(source, person, address)) return null
+    // On a page that names a verified person, where the address stands decides (beside their name, inside their own card), as below.
+    if ((verifiedPerson || profilePerson) && containsPhrase(source.replace(/[^\s@]+@[^\s@]+/g, ' '), person)) return null
     // The company's own page may print a person's address on another business domain (a franchise's, a parent's, the person's
     // own practice). It is theirs only when it stands right beside their name there; a consumer mailbox is never a work email.
     if (addressDomain !== domain && (CONSUMER_MAIL.test(addressDomain) || !addressBesideName(source, person, address))) return null
@@ -736,15 +803,19 @@ export function verifyContact(lead: DiscoveredLead, candidate: Enriched, seen: R
     // Owner decision 2026-12-12: an address that does not spell the name is still this person's when the company's own page
     // prints it right beside their name, and no other address stands there.
     if (!nameBound(local, person)) return addressBesideName(source, person, address) ? address : null
+    // Printed apart from their name, the address is theirs by its name alone: never when another person the site's pages name fits
+    // it too, or a page prints it just after someone else's name.
+    if (!addressBesideName(source, person, address) && [...seen.values()].some(p => ownPage(p.url) && !!p.text && (anotherNameFits(p.text, person, address) || anotherNameBefore(p.text, person, address)))) return null
     const carriesSurname = nameSpellings(person).some((parts, _, [plain]) => parts.length >= 2 && plain!.at(-1)!.length >= 3 && mailbox.includes(parts.at(-1)!))
     const namePrinted = [...seen.values()].some(p => ownPage(p.url) && !!p.text && containsPhrase(p.text, person))
     return carriesSurname || namePrinted || addressDomain !== domain ? address : null
   })()
-  if (ownNameEmail) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
+  if (ownNameEmail && !verifiedPerson && !profilePerson) return { ...candidate, title: null, person_source_url: candidate.email_source_url, linkedin_url: null, email: ownNameEmail }
   const contact = verifiedPerson ? candidate : profilePerson
     ? { ...candidate, person_source_url:profile, linkedin_url:profile }
     : roleless ? { ...candidate, title: null, person_source_url: roleless, linkedin_url: roleless }
     : { ...candidate, person: null, title: null, person_source_url: null, linkedin_url: null }
+  if (ownNameEmail) return { ...contact, email: ownNameEmail }
   const buyer = lead.person ?? contact.person
   const email = contact.email?.toLowerCase()
   // Owner decision 2026-11-23: a named person's address at the company's own domain counts wherever it is printed. On a page that

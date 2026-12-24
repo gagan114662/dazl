@@ -1,7 +1,9 @@
 import type Database from 'better-sqlite3'
 import { gmailStatus } from '../gmail/oauth.ts'
 import { EMAIL_RE } from '../gmail/mime.ts'
-import { imapCredentialContext, smtpCredentialContext } from '../email/smtp-store.ts'
+import { IMAP_SIGN_IN, imapCredentialContext, OWN_MAILBOX, smtpCredentialContext } from '../email/smtp-store.ts'
+import { microsoftAccessToken } from '../email/microsoft-sign-in.ts'
+import type { MailboxAuth } from '../email/mailbox-auth.ts'
 import { decryptSecret, getMasterKey } from '../secrets.ts'
 import { columnExists, tableExists } from './send-budget.ts'
 import { READ_CONSENT_VERSION } from './read-consent.ts'
@@ -12,8 +14,10 @@ import { auditAt } from './autopilot.ts'
 // re-read it as its last check before the handoff, after every await.
 //
 // - Gmail, when its connection is active: every tenant that sends through Gmail today keeps doing so, unchanged.
-// - Otherwise the tenant's own mailbox over SMTP (app password), when one is saved. A mailbox is saved only after dazl
-//   signed in to it over TLS (lib/email/smtp-connect.ts verifySmtpMailbox), and its address is the sign-in address.
+// - Otherwise the tenant's own mailbox over SMTP, when one is saved: signed in to with an app password, or with Microsoft
+//   sign-in (Refs #2402; lib/email/microsoft-sign-in.ts). A mailbox is saved only after dazl signed in to it over TLS
+//   (lib/email/smtp-connect.ts verifySmtpMailbox), and its address is the sign-in address. Both are kind 'smtp': every
+//   rule below holds for both, and only the sign-in (smtpCredentials, imapCredentials) differs.
 // - Otherwise a Gmail connection that needs reconnecting (the send path says so), or nothing: no mailbox is connected and
 //   the email can only be copied out by hand.
 export type SendingMailbox =
@@ -24,7 +28,7 @@ type SmtpRow = { id: string; host: string; port: number; username: string }
 
 export function smtpMailboxRow(db: Database.Database, tenantId: string): SmtpRow | null {
   if (!tableExists(db, 'mailbox_connections')) return null
-  const row = db.prepare("SELECT id, smtp_host AS host, smtp_port AS port, smtp_username AS username FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp'").get(tenantId) as SmtpRow | undefined
+  const row = db.prepare(`SELECT id, smtp_host AS host, smtp_port AS port, smtp_username AS username FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX}`).get(tenantId) as SmtpRow | undefined
   // Only a mailbox whose sign-in is an email address can be a sender: that address is the From line and the envelope.
   return row && EMAIL_RE.test(row.username) ? { ...row, port: Number(row.port) } : null
 }
@@ -133,12 +137,12 @@ export function readyMailbox(db: Database.Database, tenantId: string): { kind: S
   return m && (m.kind === 'smtp' || m.status === 'active') ? { kind: m.kind, email: m.email } : null
 }
 
-// The SMTP sign-in for exactly this connection, decrypted for one send. A replaced or disconnected mailbox reads null.
-export function smtpCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): { host: string; port: number; username: string; password: string } | null {
+// The SMTP sign-in for exactly this connection, for one send. A replaced or disconnected mailbox reads null.
+export function smtpCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): MailboxSignIn | null {
   if (!tableExists(db, 'mailbox_connections')) return null
-  const row = db.prepare("SELECT smtp_host AS host, smtp_port AS port, smtp_username AS username, smtp_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").get(tenantId, connectionId) as { host: string; port: number; username: string; ciphertext: string } | undefined
+  const row = db.prepare(`SELECT provider, smtp_host AS host, smtp_port AS port, smtp_username AS username, smtp_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ?`).get(tenantId, connectionId) as { provider: string; host: string; port: number; username: string; ciphertext: string } | undefined
   if (!row?.ciphertext) return null
-  return { host: row.host, port: Number(row.port), username: row.username, password: decryptSecret(row.ciphertext, smtpCredentialContext(tenantId, connectionId), master) }
+  return { host: row.host, port: Number(row.port), username: row.username, ...signInFor(db, tenantId, connectionId, row.provider, row.ciphertext, smtpCredentialContext(tenantId, connectionId), master) }
 }
 
 // The send path's sender check at the handoff, for a message prepared to go out over SMTP: the mailbox the tenant
@@ -164,7 +168,7 @@ export function imapReadingMailbox(db: Database.Database, tenantId: string): Ima
   if (!imapReady(db)) return null
   const row = db.prepare(`SELECT m.id, m.imap_host AS host, m.imap_port AS port, m.imap_username AS email, m.imap_uidvalidity AS v, m.imap_last_uid AS uid, m.imap_read_at AS read_at
     FROM mailbox_connections m JOIN mail_read_consent c ON c.tenant_id = m.tenant_id
-    WHERE m.tenant_id = ? AND m.provider = 'smtp' AND c.version = ? AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL`).get(tenantId, READ_CONSENT_VERSION) as { id: string; host: string; port: number; email: string | null; v: number | null; uid: number | null; read_at: number | null } | undefined
+    WHERE m.tenant_id = ? AND ${OWN_MAILBOX} AND c.version = ? AND m.imap_host IS NOT NULL AND ${IMAP_SIGN_IN}`).get(tenantId, READ_CONSENT_VERSION) as { id: string; host: string; port: number; email: string | null; v: number | null; uid: number | null; read_at: number | null } | undefined
   if (!row || !row.email || !EMAIL_RE.test(row.email)) return null
   return { id: row.id, host: row.host, port: Number(row.port), email: row.email, uidValidity: int(row.v), lastUid: int(row.uid), readAt: int(row.read_at) }
 }
@@ -173,7 +177,7 @@ export function imapReadingMailbox(db: Database.Database, tenantId: string): Ima
 export function imapReadTenants(db: Database.Database): string[] {
   if (!imapReady(db)) return []
   return (db.prepare(`SELECT m.tenant_id FROM mailbox_connections m JOIN mail_read_consent c ON c.tenant_id = m.tenant_id
-    WHERE m.provider = 'smtp' AND c.version = ? AND m.imap_host IS NOT NULL AND m.imap_password_encrypted IS NOT NULL ORDER BY m.tenant_id`).all(READ_CONSENT_VERSION) as { tenant_id: string }[]).map(r => r.tenant_id)
+    WHERE ${OWN_MAILBOX} AND c.version = ? AND m.imap_host IS NOT NULL AND ${IMAP_SIGN_IN} ORDER BY m.tenant_id`).all(READ_CONSENT_VERSION) as { tenant_id: string }[]).map(r => r.tenant_id)
 }
 
 // Re-proved after every wait on the server, before anything read is stored: the consent still stands and the mailbox
@@ -182,12 +186,20 @@ export function imapReadAuthorityLost(db: Database.Database, tenantId: string, c
   try { return imapReadingMailbox(db, tenantId)?.id !== connectionId } catch { return true }
 }
 
-// The incoming-server sign-in for exactly this connection, decrypted for one read. A replaced or disconnected mailbox reads null.
-export function imapCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): { host: string; port: number; username: string; password: string } | null {
+// The incoming-server sign-in for exactly this connection, for one read. A replaced or disconnected mailbox reads null.
+// A Microsoft mailbox has no incoming-server secret of its own: it signs in with a token from the one refresh token.
+export function imapCredentials(db: Database.Database, tenantId: string, connectionId: string, master = getMasterKey()): MailboxSignIn | null {
   if (!imapReady(db)) return null
-  const row = db.prepare("SELECT imap_host AS host, imap_port AS port, imap_username AS username, imap_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").get(tenantId, connectionId) as { host: string | null; port: number | null; username: string | null; ciphertext: string | null } | undefined
-  if (!row?.ciphertext || !row.host || !row.username) return null
-  return { host: row.host, port: Number(row.port), username: row.username, password: decryptSecret(row.ciphertext, imapCredentialContext(tenantId, connectionId), master) }
+  const row = db.prepare(`SELECT provider, imap_host AS host, imap_port AS port, imap_username AS username, imap_password_encrypted AS ciphertext FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ?`).get(tenantId, connectionId) as { provider: string; host: string | null; port: number | null; username: string | null; ciphertext: string | null } | undefined
+  if (!row || !row.host || !row.username || (row.provider !== 'outlook' && !row.ciphertext)) return null
+  return { host: row.host, port: Number(row.port), username: row.username, ...signInFor(db, tenantId, connectionId, row.provider, row.ciphertext ?? '', imapCredentialContext(tenantId, connectionId), master) }
+}
+
+// How one use signs in to exactly this connection: its app password, decrypted for it, or for a Microsoft mailbox a fresh
+// access token, fetched only when the connection is opened (lib/email/microsoft-sign-in.ts microsoftAccessToken).
+export type MailboxSignIn = { host: string; port: number; username: string } & MailboxAuth
+function signInFor(db: Database.Database, tenantId: string, connectionId: string, provider: string, ciphertext: string, context: string, master: Buffer): MailboxAuth {
+  return provider === 'outlook' ? { accessToken: () => microsoftAccessToken(db, tenantId, connectionId, { master }) } : { password: decryptSecret(ciphertext, context, master) }
 }
 
 // What a read leaves on the connection. state: 'ok', or the fixed reason the attempt failed (shown in Settings in plain
@@ -202,7 +214,7 @@ export function saveImapPosition(db: Database.Database, tenantId: string, connec
   if (!imapReady(db)) return
   const newest = typeof attempt === 'number' ? ' AND imap_attempt = ?' : ''
   db.prepare(`UPDATE mailbox_connections SET imap_uidvalidity = ?, imap_last_uid = ?
-    WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)${newest}`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid, ...(newest ? [attempt] : []))
+    WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ? AND (imap_uidvalidity IS NULL OR imap_uidvalidity <> ? OR imap_last_uid IS NULL OR imap_last_uid < ?)${newest}`).run(cursor.uidValidity, cursor.lastUid, tenantId, connectionId, cursor.uidValidity, cursor.lastUid, ...(newest ? [attempt] : []))
 }
 // A read attempt starts by taking the next number on its connection. Two reads can overlap (the scheduled one and a
 // "check now") and can start in the same second: the state is written only by the attempt that started last, so an
@@ -210,8 +222,8 @@ export function saveImapPosition(db: Database.Database, tenantId: string, connec
 export function beginImapRead(db: Database.Database, tenantId: string, connectionId: string): number | null {
   if (!imapReady(db) || !columnExists(db, 'mailbox_connections', 'imap_attempt')) return null
   return db.transaction(() => {
-    db.prepare("UPDATE mailbox_connections SET imap_attempt = COALESCE(imap_attempt, 0) + 1 WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").run(tenantId, connectionId)
-    const row = db.prepare("SELECT imap_attempt AS n FROM mailbox_connections WHERE tenant_id = ? AND provider = 'smtp' AND id = ?").get(tenantId, connectionId) as { n: number | null } | undefined
+    db.prepare(`UPDATE mailbox_connections SET imap_attempt = COALESCE(imap_attempt, 0) + 1 WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ?`).run(tenantId, connectionId)
+    const row = db.prepare(`SELECT imap_attempt AS n FROM mailbox_connections WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ?`).get(tenantId, connectionId) as { n: number | null } | undefined
     return typeof row?.n === 'number' ? row.n : null
   }).immediate()
 }
@@ -222,7 +234,7 @@ export function recordImapRead(db: Database.Database, tenantId: string, connecti
     const set = 'UPDATE mailbox_connections SET imap_state = ?, imap_state_at = ?, imap_read_at = CASE WHEN ? = 1 THEN ? ELSE imap_read_at END'
     const values = [r.state, r.now, r.complete ? 1 : 0, r.now, tenantId, connectionId]
     // With an attempt number only the newest attempt writes; without one (no attempt column yet) a later start time wins.
-    if (typeof r.attempt === 'number') return db.prepare(`${set} WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND imap_attempt = ?`).run(...values, r.attempt).changes === 1
-    return db.prepare(`${set} WHERE tenant_id = ? AND provider = 'smtp' AND id = ? AND (imap_state_at IS NULL OR imap_state_at <= ?)`).run(...values, r.now).changes === 1
+    if (typeof r.attempt === 'number') return db.prepare(`${set} WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ? AND imap_attempt = ?`).run(...values, r.attempt).changes === 1
+    return db.prepare(`${set} WHERE tenant_id = ? AND ${OWN_MAILBOX} AND id = ? AND (imap_state_at IS NULL OR imap_state_at <= ?)`).run(...values, r.now).changes === 1
   }).immediate()
 }

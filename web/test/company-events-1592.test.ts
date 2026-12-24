@@ -17,6 +17,9 @@ import { newLeaderPlan } from '../lib/discover/new-leader-plan.ts'
 import { signalLabel } from '../lib/outreach/signal-label.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
 import { BASE_DISCOVERY_FINGERPRINT, fingerprint } from './helpers/discovery-prompt-fingerprint.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 const base = {
   company: 'Northwind Dental', domain: 'northwind-dental.example', signal: 'Raised a seed round',

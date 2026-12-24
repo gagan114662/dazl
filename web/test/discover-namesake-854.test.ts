@@ -11,6 +11,9 @@ import { enrichmentsForLeads } from '../lib/connectors/store.ts'
 import { claimKeyedJob, runJob } from '../lib/scan/runner.ts'
 import { createQueryJob, listLeads } from '../lib/scan/store.ts'
 import { sseEvents, sseResponse } from './helpers/claude-sse.ts'
+import { publicDns } from './helpers/public-dns.ts'
+
+publicDns()
 
 // The two press-release shapes are preserved, with names, domains, locations and dates anonymized.
 const company = 'Example First Credit Union'

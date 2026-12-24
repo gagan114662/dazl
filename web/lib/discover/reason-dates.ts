@@ -71,14 +71,20 @@ export function reasonStaleNote(day: string, ageDays: number, maxAgeDays: number
     ? `reason_stale: the reason is dated ${day}, ${-ageDays} days in the future, so the date is wrong. It is not shown as a date.`
     : `reason_stale: the reason is dated ${day}, ${ageDays} days ago; the limit is ${maxAgeDays} days. It is not a reason to act now.`
 }
+// The dropped day a stored note above names, whether it was in the future, and the limit it was over (null when the note does not
+// say). Null for any other note.
+export function reasonStaleDay(note: string | null | undefined): { day: string; future: boolean; limitDays: number | null } | null {
+  const m = /^reason_stale: the reason is dated (\d{4}-\d{2}-\d{2}), \d+ days (ago|in the future)(?:; the limit is (\d+) days)?/.exec(note ?? '')
+  return m ? { day: m[1], future: m[2] !== 'ago', limitDays: m[3] ? Number(m[3]) : null } : null
+}
 // What the card says of a lead whose date was dropped that way (the stored note above): the date was found and is not usable, which is
 // not the same as a page with no date. Null for any other note.
 export function reasonStaleHold(note: string | null | undefined): string | null {
-  const m = /^reason_stale: the reason is dated (\d{4}-\d{2}-\d{2}), \d+ days (ago|in the future)/.exec(note ?? '')
-  if (!m) return null
-  return m[2] === 'ago'
-    ? `The signal is dated ${m[1]}, which is older than the limit. It stays here as background; it is not a reason to write now.`
-    : `The signal is dated ${m[1]}, which is in the future, so the date is not trusted. Open the proof to check it.`
+  const stale = reasonStaleDay(note)
+  if (!stale) return null
+  return !stale.future
+    ? `The signal is dated ${stale.day}, which is older than the limit. It stays here as background; it is not a reason to write now.`
+    : `The signal is dated ${stale.day}, which is in the future, so the date is not trusted. Open the proof to check it.`
 }
 export const DATE_UNCERTAIN_NOTE = `date_uncertain: two or more other dates stand within ${DATE_RIVAL_WINDOW} characters of the quote, so the day may be another item's`
 

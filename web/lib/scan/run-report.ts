@@ -54,7 +54,11 @@ export interface ReportParts {
     // GetFoolish/dazl-qa#16: the reason-age limit in force for the run, and how many leads lost their date as stale or kept it as uncertain.
     reason_dates?: { max_age_days: number; stale: number; date_uncertain: number }; qualify?: string
     recovery?: import('../search/recovery.ts').RecoveryReport
-    sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> } } | null
+    sorting?: { batches: number; unreadable: number; proposed: number; off_list: number; accepted: number; cut: Record<string, number> }
+    // #2257: one entry per country a multi-country request named, its original request kept beside the translation.
+    markets?: import('../search/market-sources.ts').MarketSearch[]
+    // #2609: the planner's reading of the request (lib/discover/request-reading.ts), which the lead card's notes read.
+    reading?: import('../discover/request-reading.ts').RequestReading } | null
 }
 export const MAX_URLS = 120, MAX_CANDIDATES = 80, MAX_REPORT_CHARS = 120_000
 // Table-wide retention: a report older than this is deleted the next time any report is written (reports also go with their job via ON DELETE CASCADE).
@@ -115,11 +119,25 @@ export function buildRunReport(p: ReportParts, verified: FinalRow[] | null, revi
   }
 }
 
+// What a search's own page says about its result, kept even when optional diagnostics are off: the market notice, and that a
+// country the request named went unsearched (#2257, progress.ts outcomeInputs). Null when the report says neither.
+function requiredDisclosures(report: unknown): { market_notice?: string; discover?: { cut_short: string[] } } | null {
+  if (!report || typeof report !== 'object') return null
+  const r = report as { market_notice?: unknown; discover?: { cut_short?: unknown } | null }
+  const unsearched = Array.isArray(r.discover?.cut_short) && r.discover.cut_short.includes('markets_unsearched')
+  if (typeof r.market_notice !== 'string' && !unsearched) return null
+  return { ...(typeof r.market_notice === 'string' ? { market_notice: r.market_notice } : {}), ...(unsearched ? { discover: { cut_short: ['markets_unsearched'] } } : {}) }
+}
+/** A report saved with optional diagnostics off: it holds only its attempt and the required disclosures, and nothing is added to it. */
+export function disclosuresOnly(report: Record<string, unknown>): boolean {
+  return Object.keys(report).every(key => key === 'attempt' || key === 'market_notice' || key === 'discover') && requiredDisclosures(report) !== null
+}
+
 export function writeRunReport(db: Database.Database, jobId: string, attempt: number, report: unknown, env: Record<string, string | undefined> = process.env): boolean {
   if (env.DAZL_RUN_REPORT === '0') {
-    if (!report || typeof report !== 'object' || !('market_notice' in report) || typeof report.market_notice !== 'string') return false
-    // The result disclosure is needed even when optional diagnostics are off.
-    report = { attempt, market_notice: report.market_notice }
+    const kept = requiredDisclosures(report)
+    if (!kept) return false
+    report = { attempt, ...kept }
   }
   try {
     migrateRunReport(db)
