@@ -72,10 +72,13 @@ function scoreOf(l: WhyNowLead): string {
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
-// Whether the search planner read its request as asking for an open role, in any language (lib/discover/request-reading.ts), from the
-// run report of the search's current attempt, as its status gives it; null when that report holds no reading (a search from before
-// the planner gave one, a plan without it), and then the grammar reads the request.
-export function plannerReadHiring(status: { attempts?: unknown; run_report?: unknown } | null | undefined): boolean | null {
+// Whether the search planner read its request as asking for an open role, in any language (lib/discover/request-reading.ts), for the
+// search's current attempt, as its status gives it: the reading kept beside the search's progress from the moment it planned
+// (request_reading), else the one in that attempt's run report (a search that planned before the reading was kept there). null when
+// neither holds a reading (a search from before the planner gave one, a plan without it), and then the grammar reads the request.
+export function plannerReadHiring(status: { attempts?: unknown; run_report?: unknown; request_reading?: unknown } | null | undefined): boolean | null {
+  const kept = status?.request_reading as { attempt?: unknown; hiring?: unknown } | null | undefined
+  if (kept && kept.attempt === status?.attempts && typeof kept.hiring === 'boolean') return kept.hiring
   const reports = Array.isArray(status?.run_report) ? status.run_report as unknown[] : []
   const report = reports.at(-1) as { attempt?: unknown; discover?: { reading?: { hiring?: unknown } | null } | null } | undefined
   if (!report || report.attempt !== status?.attempts) return null
