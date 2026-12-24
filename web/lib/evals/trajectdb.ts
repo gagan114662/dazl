@@ -76,7 +76,22 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 }
 
 // The spans of one stored trace. Ids are derived from the stored trace's id, so copying the same row again replaces its earlier copy.
-export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
+// The fate of each company a search looked at, from its run report (lib/scan/run-report.ts): `verified`, `review:<reason>`,
+// `dropped:<reason>`. Copied as the website's host, the decision and the reason's own code; never a name or free text.
+export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
+  const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
+  return decisions.map((d, i) => {
+    const [kind, ...rest] = String(d.fate ?? '').split(':')
+    return {
+      traceId, spanId: hex(`${t.id}:decision:${i}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
+      attributes: attrs({ 'url.domain': host(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
+        'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : undefined, 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
+      status: { code: 1 },
+    }
+  })
+}
+
+export function trajectSpans(row: TraceRow & { decisions?: readonly { url?: string; fate?: string }[] }, t: Trace): OtlpSpan[] {
   if (!t.synthetic && !t.redacted) throw new Error('trajectdb: refusing an unredacted trace of a real run')
   const traceId = hex(`dazl.scan_trace:${t.id}`, 32), rootId = hex(`${t.id}:root`, 16)
   const startMs = Date.parse(t.started_at)
@@ -107,7 +122,7 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
     }),
     status: failed && !t.spans.some(s => !s.error) ? { code: 2, message: 'every_step_failed' } : t.output?.status === 'failed' || t.output?.status === 'threw' ? { code: 2, message: t.output.status } : { code: 1 },
   }
-  return [root, ...steps]
+  return [root, ...steps, ...decisionSpans(t, row.decisions ?? [], root.endTimeUnixNano)]
 }
 
 // One OTLP/JSON export request (POST /v1/traces) for these spans.
