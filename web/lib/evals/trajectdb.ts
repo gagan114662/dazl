@@ -103,7 +103,7 @@ export function trajectSpans(row: TraceRow, t: Trace): OtlpSpan[] {
       'deployment.environment': code(t.agent.label), 'service.version': t.agent.commit && /^[0-9a-f]{7,64}$/.test(t.agent.commit) ? t.agent.commit : undefined, 'dazl.outcome': code(t.output?.status),
       'dazl.leads': t.output ? t.output.leads.length : undefined, 'dazl.steps': t.spans.length, 'dazl.failed_steps': failed,
       'dazl.cost_usd': priced.length ? priced.reduce((a, s) => a + (s.cost_usd as number), 0) : undefined, 'dazl.cost_complete': models.length ? priced.length === models.length : undefined,
-      'dazl.capture_complete': t.capture?.complete ?? true, 'gen_ai.operation.name': 'invoke_agent',
+      'dazl.capture_complete': (t.capture?.complete ?? true) && t.spans.length > 0, // no steps recorded = steps missing 'gen_ai.operation.name': 'invoke_agent',
     }),
     status: failed && !t.spans.some(s => !s.error) ? { code: 2, message: 'every_step_failed' } : t.output?.status === 'failed' || t.output?.status === 'threw' ? { code: 2, message: t.output.status } : { code: 1 },
   }
