@@ -359,19 +359,26 @@ export function otherPersonFits(text: string, buyer: string, email: string): boo
     && name.split(' ').slice(0, -1).every(word => lower.has(word.toLowerCase()))
   // The buyer's own name printed between a reading and the address stands nearer to it: by position the address is the buyer's.
   const buyerBetween = (from: number, to: number) => buyerAt.some(b => from <= b.start && b.end <= to)
-  const proseBetween = (from: number, to: number) => /(?<![\p{L}\p{M}'’-])\p{Ll}/u.test(source.slice(from, to))
+  // Prose is three lower-case words in a row, never a field after a comma, colon, dash or bracket ("Will Dana, tax partner: dana@").
+  const prose = (from: number, to: number) => {
+    const text = source.slice(from, to)
+    return !/^[^\S\n]*[,:;|(–—-]/u.test(text) && /(?<![\p{L}\p{M}'’-])\p{Ll}[\p{L}\p{M}'’-]*(?:[^\S\n]+\p{Ll}[\p{L}\p{M}'’-]*){2}/u.test(text)
+  }
+  const lineEnd = (at: number) => { const end = source.indexOf('\n', at); return end < 0 ? source.length : end }
   const addresses = [...source.toLowerCase().matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g)]
   for (const p of people) {
     if (buyerAt.some(b => p.start < b.end && b.start < p.end) || !p.names.some(fits) || ownSurnameBusiness(p.first, buyer)) continue
     // "Dana's Bookkeeping" is a possessive and a noun, not a given name and a surname.
     if (commaInProse(source, p) || /['’]s$/u.test(p.first)) continue
     const pageWords = p.names.filter(fits).every(givenAsSurname)
-    const notTheirs = (from: number, to: number) => buyerBetween(from, to) || (pageWords && proseBetween(from, to))
     const after = addresses.find(a => a.index >= p.end && a.index - p.end <= PERSON_BLOCK)
-    if (after?.[0] === email) { if (notTheirs(p.end, after.index)) continue; return true }
+    if (after?.[0] === email) { if (buyerBetween(p.end, after.index) || (pageWords && prose(p.end, after.index))) continue; return true }
     if (after && nameBound(after[0].split('@')[0], p.names[0])) continue
     const before = addresses.findLast(a => a.index + a[0].length <= p.start && p.start - a.index <= PERSON_BLOCK)
-    if (before?.[0] === email && !notTheirs(before.index + email.length, p.start)) return true
+    if (before?.[0] !== email) continue
+    const from = before.index + email.length
+    // Below the address, the reading's own line can carry the prose: "dana@ … Work With Dana and her team are …".
+    if (!buyerBetween(from, p.start) && !(pageWords && (prose(from, p.start) || prose(p.end, lineEnd(p.end))))) return true
   }
   return false
 }
