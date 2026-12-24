@@ -46,7 +46,7 @@ def search_app(upstream='http://127.0.0.1:48902', companies='http://127.0.0.1:48
         except (ClientError, asyncio.TimeoutError):
             return web.json_response({'error': 'company_base_unavailable'}, status=503)
 
-    # A whole list (up to 100,000 rows) is passed on as it arrives and still compressed, so this service never holds it. The wait
+    # A whole list, however long, is passed on as it arrives and still compressed, so this service never holds it. The wait
     # is for the next bytes, not for the whole answer. A break after the answer has begun is re-raised, which closes the
     # connection: the reader then sees fewer bytes than Content-Length instead of a shorter list.
     async def company_rows(request):
