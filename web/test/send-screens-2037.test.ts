@@ -31,9 +31,10 @@ import { readBatchReviewState } from '../lib/outreach/review-drafts.ts'
 import * as scanDrafts from '../lib/outreach/scan-drafts.ts'
 import * as sendCapCopy from '../lib/outreach/send-cap-copy.ts'
 import { schedulerReadiness } from '../lib/outreach/scheduler-readiness.ts'
-import { leadEvidenceState } from '../lib/outreach/service.ts'
+import { approve, leadEvidenceState } from '../lib/outreach/service.ts'
 import { approveSequence, createSequence, SequenceError, sequenceStepsView } from '../lib/outreach/sequences.ts'
 import { createJob } from '../lib/scan/store.ts'
+import { connect as connectMailbox } from './helpers/imap-mailbox.ts'
 import * as schedulerCopy from '../lib/ops/scheduler-copy.ts'
 
 const require = createRequire(import.meta.url)
@@ -172,7 +173,37 @@ test('#2037 with reply reading off, a draft sequence offers no approval and no s
   assert.doesNotMatch(page, /days after step 1/)
   assert.match(page, /This sequence cannot be approved while dazl does not read your replies\. Its words are kept\./)
   assert.match(page, /The first email, written for this roofer\./)
+  assert.match(page, /Edit step 1 .*Edit step 2 .*Edit step 3 /)
   assert.match(page, /Stop sequence/)
+})
+
+test('#2037 with reply reading off, an approved sequence keeps its schedule and no "cannot be approved" line', () => {
+  const db = sendOnlyWorkspace(true)
+  const seq = withDraftSequence(db)
+  approveSequence(db, TENANT, seq, id => approve(db, TENANT, id, true), NOW)
+  db.prepare('UPDATE gmail_accounts SET read_granted = 0 WHERE tenant_id = ?').run(TENANT)
+  db.prepare('DELETE FROM mail_read_consent WHERE tenant_id = ?').run(TENANT)
+  const page = sequencesSection({ ...sequencesData(db), sequences: listedSequences(db) })
+  assert.match(page, /Step 2 - 3 days after step 1 \(approved\)/)
+  assert.match(page, /Step 3 - 7 days after step 1 \(approved\)/)
+  assert.doesNotMatch(page, /cannot be approved while dazl does not read your replies/)
+})
+
+// A workspace that sends from its own app-password mailbox has a mailbox gate in place of the Gmail reading gate.
+test('#2037 a workspace sending from its own mailbox still sees a draft sequence\'s schedule and approval button', async () => {
+  const db = new Database(':memory:')
+  migrateAllSqlite(db)
+  db.prepare("INSERT INTO users (id, email, password_hash, salt) VALUES (?, 'pat@acme.example', 'h', 's')").run(TENANT)
+  await connectMailbox(db, TENANT)
+  db.prepare("INSERT INTO outreach_settings (tenant_id, sender_name, postal_address) VALUES (?, 'Pat Seller', '1 King St W, Toronto ON M5H 1A1')").run(TENANT)
+  db.prepare('INSERT INTO mail_read_consent (tenant_id, version) VALUES (?, ?)').run(TENANT, READ_CONSENT_VERSION)
+  withDraftSequence(db)
+  const data = { ...sequencesData(db), sequences: listedSequences(db) }
+  assert.deepEqual(data.gates.filter(g => g.id === 'mailbox' || g.id === 'read_consent').map(g => g.id), ['mailbox'])
+  const page = sequencesSection(data)
+  assert.match(page, /Step 2 - 3 days after step 1 \(draft\)/)
+  assert.match(page, /Approve exact words of all 3 steps/)
+  assert.doesNotMatch(page, /cannot be approved while dazl does not read your replies/)
 })
 
 test('#2037 with reply reading on, a draft sequence still shows its schedule and the approval button', () => {
