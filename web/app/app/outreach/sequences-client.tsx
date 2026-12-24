@@ -98,7 +98,8 @@ export default function SequencesClient() {
   const sentFolder=sentFolderFor(openUncertain())
   // #2037: with reply reading off no sequence can run, and SEQUENCES_NEED_READING says so once. The lines that describe a running
   // sequence (how it sends, its limit, when steps 2 and 3 resume, when replies were last read, reading as an unmet prerequisite
-  // beside "Ready to send" at the top of the page) would contradict it, so none of them shows.
+  // beside "Ready to send" at the top of the page) would contradict it, so none of them shows. A draft sequence made while reading
+  // was on shows neither its 3- and 7-day schedule nor its approval button: approveSequence refuses it (reading_not_enabled).
   const noSequences=!!data?.gates?.some(g=>g.id==='read_consent'&&!g.ok)
   const progress=(data?.freshness?.work??[]).filter(w=>w.last_success_at&&!(noSequences&&w.kind==='reply_sync'))
   const unmet=(data?.gates??[]).filter(g=>!g.ok&&!(noSequences&&g.id==='read_consent'))
@@ -177,9 +178,10 @@ export default function SequencesClient() {
         {state?.waiting&&<p className="text-xs border-l-2 border-black pl-3 mt-2" role="status" data-testid="follow-ups-waiting">Follow-ups are waiting. {followupWaitCopy(state.waiting)}{state.waiting==='mailbox_message_unread'&&<> <button disabled={busy||!state.unread} className="btn-ghost text-xs" onClick={()=>void action({action:'unread_checked',...state.unread,ids:data.sequences.filter(q=>data.status[q.lead_id]?.waiting==='mailbox_message_unread').map(q=>q.id)})}>Nothing else needs stopping on this page</button></>}</p>}
         {s.currentness_held&&<p className="text-xs border-l-2 border-black pl-3 mt-2">Held: event timing and current need are unconfirmed. Unsent steps will not run. Sequence status and original words are preserved.</p>}
         {s.evidence_state==='human'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#333] border-l-2 border-[#111] pl-3 mt-2">Lead confirmed by you - dazl did not verify the quote. Approving this set approves your own confirmation, not a dazl verification; withdrawing it stops unsent steps.</p>}
+        {noSequences&&s.status==='draft'&&<p className="text-xs border-l-2 border-black pl-3 mt-2" role="status" data-testid="sequence-needs-reading">This sequence cannot be approved while dazl does not read your replies. Its words are kept.</p>}
         {s.evidence_state==='unverified'&&['draft','approved'].includes(s.status)&&<p className="text-xs text-[#111] font-medium border-l-2 border-[#111] pl-3 mt-2">Lead confirmation withdrawn - this set cannot be approved or send further steps unless you re-confirm the lead or dazl verifies it.</p>}
         {s.steps.map(st=><div key={st.step} className="mt-4 border-t border-black/10 pt-3">
-          <h3 className="font-medium">Step {st.step}{st.step>1?` - ${st.step===2?'3':'7'} days after step 1`:''} ({st.status})</h3>
+          <h3 className="font-medium">Step {st.step}{st.step>1&&!(noSequences&&s.status==='draft')?` - ${st.step===2?'3':'7'} days after step 1`:''} ({st.status})</h3>
           {edit?.id===s.id&&edit.step===st.step?<div className="mt-2">
             <label className="block">Subject<input className="field w-full" value={edit.subject} maxLength={150} onChange={e=>setEdit({...edit,subject:e.target.value})}/></label>
             <label className="block mt-2">Message<textarea className="field w-full" rows={6} value={edit.body} maxLength={3000} onChange={e=>setEdit({...edit,body:e.target.value})}/></label>
@@ -195,7 +197,7 @@ export default function SequencesClient() {
           {t.status==='done'&&!t.replied_at&&t.live&&<button type="button" disabled={busy} className="btn-ghost text-xs mt-2" onClick={()=>void action({action:'linkedin_replied',step_id:t.id})}>They replied on LinkedIn (stops this sequence)</button>}
         </div>)}
         {liOpen&&(['connect','message'] as const).filter(k=>!li.some(t=>t.kind===k)).map(k=><button key={k} type="button" disabled={busy} className="btn-ghost text-xs mt-4 mr-2" data-testid="linkedin-add-step" onClick={()=>void action({action:'linkedin_add',id:s.id,kind:k})}>Add a {liKind({kind:k})} step</button>)}
-        {!s.currentness_held&&s.evidence_state!=='unverified'&&s.status==='draft'&&<button disabled={busy||!!edit} className="btn-primary text-xs mt-4" onClick={()=>void action({action:'approve',id:s.id})}>Approve exact words of all 3 steps</button>}
+        {!noSequences&&!s.currentness_held&&s.evidence_state!=='unverified'&&s.status==='draft'&&<button disabled={busy||!!edit} className="btn-primary text-xs mt-4" onClick={()=>void action({action:'approve',id:s.id})}>Approve exact words of all 3 steps</button>}
         {['draft','approved','active'].includes(s.status)&&<button disabled={busy} className="btn-ghost text-xs mt-4 ml-2" onClick={()=>void action({action:'stop',id:s.id})}>Stop sequence</button>}
       </article>
     })}
