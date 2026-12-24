@@ -13,7 +13,7 @@ import company_base as base
 import company_pages
 import list_pages
 import transport_launcher
-from test_company_base import TREE, question, row
+from test_company_base import kept_list, question, row
 
 TOKEN = 'fixture-token'
 AUTH = {'Authorization': f'Bearer {TOKEN}'}
@@ -44,10 +44,9 @@ class Sites:
 class SearchService(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        (Path(folder) / 'categories.json').write_text(json.dumps({'release': '2026-12-16.0', 'tree': TREE}))
-        listed = [row('1', 'Harbour Hotel', 'https://harbourhotel.example/'), row('2', 'Moor View', None),
-                  row('3', 'Quay Lodge', 'https://quaylodge.example/')]
-        self.inner = await self.enterAsyncContext(TestServer(base.app(base.Base(folder, lambda release, spec: (listed, False)))))
+        kept_list(folder, [row('1', 'Harbour Hotel', 'https://harbourhotel.example/'), row('2', 'Moor View', None),
+                      row('3', 'Quay Lodge', 'https://quaylodge.example/')])
+        self.inner = await self.enterAsyncContext(TestServer(base.app(base.Base(folder))))
         self.sites = Sites({'https://harbourhotel.example/': HOME, 'https://harbourhotel.example/our-team/': TEAM})
         self.store = list_pages.Store(str(Path(folder) / 'pages.sqlite'))
         app = transport_launcher.search_app(companies=str(self.inner.make_url('')).rstrip('/'), token=TOKEN, pages=self.store,
