@@ -37,6 +37,7 @@ import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesN
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {findSocialPosts,socialSignalsEnabled} from './social-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
+import {ownSitePosts} from './own-site-posts.ts'
 import {Resolver} from 'node:dns/promises'
 import type {SeenPage} from '../discover/agent.ts'
 import {searchMarketTasks,type SearchMarket} from '../scan/search-market.ts'
@@ -841,7 +842,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // Only these fixed numeric and boolean fields belong in operational telemetry.
     const noteCounts = (event: Record<string, unknown>) => {
       const out: Record<string, number | boolean> = {}
-      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign']) {
+      for (const k of ['direct', 'results', 'pages', 'read', 'snippet', 'text_bytes', 'proposed', 'accepted', 'role_from_profile', 'role_from_page', 'site_searched', 'kept_on_first_look', 'dated_sign', 'site_posts', 'dated_sign_post']) {
         const value = event[k]
         if (typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value))) out[k] = value
       }
@@ -1167,6 +1168,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         qualify:qualifyOn?prompt=>answered(analyze(prompt,deps.signal,usage,deps.maxUsd??1,'buyer_qualify',0,{beforeRetry})):undefined,
         read:readOnce,
         readHard:deps.readPage?undefined:readThroughPublicReader,
+        sitePosts:deps.readPage?undefined:site=>ownSitePosts(site),
         search:async queries=>{const hits=await searchOnce(queries);return interleaveBuyerResults(queries,hits,Number.MAX_SAFE_INTEGER).map(r=>({url:r.url,title:r.title,search_title:r.title,search_snippet:r.snippet,text:null,page_age:null}))},
         mx:async domain=>(await resolver.resolveMx(domain)).length>0,
         initialEvidence:indexed?[{url:indexed.url,title:indexed.title,search_title:indexed.title,search_snippet:indexed.snippet,text:null,page_age:null}]:[],
