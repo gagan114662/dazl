@@ -1,4 +1,5 @@
 import type {SeenPage} from '../discover/agent.ts'
+import {markdownSections} from '../section-evidence.ts'
 
 // Some public request boards answer a server with a browser challenge instead of the page. A person reads them through a
 // rendering reader; so does this. Keyless and free (r.jina.ai), used only for a PUBLIC page the direct reader could not open,
@@ -32,7 +33,8 @@ export async function readThroughPublicReader(url:string,opts:{gapMs?:number;tim
    const text=markdown.replace(/!\[[^\]]*\]\([^)]*\)/g,' ').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/^#{1,6}\s*/gm,'').replace(/[*_`]{1,3}/g,'').replace(/[^\S\n]+/g,' ').replace(/ ?\n[ \n]*/g,'\n').trim()
    if(text.length<200)return null
    const title=/^Title: (.+)$/m.exec(raw.slice(0,cut))?.[1]?.trim()||null
-   return {url,title,page_age:null,text,navigation_links:links} as SeenPage
+   const heading_sections=markdownSections(markdown)
+   return {url,title,page_age:null,text,navigation_links:links,...(heading_sections.length?{heading_sections}:{})} as SeenPage
   }catch{return null}
  })
  queue=run.catch(()=>null)

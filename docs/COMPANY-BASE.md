@@ -20,8 +20,54 @@ unchecked. Ready keeps its own rules (`web/lib/scan`). The research then works t
 7. `GET /api/scan/companies/export` downloads every company the list keeps as one CSV file (#2550), with the email and phone as listed
    and unchecked. It reads the whole list in one answer (`GET /companies/{id}/rows`: the kept file as it is, still compressed). A page
    re-reads the list from its start, so reading a whole list in pages takes time that grows with its square: 92,122 companies took
-   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A search host without that answer is read in pages of 400.
+   33 s in pages and 2.8 s in one answer, on the search host (2026-12-23). A service with a page cache (item 8) sends each row joined
+   with its website contacts instead, compressed again as it is read and sent at least once a second. A search host without that
+   answer is read in pages of 400.
    An answer that fails part-way breaks the download instead of leaving it shorter than the list.
+8. Each company of a page and of the download carries what its own website publishes (#2550): the emails at its own domain and the
+   phones its pages show, each with the page it is on, and the day the site was read (UTC). `ops/company_base.py` reads them from a page
+   cache of raw HTML through `site_contacts` in `ops/contact_crawler.py` and fetches nothing itself. The service opens the cache at
+   `DAZL_COMPANY_PAGES`, by default `~/.local/share/dazl-company-base/pages.sqlite`; its folder needs `company_pages.py` and
+   `contact_crawler.py` beside `company_base.py`, and the host needs the `publicsuffix` package. Until something fills that cache
+   (`company_pages.read_site`, then `Cache.put`) a company shows none. A company listed by a page further into a site than its
+   front page shows none unless the site carries its name or listed email. A row carries at most 20 emails and 20 phones. The web keeps an email only at the company's own registrable
+   domain and anything only from a page on that domain (over https, or http where only http answers); a same name under another ending
+   is another owner. Reading takes about 14 ms a page; the answer for each site is kept in memory for the last 100,000 sites read.
+
+## The people on each company's own pages (#2550)
+
+Beside the research, every listed company with a website of its own has its pages read for the people they print.
+
+1. The search service on the search host (`ops/list_pages.py`, in `ops/transport_launcher.py`) reads the list's websites, in the
+   list's order and 40 at once, through `ops/company_pages.py`: the home page and up to three team, about or contact pages, with TLS
+   checked. It sends each site on as soon as it is read, one JSON line a site, without its scripts, styles and comments. A website
+   listed for two companies is read and sent once. On 167 saved
+   pages that left the text the search reads unchanged and cut 30.4 MB to 12.9 MB.
+2. The search asks the team read (`web/lib/search/team-read.ts`) about four companies at a time and three questions at once, on the
+   small model, through the gateway's subscription call. The gateway answers eight questions at a time for all searches, and a
+   search's research asks three at a time, so a search uses six and two searches still fit. The answer is a line per person and per shared address, so a line the model breaks
+   costs only that line. A person is kept when a page prints the name, a title when the page prints it beside the name, and an address
+   only when that page prints it whole, on the company's own domain, in that person's own entry. No address is built from a name.
+3. Each company's checked people go back to the search host (`POST /companies/{list}/people`), which keeps them only for a site it
+   sent that list, and the company list shows them under each company whose website is its own as "On its website".
+4. The read may spend 40% of the search's spending limit, priced at the model's list price: a question is asked only when its worst
+   cost fits beside what is spent and what the questions still out may cost. It stops after 15 minutes or three minutes before the
+   search's own time ends. A refused budget, an unknown charge or a stopped search stops it; a stopped read still waits for the
+   questions it has out. The research does not wait for it; the search ends once the last answer is saved. While it runs it renews
+   the search's lease every 30 seconds, since a search whose research is done waits for it alone and the host may send no site for
+   minutes; a renewal that fails stops it as a stopped search.
+
+The pages and the checked reads stay on the search host in one SQLite file (`DAZL_COMPANY_PAGES`, by default
+`~/.local/share/dazl-company-base/pages.sqlite`), each page's HTML whole, under the website's host without `www.`. A site read in the
+last 7 days, or the last day after a failed read, is not fetched again. The file holds what companies publish, people's names and
+addresses included, and no account's data; only a search's own companies are sent to it.
+
+Measured on the search host, 2026-12-23, on the operator's plan through a private copy of the gateway and the search service (Toronto,
+15 kinds of local business, 7,237 with a website):
+
+| Companies | Sites read | With a named person | With an address | Questions | Tokens in / out | List price | First answer (s) | All (s) |
+|---|---|---|---|---|---|---|---|---|
+| 60 | 53 | 28 | 27 | 16 | 95,080 / 4,566 | US$0.12 | 5.1 | 13.7 |
 
 ## Where it runs, and why
 
@@ -232,12 +278,16 @@ OpenStreetMap data. Boundaries come from OpenStreetMap (ODbL). The credit is und
 
 ## Install
 
-Search host (dazl-box), as the user that runs `dazl-buyer-gateway`, from a checkout of the release:
+Search host (dazl-box), as the user that runs `dazl-buyer-gateway`, from a checkout of the release. The service opens its page cache
+through `company_pages.py` and reads it through `contact_crawler.py`, so all three files go in its folder; without them it stops at
+start. The host also needs Ubuntu's `publicsuffix` package, which `company_pages.py` reads to tell who owns a site.
 
 ```sh
 python3 -m venv ~/.local/share/dazl-company-base/venv
 ~/.local/share/dazl-company-base/venv/bin/pip install duckdb==2.0.1 aiohttp
 install -m 644 ops/company_base.py ~/.local/share/dazl-company-base/company_base.py
+install -m 644 ops/company_pages.py ~/.local/share/dazl-company-base/company_pages.py
+install -m 644 ops/contact_crawler.py ~/.local/share/dazl-company-base/contact_crawler.py
 install -m 644 ops/dazl-company-base*.service ops/dazl-company-base-refresh.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user start --no-block dazl-company-base-refresh.service   # about 20 minutes, once
@@ -246,16 +296,18 @@ curl -s 127.0.0.1:48904/companies/categories | head -c 100            # a releas
 ```
 
 Then move both gateway services to this release, with no search running: `dazl-buyer-gateway` (`ops/transport_launcher.py`, which passes
-`/companies` on) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers `buyer_company_kinds`). Until both are
-moved, searches work as before without a list.
+`/companies` on and reads the list's websites; it imports `ops/list_pages.py`, `ops/company_pages.py` and `ops/company_base.py`, which
+go into its folder beside it, or it does not start) and `dazl-buyer-agent-gateway` (`ops/hermes_buyer_gateway.py`, which answers
+`buyer_company_kinds` and `buyer_team_read`). Until both are moved, searches work as before without a list or without its team pages.
 
-A release that changes `ops/company_base.py` or `ops/transport_launcher.py` needs both installed and restarted the same way:
-`install` the file as above and `systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
+A release that changes `ops/company_base.py`, `ops/company_pages.py`, `ops/contact_crawler.py` or `ops/transport_launcher.py` needs
+them installed and restarted the same way: `install` the three company base files as above and
+`systemctl --user restart dazl-company-base.service`, then move `dazl-buyer-gateway` with no search
 running. `curl -s 127.0.0.1:48903/companies/000000000000000000000000/rows` answers `{"error": "list_not_kept"}` once both have the
 whole-list answer, and `404: Not Found` before; until then a download is read in pages.
 
 Production: only the normal release. Check the tunnel with `curl -s 127.0.0.1:18902/companies/categories | head -c 100`. To switch the
-list off, set `DAZL_COMPANY_LIST=0` and restart.
+list off, set `DAZL_COMPANY_LIST=0` and restart; to keep the list but not read its websites, set `DAZL_TEAM_READ=0`.
 
 ## Dated signals (#2550, step 4)
 

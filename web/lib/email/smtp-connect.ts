@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import nodemailer from 'nodemailer'
 import { defaultLookup, resolvePublic, type Lookup } from '../net/public-fetch.ts'
+import { SignInRefused, type MailboxAuth } from './mailbox-auth.ts'
 
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
@@ -24,20 +25,28 @@ export async function smtpEndpoint(rawHost: string, port: number, lookup: Lookup
   }
 }
 
-type SmtpMailbox = { host: string; port: number; username: string; password: string }
+type SmtpMailbox = { host: string; port: number; username: string } & MailboxAuth
 export type SmtpOptions = Awaited<ReturnType<typeof smtpEndpoint>> & {
-  auth: { user: string; pass: string }
+  auth: { user: string; pass: string } | { type: 'OAuth2'; user: string; accessToken: string }
   connectionTimeout: number
   greetingTimeout: number
   socketTimeout: number
 }
 type VerificationTransport = { verify(): Promise<boolean>; close(): void }
+// refused: the server answered and refused the sign-in (nodemailer's EAUTH), as opposed to a name that did not resolve,
+// a connection that failed or a server that stopped answering. It carries nothing the server said.
+export class SmtpVerifyError extends Error {
+  readonly refused: boolean
+  constructor(refused: boolean) { super('Could not verify the SMTP mailbox'); this.refused = refused }
+}
 
 async function smtpOptions(input: SmtpMailbox, lookup?: Lookup): Promise<SmtpOptions> {
-  if (!input.username.trim() || !input.password) throw new Error('Enter your SMTP username and app password')
+  if (!input.username.trim() || ('password' in input && !input.password)) throw new Error('Enter your SMTP username and app password')
+  const endpoint = await smtpEndpoint(input.host, input.port, lookup)
   return {
-    ...await smtpEndpoint(input.host, input.port, lookup),
-    auth: { user: input.username, pass: input.password },
+    ...endpoint,
+    // nodemailer signs in with SASL XOAUTH2 when given an access token and nothing to renew it with
+    auth: 'password' in input ? { user: input.username, pass: input.password } : { type: 'OAuth2', user: input.username, accessToken: await input.accessToken() },
     connectionTimeout: 8_000,
     greetingTimeout: 8_000,
     socketTimeout: 12_000,
@@ -50,15 +59,17 @@ export async function verifySmtpMailbox(input: SmtpMailbox, deps: {
 } = {}): Promise<void> {
   const options = await smtpOptions(input, deps.lookup)
   let transport: VerificationTransport | undefined
+  let refused = true
   try {
     transport = (deps.connect ?? (configuration => nodemailer.createTransport(configuration)))(options)
     if (await transport.verify()) return
-  } catch {
-    // Server and transport errors may echo authentication data.
+  } catch (error) {
+    // Server and transport errors may echo authentication data: only the error's code is read.
+    refused = (error as { code?: unknown } | null)?.code === 'EAUTH'
   } finally {
     transport?.close()
   }
-  throw new Error('Could not verify the SMTP mailbox')
+  throw new SmtpVerifyError(refused)
 }
 
 // Why a send was not confirmed. 'unreachable': the saved host no longer resolves to public addresses, so no connection
@@ -99,9 +110,10 @@ export async function sendSmtpMessage(input: SmtpMailbox, message: SmtpMessage, 
   let options: SmtpOptions
   try {
     options = await smtpOptions(input, deps.lookup)
-  } catch {
-    // The saved host no longer resolves to public addresses: no connection was opened.
-    throw new SmtpDeliveryError('unreachable')
+  } catch (error) {
+    // No connection was opened: the saved host no longer resolves to public addresses, Microsoft could not be reached
+    // for a token, or Microsoft refused the stored sign-in (a sign-in failure, as a refused app password is).
+    throw new SmtpDeliveryError(error instanceof SignInRefused ? 'sign_in' : 'unreachable')
   }
   deps.assertAuthorized()
   let transport: SendingTransport | undefined
