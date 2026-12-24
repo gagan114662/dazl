@@ -126,3 +126,24 @@ test('a received investment and currency amounts preserve a referred-back fundin
     assert.equal((await dated(PAGE.replace(QUOTE, quote), quote)).date, DAY, amount)
   }
 })
+
+// Independent review: receiving investment does not introduce an investee; investing in another entity does.
+test('an unnamed investee cannot lend its funding day to the investor', async () => {
+  const quote = 'It closed a $9M Series A on 3 Oct 2026.'
+  for (const before of [
+    'Northwind has secured a board seat after investing in a robotics maker. ',
+    'Northwind has launched a fund and invested in a robotics maker. ',
+    'Northwind has launched a unit that invests in a robotics maker. ',
+    'Northwind has secured an investment in a robotics maker. ',
+    'Northwind has opened its first investment, a robotics maker. ',
+  ]) {
+    const page = PAGE.replace('Northwind has raised $14M across 2 recorded funding rounds. ', before).replace(QUOTE, quote)
+    assert.equal((await dated(page, quote)).date, null, before)
+  }
+})
+test('a capitalised word which is also a currency code is still another actor', async () => {
+  for (const actor of ['Top', 'Try', 'All']) {
+    const quote = `The latest round for ${actor} 9 was announced on 3 Oct 2026.`
+    assert.equal((await dated(PAGE.replace(QUOTE, quote), quote)).date, null, actor)
+  }
+})

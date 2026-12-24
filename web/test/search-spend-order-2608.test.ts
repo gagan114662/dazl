@@ -24,11 +24,11 @@ function spendWorld({ sorting = SORTING_USD, turn = TURN_USD } = {}) {
   } })
 }
 // five research slots, as staging sets for the operator's own plans (#2607)
-async function search(w: ReturnType<typeof spendWorld>) {
+async function search(w: ReturnType<typeof spendWorld>, maxUsd = 0.6) {
   const real = globalThis.fetch
   globalThis.fetch = w.fetch
   try {
-    return await withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '5' }, () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd: 0.6, readPage: w.readPage })))
+    return await withEnv({ DAZL_SEARCH_RESEARCH_PARALLEL: '5' }, () => runWithoutAccountSpend('test', () => runHermesDiscovery(input, { apiKey: 'fixture', maxUsd, readPage: w.readPage })))
   } finally { globalThis.fetch = real }
 }
 
@@ -58,13 +58,14 @@ for (const [name, prices] of [
   })
 }
 
-test('a priced search takes on the next accepted company once a research answer shows the money for it, not when a whole company is done', async () => {
-  // until a research question is answered one company goes first; its first answer prices a question at a research turn's cost
+test('priced research overlaps after one complete company prices its growing prompts', async () => {
+  // Startup samples a whole company; a larger finite budget must still permit parallel research afterwards.
   const w = spendWorld()
-  await search(w)
-  const turns = w.calls.filter(c => c.kind === 'buyer_research_turn'), [first, second] = [...new Set(turns.map(c => c.company!))]
-  assert.ok(second, 'a second company was researched')
-  assert.ok(turns.findIndex(c => c.company === second) < turns.findLastIndex(c => c.company === first), 'the second company was taken on while the first was still being researched')
+  await search(w, 2)
+  const turns = w.calls.filter(c => c.kind === 'buyer_research_turn'), [first, second, third] = [...new Set(turns.map(c => c.company!))]
+  assert.ok(third, 'three companies were researched')
+  assert.ok(turns.findIndex(c => c.company === second) > turns.findLastIndex(c => c.company === first), 'the first company finishes before fan-out')
+  assert.ok(turns.findIndex(c => c.company === third) < turns.findLastIndex(c => c.company === second), 'subsequent companies overlap')
 })
 
 // #2608 independent review: the first cheap answer cannot price every later answer.
@@ -83,5 +84,22 @@ test('a cheap first research answer does not leave several admitted companies un
   const started = [...new Set(turns.map(c => c.company!))]
   const incomplete = started.filter(company => turns.filter(c => c.company === company).length < TURNS)
   assert.ok(incomplete.length <= 1, `${incomplete.length} of ${started.length} companies left unfinished`)
+  assert.ok(r.usage.usd <= 0.6)
+})
+
+// Independent review: growing prompts make later questions dearer, even after two priced replies.
+test('gradually increasing research prices finish companies before using up the search limit', async () => {
+  let firstSorting: number | null = null
+  const w = world({ companies: 60, holdMs: 5, usage: call => costing(call.kind === 'buyer_candidates' ? SORTING_USD : call.kind === 'buyer_research_turn' ? 0.005 * call.turn : 0.003), onModel: call => {
+    if (call.kind === 'buyer_candidates') { firstSorting ??= call.n; if (call.n !== firstSorting) return reply({ candidates: [] }, SORTING_USD) }
+    if (call.kind === 'buyer_research_turn' && call.turn < TURNS) return reply({ action: 'search', queries: [`${call.company} team ${call.turn}`] }, 0.005 * call.turn)
+  } })
+  const r = await search(w)
+  const turns = w.calls.filter(c => c.kind === 'buyer_research_turn')
+  const started = [...new Set(turns.map(c => c.company!))]
+  const finished = started.filter(company => turns.filter(c => c.company === company).length === TURNS)
+  assert.ok(finished.length >= 1, `${started.length} started, none finished`)
+  assert.ok(started.length - finished.length <= 1, `${started.length - finished.length} companies unfinished`)
+  for (const company of finished) assert.ok(r.leads.some(l => l.company === company && l.proof === 'confirmed' && isShown(l) && l.email), `${company} has a proved contact`)
   assert.ok(r.usage.usd <= 0.6)
 })

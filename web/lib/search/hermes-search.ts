@@ -1198,18 +1198,17 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // of the largest question it may ask (the limit refuses a question that does not fit whole). Otherwise sorting went on while
     // accepted companies waited and spent the money they needed: on staging five companies were accepted and none was researched
     // to its end. Until a research question is answered its price is unknown (planning and sorting answers can cost far more or far
-    // less), so one company goes first and its first two answers price the rest (nextAnswer). With nothing being researched or waiting,
+    // less), so one company finishes first so its growing research prompts price the rest (nextAnswer). With nothing being researched or waiting,
     // no answer still to come can make room, so the limit itself decides, as before: one more company or group of pages goes ahead
     // until a question no longer fits.
     const moneyRoom = (each: number, held: number) => {
-      const maxUsd = deps.maxUsd ?? 1, stages = stageUsage(usage)
+      const maxUsd = deps.maxUsd ?? 1
       // nothing is priced on the flat plan, and an owner account named by the operator has no limit
       if (!Number.isFinite(maxUsd) || !(usage.usd > 0)) return Infinity
       const idle = backlog || active.size ? 0 : 1
-      const research = [stages.buyer_research_turn, stages.buyer_qualify].filter(s => !!s)
-      const answered = research.reduce((n, s) => n + s.requests, 0)
-      // One cheap opening answer is not a sample of the following research. Wait for its next answer before fan-out.
-      if (answered < 2) return idle
+      // Opening answers cannot price the growing prompts later in a company's research. Finish one company before fan-out.
+      // Later companies still overlap when the remaining money holds their research at the highest observed question price.
+      if (!researchQuestions.length) return idle
       const perQuestion = researchHighWater.get(usage) ?? 0
       if (!(perQuestion > 0)) return Infinity
       const largest = modelCostUsd(MODEL, 'x'.repeat(MAX_PROMPT_BYTES + 4096), MAX_TOKENS)   // the worst case analyze sets aside for its largest prompt

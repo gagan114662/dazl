@@ -218,12 +218,12 @@ for (const sibling of ['verified', 'refused', 'uncertain']) {
   test(`a concurrent ${sibling} request settles after the outage without starting another`, async () => {
     let release!: () => void
     const both = new Promise<void>(resolve => { release = resolve })
-    // #2608: a priced search takes on one company until a research answer prices a question, so on the metered run Buyer 0's
-    // first turn is answered and its second meets the outage beside Buyer 1
+    // #2608: a priced search completes its bootstrap company before fan-out. On the metered run Buyer 0 finishes,
+    // then Buyer 1's request meets the outage beside Buyer 2; the barrier never blocks the bootstrap sample.
     const priced = sibling === 'uncertain'
-    const { scan, result, w } = await run({ twoTurns: company => priced && company === 'Buyer 0 Offices', onModel: async call => {
-      if (call.company === 'Buyer 0 Offices' && call.turn === (priced ? 2 : 1)) { await both; return unavailable() }
-      if (call.company === 'Buyer 1 Offices') {
+    const { scan, result, w } = await run({ onModel: async call => {
+      if (call.company === (priced ? 'Buyer 1 Offices' : 'Buyer 0 Offices')) { await both; return unavailable() }
+      if (call.company === (priced ? 'Buyer 2 Offices' : 'Buyer 1 Offices')) {
         release()
         await new Promise(resolve => setTimeout(resolve, 20))
         if (sibling === 'refused') return Response.json({ error: 'denied' }, { status: 429 })
