@@ -7,14 +7,15 @@ import { hotSignalKind, HOT_SIGNAL_LABEL } from '../search/hot-signals.ts'
 import { cardDate } from './lead-card.ts'
 import { scoreLabel } from './leads-view.ts'
 import { isHiringTrigger } from './scoreboard.ts'
-import { atsPosting } from '../discover/ats-posting-url.ts'
+import { atsPosting, onAtsBoard } from '../discover/ats-posting-url.ts'
 import { isDiscoveryHiringLead } from './hiring-lead.ts'
 
+type StoredRow = { connector?: string | null; kind?: string | null; value?: string | null; label?: string | null; source_url?: string | null }
 export interface WhyNowLead {
   signal: string; source_url: string; event_date: string | null; published_at?: string | null
   signal_kind?: string | null; event_date_proof?: string | null; day_verified?: boolean; window_missed?: boolean
   score: number; fit: number | null; intent?: number | null; source_kind?: string | null; qualification?: string | null
-  enrichments?: ReadonlyArray<{ connector?: string | null; kind?: string | null; value?: string | null; source_url?: string | null }> | null
+  enrichments?: ReadonlyArray<StoredRow> | null
 }
 export interface WhyNow {
   kind: string | null
@@ -35,10 +36,20 @@ const STORED_KIND_LABEL: Record<string, string> = { raised_funding: 'Funding', o
 const reasonIsPosting = (l: WhyNowLead): boolean => l.event_date_proof === 'ats_structured' || atsPosting(l.source_url) !== null
 const hiringPage = (l: WhyNowLead): boolean => reasonIsPosting(l) || isDiscoveryHiringLead({ signal: '', evidence_url: l.source_url })
 
-// Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting page in the lead's records lifts the note. Board
-// rows may name a whole board, so require an individual supported posting; "Unconfirmed: " marks a board nobody tied to this company.
-const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(e =>
-  (e.kind === 'hiring' || e.kind === 'hiring-role') && atsPosting(e.source_url ?? '') !== null && !(e.value ?? '').startsWith('Unconfirmed: '))
+// A stored row is one posting when it names one and its page is that posting. A row that counts a board's roles ("3 open roles",
+// "3 sales/GTM roles posted"; one role is written "role") or audits its listing names the whole board. On a job board, only an address
+// atsPosting names is one posting. Off the boards, the row's page is the company's own vacancy page: the careers-page check stores the
+// vacancy it verified, and Greenhouse may give the company's careers page (?gh_jid=) as a posting's address. "Unconfirmed: " marks a
+// board nobody tied to this company.
+const postingRow = (e: StoredRow): boolean => {
+  const value = e.value ?? '', url = e.source_url ?? ''
+  if ((e.kind !== 'hiring' && e.kind !== 'hiring-role') || !url || value.startsWith('Unconfirmed: ')) return false
+  if (/^\d+\+?\s+(?:\S+\s+)?roles\b/i.test(value) || /board listing audit/i.test(e.label ?? '')) return false
+  return atsPosting(url) !== null || !onAtsBoard(url)
+}
+
+// Hiring wording ("we're hiring", a grade of hiring) is never a posting: only a posting in the lead's records lifts the note.
+const holdsPosting = (l: WhyNowLead): boolean => reasonIsPosting(l) || (l.enrichments ?? []).some(postingRow)
 
 function kindOf(l: WhyNowLead): string | null {
   // open_role_language is the grader's reading of a job post's wording (lib/scan/score.ts), so it names hiring.
