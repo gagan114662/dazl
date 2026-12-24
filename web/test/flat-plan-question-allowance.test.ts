@@ -57,7 +57,8 @@ test('on the flat plan the qualify question, asked twice for a company that pass
   // qualifyCompany). As measured on the Claude plan (2026-12-22), a researched company asks about eight questions with one qualify
   // question; with the second it asks nine. Here companies are researched several at once (searchLimits parallel); the first two finish
   // on their first research turn and each later one on its seventh, so each later one asks nine. How many companies fit beside the
-  // plan's questions differs with the setting, so every setting from 20 to 64 is tried.
+  // plan's questions differs with the setting, so every setting from 20 to 64 is tried. A low one has room for one company at a time.
+  const parallel = searchLimits().parallel, together: number[] = []
   for (let allowance = 20; allowance <= 64; allowance += 4) {
     const order: string[] = []
     const qualified: string[] = []
@@ -85,7 +86,8 @@ test('on the flat plan the qualify question, asked twice for a company that pass
       assert.equal(r.usage.usd, 0, 'every answer came from the plan')
       const started = researched(w)
       assert.ok(started.size > 2 && started.size < COMPANIES, `${started.size} of ${COMPANIES} companies researched`)
-      assert.ok(w.flight.peak >= 2, 'companies were researched at once')
+      assert.ok(w.companiesInFlight.peak <= parallel, `${w.companiesInFlight.peak} companies researched at once, beyond ${parallel}`)
+      together.push(w.companiesInFlight.peak)
       for (const company of started) {
         assert.equal(qualified.filter(c => c === company).length, 2, `${company} was asked on the request and on the offer alone`)
         assert.equal(w.calls.filter(c => c.company === company).length, order.indexOf(company) < 2 ? 1 : 7, `${company} was researched to its end`)
@@ -96,6 +98,7 @@ test('on the flat plan the qualify question, asked twice for a company that pass
       assert.ok(asked > allowance - (QUESTIONS_PER_COMPANY + 1), `${asked} questions asked of ${allowance}: it stopped while a company still fitted`)
     } finally { globalThis.fetch = real }
   }
+  assert.equal(Math.max(...together), parallel, `companies researched at once, by allowance from 20: ${together.join(', ')}`)
 })
 
 test('on the flat plan an allowance the plan and the first sorting already used still lets the search research a company', async () => {
