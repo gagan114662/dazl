@@ -1,4 +1,4 @@
-// A company cut while sorting is a decision of the search too: its website host and reason code, nothing else.
+// A company cut while sorting is a decision of the search too: a hash of its website host (#2703) and its reason code, nothing else.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { trajectSpans } from '../lib/evals/trajectdb.ts'
@@ -9,5 +9,6 @@ const row = { id: 't1', job_id: 'j1', attempt: 1, created_at: 1_800_000_000 } as
 
 test('every company cut while sorting is a rejected decision with its reason, even when the search shows no lead', () => {
   const got = trajectSpans(row, trace).filter(s => s.name === 'lead.decision').map(s => Object.fromEntries(s.attributes.map(a => [a.key, String(Object.values(a.value)[0])])))
-  assert.deepEqual(got.map(a => [a['url.domain'], a['dazl.decision'], a['dazl.reason']]), [['one.example', 'rejected', 'sorting:not_end_buyer'], [undefined, 'rejected', 'sorting:off_list']])
+  // b6047127a8bdb494: the first 16 hex characters of SHA-256 of "dazl.host:one.example".
+  assert.deepEqual(got.map(a => [a['dazl.host_hash'], a['dazl.decision'], a['dazl.reason']]), [['b6047127a8bdb494', 'rejected', 'sorting:not_end_buyer'], [undefined, 'rejected', 'sorting:off_list']])
 })
