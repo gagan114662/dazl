@@ -1,12 +1,14 @@
 import type { Db } from '../db/client.ts'
 import { discoverContact, isDiscoverLead } from './card.ts'
 import { PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
+import type { BestPerson } from '../people/best-person.ts'
 
 // The spreadsheet's person and contact columns for a discovery lead: what its card shows (discoverContact), read from the
 // same stored rows. Quest on staging 8132d324 (#1571): the card showed a published address and a named person, and every
 // Contact and Best Person cell in the download was empty, because the export only read the old engine's people rows.
 // Tenant-scoped on both sides, as bestPeople is: the row carries the tenant and its lead belongs to a scan that tenant owns.
-export interface DiscoverExportFields { contact?: string; name?: string; best_person?: string; best_person_title?: string; best_person_link?: string; best_person_found_via?: string }
+// email_found_via: set when the contact was found by the work-email lookup, so the words travel with the address (withBestPerson).
+export interface DiscoverExportFields { contact?: string; name?: string; best_person?: string; best_person_title?: string; best_person_link?: string; best_person_found_via?: string; email_found_via?: string }
 type Row = { lead_id: string; source_kind?: unknown; name?: unknown; contact?: unknown }
 const CHUNK = 400
 export async function discoverExportFields(db: Db, tenantId: string, rows: Row[]): Promise<Map<string, DiscoverExportFields>> {
@@ -40,9 +42,20 @@ export async function discoverExportFields(db: Db, tenantId: string, rows: Row[]
       f.best_person_link = c.person.linkedin ?? c.person.source ?? ''
       // the stored source is the page that names the person when the run gave one, else the lead's proof page: say only that it is the recorded source
       f.best_person_found_via = c.person.source ? `recorded source: ${c.person.source}` : ''
-      if (c.email?.source === PROVIDER_EMAIL_SOURCE) f.best_person_found_via = [f.best_person_found_via, `email ${PROVIDER_EMAIL_SAID}`].filter(Boolean).join('; ')
+      if (c.email?.source === PROVIDER_EMAIL_SOURCE) {
+        f.email_found_via = `email ${PROVIDER_EMAIL_SAID}`
+        f.best_person_found_via = [f.best_person_found_via, f.email_found_via].filter(Boolean).join('; ')
+      }
     }
     out.set(r.lead_id, f)
   }
   return out
+}
+
+// The spreadsheet row's person and contact fields. When the company's own site names the buyer (bestPeople), its person columns are
+// kept and this lead's discovery rows supply only the contact and name; an address found by lookup still says so in Found Via.
+export function withBestPerson(best: BestPerson | undefined, found: DiscoverExportFields | undefined, row: { contact?: unknown; name?: unknown }): Partial<Record<keyof DiscoverExportFields, unknown>> | undefined {
+  if (!best?.best_person) return found
+  const lookup = found?.contact && found.email_found_via ? { best_person_found_via: [best.best_person_found_via, found.email_found_via].filter(Boolean).join('; ') } : {}
+  return { contact: found?.contact ?? row.contact, name: found?.name ?? row.name, ...lookup }
 }

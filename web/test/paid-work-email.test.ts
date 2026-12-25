@@ -11,7 +11,9 @@ import { discoverContact, discoverProviderNote, discoverSources, PROVIDER_EMAIL_
 import { discoverStatesForDb } from '../lib/discover/state-db.ts'
 import { CLAY, findPaidWorkEmails, type PaidEmailDeps } from '../lib/people/paid-work-email.ts'
 import { accountBrief } from '../lib/brief/account-brief.ts'
-import { discoverExportFields } from '../lib/discover/export.ts'
+import { discoverExportFields, withBestPerson } from '../lib/discover/export.ts'
+import { bestPeople } from '../lib/people/best-person.ts'
+import { ownSiteBuyerRows } from './helpers/own-site-buyer.ts'
 import { lookupMessage } from '../lib/discover/missing-field.ts'
 import { TRACE_VERSION, TraceRecorder, type Trace } from '../lib/evals/trace.ts'
 import { withTraceSteps } from '../lib/evals/steps.ts'
@@ -313,4 +315,18 @@ test('the spreadsheet says the address was found by lookup', async t => {
   const row = (await discoverExportFields(sqliteDb(db), T, [{ lead_id: id, source_kind: 'discover' }])).get(id)
   assert.equal(row?.contact, 'dana.ruiz@northwind.example')
   assert.match(row?.best_person_found_via ?? '', /email found by lookup, not on their website$/)
+})
+
+test('the spreadsheet still says so when the company site also names the buyer', async t => {
+  // the export then keeps the site's person columns and takes only the contact from the lookup (app/api/leads/export/route.ts)
+  const { db, job, lead } = setup(t)
+  const id = lead('northwind.example')
+  // as the crawl stores a team page that links no profile: the person row has no label (lib/people/site-profile.ts listedProfileLabel)
+  for (const r of ownSiteBuyerRows('northwind.example', { name: 'Dana Ruiz', title: 'Practice Owner' })) addEnrichment(db, T, id, r.kind === 'person' ? { ...r, label: null } : r)
+  await findPaidWorkEmails(sqliteDb(db), T, job, clay({ 'northwind.example': 'dana.ruiz@northwind.example' }).deps())
+  const best = (await bestPeople(sqliteDb(db), T, [{ lead_id: id, job_id: job }])).get(id)
+  assert.equal(best?.best_person, 'Dana Ruiz')
+  const row = withBestPerson(best, (await discoverExportFields(sqliteDb(db), T, [{ lead_id: id, source_kind: 'discover' }])).get(id), { contact: null, name: '' })
+  assert.equal(row?.contact, 'dana.ruiz@northwind.example')
+  assert.match(String(row?.best_person_found_via), /email found by lookup, not on their website$/)
 })
