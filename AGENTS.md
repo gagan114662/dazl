@@ -20,16 +20,19 @@ Report to the owner only: a before/after score table, the biggest remaining loss
 
 ## Shipping without waiting
 
-Finished work must not sit. The owner is not a step in this list.
+Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies.
 
-1. **Review starts within 15 minutes** of a PR's checks turning green. The reviewer (Instinct) is never the builder. No PR merges with a red, missing or unread check, or with an open blocker.
-2. **Approved means merged, deployed and checked live, in one go.** The usual batch limits in `docs/PROCESS.md` apply. Post the live result on the issue, then close it.
-3. **Finish before starting.** While a PR is waiting for review, a merge, a deploy or a live check, that comes before any new task. At most two builders work at once.
-4. **One issue, one PR.** A second PR for the same issue means the scope was wrong: say what was missed, and split or stop. Issues marked "do not start yet" stay unstarted.
-5. **A worse live result is undone the same day.** Redeploy the last good release first, then find the cause.
-6. **A stuck step is named, not waited on.** After 30 minutes with no progress, post what is blocking and who can clear it, and take the next ready item.
+1. **Review starts within 15 minutes** of a PR's checks turning green. The reviewer is never the builder.
+2. **Instinct merges, deploys and checks live in one go**, without asking the owner, once she has approved the exact head SHA, every finding is fixed or answered, and every check is green and read. A new commit needs a new approval. Batch limits apply, and paid live checks stay inside the approved limit.
+3. **She closes the issue** when every criterion passed on dazl.ai, with the `Live check (prod <sha>): PASS` line. Otherwise it stays open and says what failed. (`no-deploy` issues close by the standing rule below.)
+4. **Repairs come before new work.** Review findings, red checks and failed live checks on your own PR come first. While a PR waits on someone else, start the next ready item. At most two builders work at once.
+5. **Aim for one PR per issue.** Before a second one, write on the issue what is left, as a checklist. Issues marked "do not start yet" stay unstarted.
+6. **A worse live result is undone the same day:** roll back by the supported deploy route, then revert the change on `main` in a reviewed PR before the next deploy.
+7. **A stuck step is named.** After 30 minutes with no progress, post what is blocking and who can clear it, and take the next ready item.
 
-Ask the owner only about: spending or spending limits, billing, sign-in or security changes, the privacy policy or terms, deleting customer data, opening sign-ups or the waiting list, and what counts as Ready. Ask once, with a recommendation, and keep working on something else meanwhile. An unanswered question is not a yes.
+These stay the owner's: spending and spending limits, billing, sign-in and security, privacy and terms, deleting customer data, new data sources or accounts, opening sign-ups or the waiting list, what counts as Ready, anything that loosens an evidence, isolation or sending gate, and any change to `docs/DECISIONS.md`. Ask once, with a recommendation, and work on something else meanwhile. An unanswered question is not a yes.
+
+After each deploy and once a day, run `npm run why:customers` in `web/` on the production host with the app's environment, once that command is live. It is read-only and prints counts only. Work on the step it names; a search or lead step still goes through the loop above first.
 
 ## Standing rules
 
