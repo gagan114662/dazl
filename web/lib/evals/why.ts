@@ -22,7 +22,7 @@ const num = (v: unknown): Score => {
   return Number.isFinite(n) ? n : 'unknown'
 }
 // nanoseconds, or a date in words; the store's own order stands when neither can be read
-const timeOf = (v: unknown): number => { const n = num(v); return n !== 'unknown' ? n : (Date.parse(String(v)) || 0) * 1e6 }
+export const timeOf = (v: unknown): number => { const n = num(v); return n !== 'unknown' ? n : (Date.parse(String(v)) || 0) * 1e6 }
 const yes = (v: unknown) => v === true || v === 'true'
 
 /** The production runs of one request, newest first: the last attempt of each search only. */

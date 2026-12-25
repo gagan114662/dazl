@@ -8,7 +8,7 @@
 // DAZL_HEALTH_URL is where the live commit is read. It ends with the next step the loop in AGENTS.md asks for. Exit status 1 when TrajectDB could not be read or holds no run of the search.
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { agentReport, pullsOf, seenOf } from '../lib/evals/agent-why.ts'
+import { agentReport, LONG_DAYS, pullsOf, seenOf } from '../lib/evals/agent-why.ts'
 import { requestGroup } from '../lib/evals/trajectdb.ts'
 import { reasonsOf, releasesOf, runsOf, whyReport, withoutRise, type SpanRow } from '../lib/evals/why.ts'
 
@@ -46,31 +46,45 @@ async function liveCommit(): Promise<string | null> {
   } catch { return null }
 }
 
-/** One of GitHub's answers, or null when it could not be read. */
-async function github(path: string): Promise<unknown> {
-  const token = process.env.GITHUB_TOKEN
+const GITHUB = (process.env.DAZL_GITHUB_API || 'https://api.github.com').replace(/\/$/, '')
+/** One of GitHub's answers, or null when it could not be read. The token goes to GitHub only. */
+async function github<T>(path: string): Promise<T | null> {
+  const token = GITHUB === 'https://api.github.com' ? process.env.GITHUB_TOKEN : undefined
   try {
-    const response = await fetch(`${(process.env.DAZL_GITHUB_API || 'https://api.github.com').replace(/\/$/, '')}/repos/${process.env.DAZL_AGENT_REPO || 'gagan114662/dazl'}/${path}`, {
+    const response = await fetch(`${GITHUB}/repos/${process.env.DAZL_AGENT_REPO || 'gagan114662/dazl'}/${path}`, {
       headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(20_000),
     })
-    return response.ok ? await response.json() : null
+    return response.ok ? await response.json() as T : null
   } catch { return null }
+}
+/** Every page of a list until a short one; null when a page could not be read or the list does not end within `most` pages. */
+async function pages<T>(path: string, most: number, read: (answer: unknown) => unknown): Promise<T[] | null> {
+  const out: T[] = []
+  for (let page = 1; page <= most; page++) {
+    const list = read(await github(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`))
+    if (!Array.isArray(list)) return null
+    out.push(...list as T[])
+    if (list.length < 100) return out
+  }
+  return null
 }
 
 async function agents(): Promise<string> {
   const project = process.env.DAZL_AGENT_PROJECT || 'DAZL'
-  const now = Date.now(), from = `agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000`
+  if (!/^[A-Z][A-Z0-9]{0,15}$/.test(project)) stop('DAZL_AGENT_PROJECT is not a project key such as DAZL', 2)
+  const now = Date.now(), from = (h: number) => `agent_name = 'infinitary-agents' AND attributes.run LIKE '${project}-%' AND start_time > ${now - h * 3_600_000}000000`
+  const long = from(LONG_DAYS * 24), recent = from(hours)
   // one at a time: each reads much of the store
-  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${from} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed', 'interrupted') ORDER BY start_time DESC`)
-  const red = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${from} AND name = 'ci' AND attributes.input LIKE '%"ci":"red"%' ORDER BY start_time DESC`)
-  const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${from} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
-  const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${from} GROUP BY attributes.run ORDER BY last DESC`))
-  const [live, ...pages] = await Promise.all([liveCommit(), ...[1, 2, 3].map(page => github(`pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}`))])
-  const compared = live ? await github(`compare/${live}...main`) as { commits?: { sha?: string }[]; total_commits?: number } | null : null
-  const ahead = compared && Array.isArray(compared.commits) && compared.commits.length === compared.total_commits ? new Set(compared.commits.map(c => String(c.sha))) : null
+  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status') ORDER BY start_time DESC`)
+  const failures = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%')) ORDER BY start_time DESC`)
+  const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${recent} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
+  const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
+  const live = await liveCommit()
+  const open = await pages('pulls?state=open', 10, a => a), closed = await github<unknown[]>('pulls?state=closed&sort=updated&direction=desc&per_page=100')
+  const ahead = live ? await pages<{ sha?: unknown }>(`compare/${live}...main`, 20, a => (a as { commits?: unknown } | null)?.commits) : null
   return agentReport({
-    events, red, errors: new Map(errors.map(e => [String(e.name), Number(e.n)])), seen, newest: seen.size ? Math.max(...seen.values()) : null,
-    pulls: pages.every(Array.isArray) ? pullsOf((pages as unknown[][]).flat()) : null, waiting: ahead, now, hours, project,
+    events, recent: failures, errors: new Map(errors.map(e => [String(e.name), Number(e.n)])), seen,
+    pulls: open && Array.isArray(closed) ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
   })
 }
 
