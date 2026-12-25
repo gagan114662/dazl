@@ -88,13 +88,18 @@ test('a dated lead whose only address is the company inbox is never Ready, besid
     signal: 'Maple Grove Dental is hiring a dental receptionist.', why: said, event_date: new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10),
     event_date_proof: 'page_bound', date_status: 'verified', review_reason: null, enrichments }) as never
   const accepted = acceptedMailbox(inboxAddress)
-  for (const [lead, missing] of [[dated([person, inbox, accepted]), 'no confirmed work email'], [dated([person, inbox]), 'work email not confirmed']] as const) {
-    assert.equal(discoverState(lead), 'no_contact', 'not Ready, even once its mailbox accepts mail')
-    assert.equal(discoverStateBeforeRouting(lead), 'no_contact', 'a running search does not count it Ready either, so it keeps researching')
-    assert.equal(discoverNotReady(lead), missing, 'the card says what is missing')
+  const refused = { ...accepted, value: `${inboxAddress}|rejected` }
+  // The inbox's mailbox check never names what is missing, as the trace's shared_inbox_only does not (test/trace-loop.test.ts).
+  for (const [lead, mailbox] of [[dated([person, inbox, accepted]), 'accepted'], [dated([person, inbox]), 'not checked'], [dated([person, inbox, refused]), 'refused']] as const) {
+    assert.equal(discoverState(lead), 'no_contact', `${mailbox}: not Ready`)
+    assert.equal(discoverStateBeforeRouting(lead), 'no_contact', `${mailbox}: a running search does not count it Ready either, so it keeps researching`)
+    assert.equal(discoverNotReady(lead), 'no confirmed work email', `${mailbox}: the card says what is missing`)
     assert.equal(discoverContact(lead)?.email?.address, inboxAddress, 'the card still shows the clinic\'s inbox')
     assert.equal(discoverOwnerInbox(lead), inboxAddress, 'a person may still write to it')
   }
+  const linkedin = dated([person, inbox, { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/maple-grove-owner/', label: 'linked from a public page', source_url: `https://www.${domain}/team` }])
+  assert.equal(discoverState(linkedin), 'ready_linkedin', 'beside the owner\'s LinkedIn profile it is a LinkedIn lead, not Ready')
+  assert.equal(discoverNotReady(linkedin), 'LinkedIn only', 'and the card says so, whatever the inbox\'s mailbox check')
   assert.equal(discoverState(dated([person, inbox, own, acceptedMailbox(ownAddress)])), 'ready_email', 'the owner\'s own address makes it Ready')
   for (const [who, rows, name] of notOwner) {
     const lead = dated([...rows.filter(row => row !== qualification), accepted], name)

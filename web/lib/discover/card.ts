@@ -524,7 +524,9 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   if (s === 'no_contact' || s === 'ready_linkedin') {
     const contact = discoverContact(lead)
     if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
-    if (contact?.email) {
+    // A shared inbox never makes the lead Ready (stateWith), so its mailbox check is not what is missing; the trace's reason
+    // (lib/evals/lead-readiness.ts notReadyCode) skips it the same way.
+    if (contact?.email && !contact.companyInbox) {
       const verdict = discoveryMailbox(lead, contact.email.address)
       if (verdict === 'refused') return EMAIL_CANNOT_RECEIVE_MAIL
       if (verdict === 'unconfirmed') return WORK_EMAIL_UNCONFIRMED
