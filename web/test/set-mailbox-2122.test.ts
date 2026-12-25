@@ -4,7 +4,7 @@
 // separate process on a throwaway store, where it is refused before any connection.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,7 +22,8 @@ const BODY = { host: 'smtp.gmail.com', port: 587, username: 'owner@seller.exampl
 
 function store(file = ':memory:') {
   const raw = new Database(file); migrateAllSqlite(raw)
-  raw.prepare("INSERT INTO users (id, email, password_hash, salt, created_at) VALUES ('A', 'owner@seller.example', 'x', 'y', 1000)").run()
+  raw.prepare("INSERT INTO users (id, email, password_hash, salt, created_at) VALUES ('A', 'owner@seller.example', 'x', 'y', 1000), ('B', 'other@seller.example', 'x', 'y', 1000)").run()
+  raw.prepare("INSERT INTO organizations (id, name, kind, created_by, created_at) VALUES ('A', 'b', 'personal', 'A', 1000)").run()
   return raw
 }
 const lookup = async () => [{ address: '8.8.8.8', family: 4 as const }]
@@ -88,6 +89,8 @@ test('#2122 the operator command saves nothing and records nothing when a check 
     return { r: r.ok ? { ok: true } : { status: r.status, body: r.body }, signIns: s.smtp.length + s.imap.length }
   }
   assert.deepEqual(await run({ workspace: 'Z' }), { r: { status: 404, body: { error: 'No such workspace' } }, signIns: 0 })
+  // an account is not a workspace unless a workspace row names it
+  assert.deepEqual(await run({ workspace: 'B' }), { r: { status: 404, body: { error: 'No such workspace' } }, signIns: 0 })
   assert.deepEqual(await run({ body: { ...BODY, port: 25 } }), { r: { status: 400, body: { error: 'Invalid SMTP settings' } }, signIns: 0 })
   assert.deepEqual(await run({ body: { ...BODY, username: 'owner' } }), { r: { status: 400, body: { error: 'Invalid SMTP settings' } }, signIns: 0 })
   assert.deepEqual(await run({ refuseSmtp: true }), { r: { status: 422, body: { error: 'Could not verify the SMTP mailbox' } }, signIns: 1 })
@@ -99,7 +102,7 @@ test('#2122 the operator command saves nothing and records nothing when a check 
   assert.equal(saved(raw).n, 1)
 })
 
-test('#2122 the command reads the app password from stdin and prints it nowhere, refused or not', () => {
+test('#2122 the command reads the app password from stdin and prints it nowhere, refused or not', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'set-mailbox-2122-'))
   try {
     const file = join(dir, 'app.db')
@@ -108,8 +111,9 @@ test('#2122 the command reads the app password from stdin and prints it nowhere,
     delete env.NODE_TEST_CONTEXT
     // 192.0.2.10: an address, not a server name, so the outgoing sign-in is refused before any connection is opened
     const flags = ['--workspace', 'A', '--operator', 'Pat Operator', '--username', 'owner@seller.example', '--host', '192.0.2.10', '--imap-host', 'imap.seller.example']
-    const run = (input: string, args = flags) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts', 'scripts/set-mailbox.mts', ...args],
-      { cwd: fileURLToPath(new URL('../', import.meta.url)), env, input, encoding: 'utf8', timeout: 60_000 })
+    const command = ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts', 'scripts/set-mailbox.mts', ...flags]
+    const cwd = fileURLToPath(new URL('../', import.meta.url))
+    const run = (input: string, args = flags) => spawnSync(process.execPath, [...command.slice(0, -flags.length), ...args], { cwd, env, input, encoding: 'utf8', timeout: 60_000 })
     const typed = run(`${SHOWN}\n`)
     assert.equal(typed.status, 1, typed.stderr)
     assert.deepEqual(JSON.parse(typed.stderr.trim().split('\n').at(-1)!), { workspace: 'A', status: 422, error: 'Could not verify the SMTP mailbox' })
@@ -117,6 +121,20 @@ test('#2122 the command reads the app password from stdin and prints it nowhere,
     const empty = run('')
     assert.equal(empty.status, 1, empty.stderr)
     assert.deepEqual(JSON.parse(empty.stderr.trim().split('\n').at(-1)!), { workspace: 'A', status: 400, error: 'Invalid SMTP settings' })
+    // a stream piped by mistake that never ends: the command stops reading past the longest password the route takes,
+    // and the route refuses it, instead of reading until the host runs out of memory (it would never exit)
+    const flood = spawn(process.execPath, command, { cwd, env })
+    let floodErr = '', exited = false
+    flood.stderr.on('data', d => { floodErr += d })
+    flood.stdin.on('error', () => {}) // EPIPE once the command has stopped reading
+    const block = Buffer.alloc(64 * 1024, 'x')
+    const feed = () => { if (!exited) flood.stdin.write(block, e => { if (!e) feed() }) }
+    feed()
+    const killer = setTimeout(() => flood.kill(), 30_000)
+    const floodCode = await new Promise(resolve => flood.on('exit', code => { exited = true; clearTimeout(killer); resolve(code) }))
+    assert.equal(floodCode, 1, floodErr)
+    assert.deepEqual(JSON.parse(floodErr.trim().split('\n').at(-1)!), { workspace: 'A', status: 400, error: 'Invalid SMTP settings' })
+    assert.ok(floodErr.length < 2000, 'the input is not echoed')
     const unnamed = run(`${SHOWN}\n`, flags.filter((_, i) => i !== 2 && i !== 3))
     assert.equal(unnamed.status, 2)
     assert.match(unnamed.stderr, /usage: .*--operator/)
