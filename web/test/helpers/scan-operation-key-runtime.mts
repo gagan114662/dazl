@@ -9,6 +9,7 @@ import { atFence } from './admission-fence.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { saveKey } from '../../lib/llm/key-store.ts'
 import { briefHash } from '../../lib/scan/operation-key.ts'
+import { WAITING_LIST_COPY } from '../../lib/scan/waiting-list-copy.ts'
 import { POST } from '../../app/api/scan/route.ts'
 
 // GetFoolish/dazl-qa#43: a start request may name itself with an Idempotency-Key header (or operation_key in the body).
@@ -112,6 +113,38 @@ test('an accepted operation replays after plan eligibility changes; a new operat
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
+  }
+})
+
+test('API-key early access follows the verified actor across workspaces', async () => {
+  const keys = ['DAZL_MODEL_ACCESS', 'DAZL_EARLY_ACCESS_EMAILS'] as const
+  const previous = keys.map(key => process.env[key])
+  const raw = store()
+  try {
+    process.env.DAZL_MODEL_ACCESS = 'api_key'
+    process.env.DAZL_EARLY_ACCESS_EMAILS = 'invited@example.test, unverified@example.test'
+    const add = raw.prepare("INSERT INTO users (id, email, name, business_name, password_hash, salt, email_verified_at) VALUES (?, ?, 'n', 'b', 'x', 'y', ?)")
+    add.run('invited', 'invited@example.test', 1)
+    add.run('unlisted', 'unlisted@example.test', 1)
+    add.run('unverified', 'unverified@example.test', null)
+
+    setUser({ id: 'invited', actorId: 'unlisted', business_name: 'b', role: 'operator' })
+    assert.deepEqual(await send({}), { status: 403, body: { error: 'waiting_list', message: WAITING_LIST_COPY } })
+
+    setUser({ id: 'invited', actorId: 'unverified', business_name: 'b', role: 'operator' })
+    assert.equal((await send({})).body.error, 'waiting_list')
+
+    setUser({ id: 'unlisted', actorId: 'invited', business_name: 'b', role: 'operator' })
+    assert.deepEqual(await send({}), { status: 400, body: { error: 'Describe who you are looking for' } })
+    assert.deepEqual(jobs(raw, 'invited'), [])
+    assert.deepEqual(jobs(raw, 'unlisted'), [])
+  } finally {
+    keys.forEach((key, index) => {
+      const value = previous[index]
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    })
+    raw.close()
   }
 })
 

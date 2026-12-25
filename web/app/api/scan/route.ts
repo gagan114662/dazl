@@ -123,8 +123,8 @@ function operationOf(tenantId: string, header: string | null, body: Body): Opera
 type Body = Awaited<ReturnType<NextRequest['json']>> // the parsed JSON body, read field by field below as it always was
 
 async function start(req: NextRequest, user: NonNullable<Awaited<ReturnType<typeof requireUser>>>, body: Body, operation: Operation | null) {
-  // An accepted operation is replayed in POST before start. Only a genuinely new admission reaches this owner-only plan gate.
-  if (await onWaitingList(await getDb(), user.tenantId)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
+  // An accepted operation is replayed in POST before start. Only a new admission checks early access.
+  if (await onWaitingList(await getDb(), user)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
 
   // Preferred input: free text, plus an optional profile the user already reviewed or edited.
   const query = cleanText(body?.query, MAX_QUERY)
