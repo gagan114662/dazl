@@ -10,6 +10,8 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { customerReport, readCustomers, STEPS, type Customers } from '../lib/evals/customer-why.ts'
+import { snapshotSignalContext } from '../lib/outreach/attribution.ts'
+import { skip } from '../lib/outreach/service.ts'
 
 const NOW = 1_800_000_000, DAY = 86400
 function store() {
@@ -137,6 +139,31 @@ test('a mailbox saved in either store counts, and a draft the customer skipped i
   const c = await readCustomers(sqliteDb(app.raw), sqliteDb(scan.raw), { now: NOW, days: 30, env: {} })
   assert.equal(c.reached.mailbox, 2)
   assert.deepEqual([...c.heldEmails], [['skipped', 1]])
+})
+
+test('skipping an approved email preserves the approval recorded for that workspace', async t => {
+  const s = store()
+  t.after(() => s.raw.close())
+  s.user('approved'); s.user('draft')
+  const approved = s.mail('approved', s.found('approved'), { status: 'approved', hash: 'h' })
+  const draft = s.mail('draft', s.found('draft'))
+  snapshotSignalContext(s.raw, 'approved', approved, NOW - DAY)
+  skip(s.raw, 'approved', approved)
+  skip(s.raw, 'draft', draft)
+  const c = await s.read()
+  assert.equal(c.reached.approved, 1)
+  assert.equal(c.stopped.approved, 1)
+  assert.equal(c.stopped.drafted, 1)
+  assert.equal(c.reached.sent, 0)
+})
+
+test('an ordinary user skip is counted even without a stored hold or error', async t => {
+  const s = store()
+  t.after(() => s.raw.close())
+  s.user('customer')
+  const draft = s.mail('customer', s.found('customer'))
+  skip(s.raw, 'customer', draft)
+  assert.deepEqual([...(await s.read()).heldEmails], [['skipped', 1]])
 })
 
 test('a teammate who accepted an invitation is not a customer lost', async () => {
