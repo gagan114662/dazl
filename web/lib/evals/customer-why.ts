@@ -4,9 +4,11 @@
 //
 // Who counts. One workspace, by its founder's account. Left out: reserved test domains, the growth workspace's members and the
 // operator's own listed test accounts. An address nobody confirmed is not a customer yet: a sign-up form collects invented addresses
-// too, so those are counted apart and never as customers lost.
+// too, so those are counted apart and never as customers lost. (An account from before confirmation was asked for counts once it has
+// done something.) A teammate who accepted an invitation works in someone else's workspace, so only the founder is counted.
 import type { Db } from '../db/client.ts'
 import { syntheticEmail } from '../growth/funnel.ts'
+import { PERSON_REPLY, sqlList } from '../outreach/needs-owner.ts'
 import { chatgptTestUser } from '../llm/chatgpt-test.ts'
 import { subscriptionLink } from '../llm/subscription-provider.ts'
 
@@ -14,7 +16,7 @@ type Env = Record<string, string | undefined>
 export const STEPS = ['confirmed', 'searched', 'search_finished', 'got_leads', 'mailbox', 'drafted', 'approved', 'sent', 'replied'] as const
 export type Step = typeof STEPS[number]
 const SAID: Record<Step, string> = {
-  confirmed: 'confirmed their email', searched: 'started a search', search_finished: 'had a search finish', got_leads: 'got at least one lead',
+  confirmed: 'have a working account', searched: 'started a search', search_finished: 'had a search finish', got_leads: 'got at least one lead',
   mailbox: 'connected a mailbox', drafted: 'have a draft', approved: 'approved an email', sent: 'sent an email', replied: 'got a reply',
 }
 // Fewer customers than this say what happened to them, not what happens to customers.
@@ -31,6 +33,8 @@ export interface Customers {
   failedSearches: ReadonlyMap<string, number>
   heldEmails: ReadonlyMap<string, number>
   waitingList: boolean
+  /** the app's list of the operator's own accounts was loaded; without it they are counted as customers */
+  testListLoaded: boolean
 }
 
 // A stored reason may be a code or a sentence that holds someone's words: only the code's own shape is ever printed.
@@ -48,8 +52,9 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
   const own = new Set([growth, ...members.filter(m => growth && m.tenant_id === growth).map(m => m.member_id)])
   // an operator's listed test workspace covers its owner's own account as well
   for (const m of members) if (chatgptTestUser(m.tenant_id, env) && m.role === 'owner') own.add(m.member_id)
+  const invited = new Set((await app.all<{ id: string }>('SELECT accepted_by AS id FROM invitations WHERE accepted_at IS NOT NULL AND accepted_by IS NOT NULL')).map(i => i.id))
   const users = (await app.all<{ id: string; email: string; ok: unknown; must: unknown }>('SELECT id, email, email_verified_at AS ok, email_confirmation_required AS must FROM users WHERE created_at >= ? AND created_at <= ?', [since, o.now]))
-    .filter(u => !own.has(u.id) && !chatgptTestUser(u.id, env) && !syntheticEmail(u.email.trim().toLowerCase()))
+    .filter(u => !own.has(u.id) && !invited.has(u.id) && !chatgptTestUser(u.id, env) && !syntheticEmail(u.email.trim().toLowerCase()))
   const confirmed = new Set(users.filter(u => u.ok !== null).map(u => u.id))
   // An account made when no confirmation was asked for is a customer once it has done something; until then nobody has shown it is real.
   const unasked = new Set(users.filter(u => u.ok === null && Number(u.must) === 0).map(u => u.id))
@@ -61,32 +66,32 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     searched: await ids(scan, `SELECT DISTINCT user_id AS id FROM scan_jobs WHERE ${SEARCH}`),
     search_finished: await ids(scan, `SELECT DISTINCT user_id AS id FROM scan_jobs WHERE ${SEARCH} AND status = 'done'`),
     got_leads: await ids(scan, `SELECT DISTINCT j.user_id AS id FROM scan_jobs j WHERE ${SEARCH} AND EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id AND l.quarantined_at IS NULL)`),
-    mailbox: new Set([...await ids(scan, 'SELECT tenant_id AS id FROM gmail_accounts'), ...await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM mailbox_connections')]),
+    mailbox: new Set([...await ids(scan, 'SELECT tenant_id AS id FROM gmail_accounts'), ...await ids(app, 'SELECT DISTINCT tenant_id AS id FROM mailbox_connections')]),
     drafted: await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0'),
     approved: await ids(scan, "SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0 AND (approved_hash IS NOT NULL OR status IN ('approved', 'sending', 'sent', 'uncertain'))"),
     sent: await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0 AND sent_at IS NOT NULL'),
-    replied: await ids(scan, 'SELECT DISTINCT i.tenant_id AS id FROM inbound_messages i JOIN outreach_messages m ON m.id = i.outreach_message_id AND m.tenant_id = i.tenant_id WHERE m.test = 0'),
+    replied: await ids(scan, `SELECT DISTINCT i.tenant_id AS id FROM inbound_messages i JOIN outreach_messages m ON m.id = i.outreach_message_id AND m.tenant_id = i.tenant_id WHERE m.test = 0 AND i.classification IN ${sqlList(PERSON_REPLY)}`),
   }
   const customers = users.filter(u => confirmed.has(u.id) || (unasked.has(u.id) && STEPS.some(s => at[s].has(u.id)))).map(u => u.id), who = new Set(customers)
   const zero = () => Object.fromEntries(STEPS.map(s => [s, 0])) as Record<Step, number>
   const reached = zero(), stopped = zero()
   for (const id of customers) {
-    // a later step proves the ones before it: whoever sent an email had a draft, even if that draft is gone
-    const last = Math.max(0, ...STEPS.map((s, i) => at[s].has(id) ? i : 0))
-    // connecting a mailbox may come before or after a search, so it is counted only where it happened
-    STEPS.forEach((s, i) => { if (s === 'mailbox' ? at.mailbox.has(id) : i <= last) reached[s]++ })
-    const furthest = STEPS.filter((s, i) => i <= last && (s !== 'mailbox' || i === last)).at(-1)!
-    stopped[furthest === 'mailbox' && !at.searched.has(id) ? 'confirmed' : furthest]++
+    // Each step from its own rows: a mailbox may be connected before any search, and an imported list has drafts and no search.
+    for (const s of STEPS) if (s === 'confirmed' || at[s].has(id)) reached[s]++
+    const furthest = STEPS.filter(s => s !== 'mailbox' && (s === 'confirmed' || at[s].has(id))).at(-1)!
+    stopped[furthest === 'got_leads' && at.mailbox.has(id) ? 'mailbox' : furthest]++
   }
   return {
     days: o.days, accounts: customers.length, unconfirmed: users.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
-    failedSearches: tally(await scan.all('SELECT user_id AS id, error AS reason FROM scan_jobs WHERE status = ? AND created_at >= ?', ['failed', since]), who),
-    heldEmails: tally(await scan.all("SELECT tenant_id AS id, coalesce(hold_reason, error, status) AS reason FROM outreach_messages WHERE test = 0 AND created_at >= ? AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status = 'uncertain')", [since]), who),
+    testListLoaded: (env.DAZL_CHATGPT_TEST_USERS ?? '').split(',').some(id => chatgptTestUser(id.trim(), env)),
+    failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who),
+    heldEmails: tally(await scan.all("SELECT tenant_id AS id, coalesce(error, hold_reason, status) AS reason FROM outreach_messages WHERE test = 0 AND sent_at IS NULL AND status <> 'sent' AND created_at >= ? AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status = 'uncertain')", [since]), who),
   }
 }
 
 export function customerReport(c: Customers): string {
   const lines = [`Customers who signed up in the last ${c.days} days (test accounts left out)`, `Signed up and confirmed or active: ${c.accounts} · never confirmed their address: ${c.unconfirmed}`]
+  if (!c.testListLoaded) lines.push("Warning: the list of the owner's own accounts was not loaded, so they may be counted below. Run this with the app's environment.")
   if (c.waitingList) lines.push('Waiting list: ON. New accounts cannot search; only the listed test accounts can.')
   // the step most customers got no further than, except the last one, which is the goal
   const most = Math.max(0, ...STEPS.slice(0, -1).map(s => c.stopped[s])), stuck = most ? STEPS.slice(0, -1).find(s => c.stopped[s] === most)! : null
