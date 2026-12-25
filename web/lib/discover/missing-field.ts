@@ -15,7 +15,7 @@ export const FIELD_LABEL: Record<RerunField, string> = { website: 'Company websi
 // The button for each field the website read can answer, and what the card says when the lookup ends. Plain words only.
 export const LOOKUP_ACTION: Record<RerunField, string> = { website: 'Look for the company website again', person: 'Look for a named person again', email: 'Look for a published email again' }
 export function lookupMessage(field: RerunField, status: string | undefined, value: string | null | undefined): string {
-  if ((status === 'found' || status === 'already_present') && value) return `${FIELD_LABEL[field]} found: ${value}. Nothing was charged.`
+  if ((status === 'found' || status === 'already_present') && value) return `${field === 'email' && status === 'already_present' ? 'Work email' : FIELD_LABEL[field]} found: ${value}. Nothing was charged.`
   if (status === 'nothing_new') return `The company's website does not print ${field === 'person' ? 'a named person' : 'an email'} on the pages read, so the field stays empty. Nothing was charged.`
   if (status === 'unreadable') return "The company's website could not be read just now. Nothing was changed or charged. Try again later."
   return 'Could not confirm the result. Refresh the lead and try again.'

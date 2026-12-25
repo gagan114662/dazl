@@ -16,7 +16,8 @@ import type { LeadReadiness } from './lead-readiness.ts'
 export const TRACE_VERSION = 1
 // The buyer search's own steps (lib/evals/steps.ts): metadata only, so a World is never built from them (worldFromTrace reads
 // only the seam kinds above them, whose spans hold the bodies a replay answers with).
-export type StepKind = 'search' | 'page_read' | 'model_call' | 'research'
+// A lookup is a paid source asked about leads already found (lib/people/paid-work-email.ts): its step holds counts only.
+export type StepKind = 'search' | 'page_read' | 'model_call' | 'research' | 'lookup'
 export type SpanKind = 'model' | 'http' | 'page' | 'source_http' | StepKind
 export interface Span {
   id: string; seq: number; kind: SpanKind; name: string

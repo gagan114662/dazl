@@ -239,41 +239,44 @@ export function auditSettleClaim(db: Database.Database, a: AuditEntry, id: strin
   }).immediate()
 }
 // Async twins for the Postgres port: the SAME statements, exercised against PG by the two-connection race test.
-export async function writeTryReserve(db: Db, a: AuditEntry): Promise<ReserveOutcome> {
+// The *Tx steps are for a caller that decides and writes in one transaction of its own (lib/people/paid-work-email.ts counts its caps there).
+export function* tryReserveTx(t: Tx, a: AuditEntry): TxBody<ReserveOutcome> {
   const lookup = a.lookup.slice(0, 200)
   const key = claimKey(a)
   const now = Math.floor(Date.now() / 1000)
   // One transaction, as on the sync path: the PK claim insert decides the race; the audit row is written with it.
-  return db.tx(function* (t) {
-    const won = ((yield* t.run(CLAIM_INSERT_SQL, [key[0], key[1], key[2], key[3], now]))).changes === 1
-    if (!won) {
-      const r = yield* t.get<{ status: string }>(CLAIM_STATUS_SQL, [key[0], key[1], key[2], key[3]])
-      return { prior: claimPrior(r?.status ?? 'reserved') } as ReserveOutcome
-    }
-    const legacy = yield* t.get<{ status: string }>(RESERVE_STATUS_SQL, [a.tenantId, a.connector, a.jobId ?? null, lookup])
-    if (legacy && (isTerminal(legacy.status) || legacy.status === 'reserved')) {
-      const prior = claimPrior(legacy.status)
-      if (prior !== 'uncertain') yield* t.run(CLAIM_SETTLE_SQL, [prior, now, key[0], key[1], key[2], key[3]])
-      return { prior } as ReserveOutcome
-    }
-    const id = randomBytes(12).toString('hex')
-    yield* t.run(AUDIT_SQL, [id, a.tenantId, a.connector, a.jobId ?? null, lookup, 'reserved', 0])
-    return { id } as ReserveOutcome
-  })
+  const won = ((yield* t.run(CLAIM_INSERT_SQL, [key[0], key[1], key[2], key[3], now]))).changes === 1
+  if (!won) {
+    const r = yield* t.get<{ status: string }>(CLAIM_STATUS_SQL, [key[0], key[1], key[2], key[3]])
+    return { prior: claimPrior(r?.status ?? 'reserved') }
+  }
+  const legacy = yield* t.get<{ status: string }>(RESERVE_STATUS_SQL, [a.tenantId, a.connector, a.jobId ?? null, lookup])
+  if (legacy && (isTerminal(legacy.status) || legacy.status === 'reserved')) {
+    const prior = claimPrior(legacy.status)
+    if (prior !== 'uncertain') yield* t.run(CLAIM_SETTLE_SQL, [prior, now, key[0], key[1], key[2], key[3]])
+    return { prior }
+  }
+  const id = randomBytes(12).toString('hex')
+  yield* t.run(AUDIT_SQL, [id, a.tenantId, a.connector, a.jobId ?? null, lookup, 'reserved', 0])
+  return { id }
+}
+export async function writeTryReserve(db: Db, a: AuditEntry): Promise<ReserveOutcome> {
+  return db.tx(t => tryReserveTx(t, a))
+}
+export function* settleClaimTx(t: Tx, a: AuditEntry, id: string, status: string, results: number, memo?: string): TxBody<void> {
+  const key = claimKey(a)
+  if (isTerminal(status)) {
+    const claimStatus = status.startsWith('contact rejected') ? 'rejected' : status
+    if (memo == null) yield* t.run(CLAIM_SETTLE_SQL, [claimStatus, Math.floor(Date.now() / 1000), key[0], key[1], key[2], key[3]])
+    else yield* t.run(CLAIM_SETTLE_MEMO_SQL, [claimStatus, Math.floor(Date.now() / 1000), memo, key[0], key[1], key[2], key[3]])
+  }
+  // else: a non-terminal outcome HOLDS the claim 'reserved' - held for review, never automatically re-billed
+  yield* t.run("UPDATE connector_audit SET status = ?, results = ? WHERE id = ? AND status = 'reserved'", [status, results, id])
 }
 export async function writeSettleClaim(db: Db, a: AuditEntry, id: string, status: string, results: number, memo?: string): Promise<void> {
-  const key = claimKey(a)
   // The claim transition and the audit-row settlement are ONE transaction (parity with the sync path): a crash can
   // never leave a settled audit row beside a live claim (or vice versa).
-  await db.tx(function* (t) {
-    if (isTerminal(status)) {
-      const claimStatus = status.startsWith('contact rejected') ? 'rejected' : status
-      if (memo == null) yield* t.run(CLAIM_SETTLE_SQL, [claimStatus, Math.floor(Date.now() / 1000), key[0], key[1], key[2], key[3]])
-      else yield* t.run(CLAIM_SETTLE_MEMO_SQL, [claimStatus, Math.floor(Date.now() / 1000), memo, key[0], key[1], key[2], key[3]])
-    }
-    // else: a non-terminal outcome HOLDS the claim 'reserved' - held for review, never automatically re-billed
-    yield* t.run("UPDATE connector_audit SET status = ?, results = ? WHERE id = ? AND status = 'reserved'", [status, results, id])
-  })
+  await db.tx(t => settleClaimTx(t, a, id, status, results, memo))
 }
 export async function writeAudit(db: Db, a: AuditEntry): Promise<void> {
   await db.run(AUDIT_SQL, auditArgs(a))
