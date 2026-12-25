@@ -77,6 +77,8 @@ test('only production runs of this search count, and only the last attempt of ea
     root(3, NEW, 300, { 'deployment.environment': 'staging' }), root(4, NEW, 300, { 'trajectdb.rollout_group_id': 'other' }),
   ], GROUP)
   assert.deepEqual(runs.map(r => [r.trace, r.ready]), [[id(2), 7]])
+  const dated = runsOf([{ ...root(1, OLD, 0), start_time: '2026-12-24T10:00:00Z' }, { ...root(2, NEW, 0), start_time: '2026-12-25T10:00:00Z' }], GROUP)
+  assert.deepEqual(dated.map(r => r.release), [NEW, OLD])
 })
 
 test('a record cut short keeps its lead scores and says so; only its step counts read unknown', () => {
@@ -99,16 +101,20 @@ test('a lead held for review, as the trace copy writes it, is not called ruled o
 })
 
 test('the page ends with the loop\'s next step', () => {
-  const next = (roots: SpanRow[], rows = LOSSES, live = NEW) => page(roots, rows, live).split('\n').at(-1)!
+  const next = (roots: SpanRow[], rows = LOSSES, live: string | null = NEW) => page(roots, rows, live).split('\n').at(-1)!
   const low = { 'dazl.ready_count': 2, 'dazl.accepted_count': 18 }
   assert.match(next([root(1, NEW, 200, low)]), /Make one change that lowers the biggest loss: no_contact_found or office_phone_only\./)
   assert.match(next([root(1, NEW, 200)]), /Run the search again/)
   assert.match(next([root(1, NEW, 200), root(2, NEW, 190), root(3, NEW, 180)]), /The goal is met/)
-  assert.match(next([root(1, NEW, 200, { 'dazl.ready_count': 0, 'dazl.accepted_count': 1 })], notReady(1, 'no_usable_date', 1)), /Too few companies were accepted/)
+  assert.match(next([root(1, NEW, 200, { 'dazl.ready_count': 0, 'dazl.accepted_count': 1 })], notReady(1, 'no_usable_date', 1)), /Too few companies were accepted to reach the goal/)
   assert.match(next([root(1, NEW, 200)], LOSSES, 'c'.repeat(40)), /Do not write code from this page/)
   assert.match(next([root(1, NEW, 200, low)], []), /record is incomplete/)
   const flat = [root(1, NEW, 300, low), root(2, OLD, 200, low), root(3, 'd'.repeat(40), 100, low)]
-  assert.match(next(flat), /STOP\. The last 2 releases did not raise Ready/)
+  assert.match(next(flat), /The last 2 releases did not raise Ready\. If two of them were fixes for this search, STOP .* If not, make one change/)
+  // a release that passes is run again, however flat; an unknown live release never leads to code or to "met"
+  assert.match(next([root(1, NEW, 300), root(2, OLD, 200), root(3, 'd'.repeat(40), 100)]), /Run the search again/)
+  for (const roots of [[root(1, NEW, 200, low)], [root(1, NEW, 200), root(2, NEW, 190), root(3, NEW, 180)]])
+    assert.match(next(roots, LOSSES, null), /could not be read.*Do not write code/)
   assert.equal(withoutRise(runsOf([root(1, NEW, 300, low), root(2, OLD, 200, { 'dazl.ready_count': 'unknown' }), root(3, 'd'.repeat(40), 100, low)], GROUP)), 0)
 })
 
@@ -145,7 +151,8 @@ test('npm run why prints the page for the loop\'s first search, and only reads',
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /Search: Dental clinics in Oakville\nRelease: aaaaaaaa \(live now\)/)
   assert.match(r.out, /biggest loss/)
-  assert.ok(r.asked.length === 2 && r.asked.every(a => a.query.startsWith('SELECT ') && a.auth === 'Bearer store-key'))
+  assert.ok(r.asked.length === 2 && r.asked.every(a => a.query.startsWith('SELECT ') && a.query.endsWith(' LIMIT 10000') && a.auth === 'Bearer store-key'))
+  assert.ok(r.asked[0].query.includes(GROUP), 'only this search is read')
   const earlier = await why(['--release', 'bbbbbbbb'], [root(1, NEW, 200), root(2, OLD, 100)])
   assert.match(earlier.out, /Release: bbbbbbbb \(NOT LIVE/)
 })

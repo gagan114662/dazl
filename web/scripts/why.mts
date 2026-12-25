@@ -21,16 +21,16 @@ const request = positionals[0]?.trim() || loop.requests[0]
 
 const base = (process.env.TRAJECTDB_URL || 'http://127.0.0.1:4318').replace(/\/$/, '')
 const key = process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : ''
-const LIMIT = 10_000, NEWEST = 1_000
-async function query(sql: string, limit = LIMIT): Promise<SpanRow[]> {
+const LIMIT = 10_000
+async function query(sql: string): Promise<SpanRow[]> {
   const response = await fetch(`${base}/api/v1/query`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ query: `${sql} LIMIT ${limit}` }), signal: AbortSignal.timeout(120_000),
+    body: JSON.stringify({ query: `${sql} LIMIT ${LIMIT}` }), signal: AbortSignal.timeout(120_000),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const rows = (await response.json() as { rows?: SpanRow[] }).rows
   if (!Array.isArray(rows)) throw new Error('no rows in its answer')
-  if (limit === LIMIT && rows.length >= limit) throw new Error('more rows than one read holds')
+  if (rows.length >= LIMIT) throw new Error('more rows than one read holds')
   return rows
 }
 async function liveCommit(): Promise<string | null> {
@@ -42,8 +42,10 @@ async function liveCommit(): Promise<string | null> {
 }
 
 try {
-  const [roots, live] = await Promise.all([query("SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' ORDER BY start_time DESC", NEWEST), liveCommit()])
-  const runs = runsOf(roots, requestGroup(request)!)
+  // the group is a hash of the request (12 hex characters), so it is safe in the query; runsOf checks the field it came from
+  const group = requestGroup(request)!
+  const [roots, live] = await Promise.all([query(`SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' AND attributes LIKE '%${group}%' ORDER BY start_time DESC`), liveCommit()])
+  const runs = runsOf(roots, group)
   const { now, before } = releasesOf(runs, asked)
   // the id comes from the store: only one shaped as a trace id goes into the query
   const trace = now[0]?.trace

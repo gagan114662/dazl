@@ -57,7 +57,8 @@ export function reasonsOf(rows: readonly SpanRow[]): Map<string, RunReasons> {
     const at = out.get(row.trace_id) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
     out.set(row.trace_id, at)
     const reason = typeof a['dazl.reason'] === 'string' && a['dazl.reason'] ? a['dazl.reason'] : 'no reason recorded'
-    const into = row.name === 'lead.readiness' ? (yes(a['dazl.ready']) ? null : at.notReady)
+    // a readiness row that does not say whether the lead is Ready is left out, so the page reads the record as incomplete
+    const into = row.name === 'lead.readiness' ? (a['dazl.ready'] === undefined || yes(a['dazl.ready']) ? null : at.notReady)
       : row.name !== 'lead.decision' ? null : a['dazl.decision'] === 'rejected' ? at.ruledOut : a['dazl.decision'] === 'review' ? at.review : null
     into?.set(reason, (into.get(reason) ?? 0) + 1)
   }
@@ -139,14 +140,16 @@ export function whyReport(request: string, now: readonly Run[], before: readonly
     lines.push(`  ${label}: ${show(b)} -> ${show(a)} (${change(a, b)})`)
   }
 
+  const fix = accepted !== 'unknown' && accepted < GOAL_READY ? 'too few companies were accepted to reach the goal: read the ruled-out reasons and the trace, and find where real buyers are lost.'
+    : `make one change that lowers the biggest loss: ${list(top.notReady).filter(([, n]) => n === biggest).map(([code]) => code).join(' or ')}. It is done when a run on the live site shows that count lower and Ready higher. Otherwise revert it.`
   // What the loop in AGENTS.md says to do with this page, so an agent reads its next step and not only the numbers.
-  const next = stale || release === 'unknown' ? 'Run this search on the live release and copy its trace, then run this again. Do not write code from this page.'
+  const next = live === null ? 'What is live could not be read. Check the health page of the site, then run this again. Do not write code from this page.'
+    : stale || release === 'unknown' ? 'Run this search on the live release and copy its trace, then run this again. Do not write code from this page.'
     : inRow >= GOAL_RUNS ? 'The goal is met. Stop work on this search and tell the owner.'
-    : stalled >= STOP_AFTER ? `STOP. The last ${stalled} releases did not raise Ready. Tell the owner whether this is a code problem or the data does not exist.`
     : ready === 'unknown' || (expected !== 0 && !sure) ? 'The record is incomplete. Run the search again before writing code.'
     : ready >= GOAL_READY ? 'Run the search again: this release has not met the goal often enough yet.'
-    : accepted !== 'unknown' && accepted < GOAL_READY ? 'Too few companies were accepted to reach the goal. Read the ruled-out reasons and the trace, and find where real buyers are lost.'
-    : `Make one change that lowers the biggest loss: ${list(top.notReady).filter(([, n]) => n === biggest).map(([code]) => code).join(' or ')}. It is done when a run on the live site shows that count lower and Ready higher. Otherwise revert it.`
+    : stalled >= STOP_AFTER ? `The last ${stalled} releases did not raise Ready. If two of them were fixes for this search, STOP and tell the owner whether this is a code problem or the data does not exist. If not, ${fix}`
+    : `${fix[0].toUpperCase()}${fix.slice(1)}`
   lines.push('', `Next: ${next}`)
   return lines.join('\n')
 }
