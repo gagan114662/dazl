@@ -154,7 +154,7 @@ Updated by Hermes on main after each merge. Newest first. Branches must not edit
   renumbers).
 - b/360-offhost-dr-proof (#360): retention (off until BACKUP_RETENTION=1), encrypted secrets/config bundle with its own
   key (master key excluded), replacement-host restore drill + separate key drill with dated RPO/RTO report, send gate,
-  config/key-drill monitoring; CI runs the whole host-loss path on synthetic data. Live drill is Instinct's (RECOVERY.md).
+  config/key-drill monitoring; CI runs the whole host-loss path on synthetic data. Live drill is the first mate's (RECOVERY.md).
 
 - b/369-server-pagination (#369 follow-up to #425): Inbox and Outcomes share one needs-owner rule
   (`lib/outreach/needs-owner.ts`); since #415 the server counted bounce_review threads but Outcomes dropped them, so the

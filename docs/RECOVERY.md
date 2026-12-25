@@ -1,6 +1,6 @@
 # Recovery: backups, targets and the restore drill (issue #360)
 
-This document says what is known, sets the targets, gives the isolated restore plan, and lists exactly what Instinct must run or provision. Nothing here has been run on the production host, and no off-host backup is set up by this change: the live steps are in "Live drill (Instinct)" below.
+This document says what is known, sets the targets, gives the isolated restore plan, and lists exactly what the first mate must run or provision. Nothing here has been run on the production host, and no off-host backup is set up by this change: the live steps are in "Live drill (the first mate)" below.
 
 Related:
 - `web/docs/backup-runbook.md`: taking a backup and the content-only restore drill.
@@ -15,7 +15,7 @@ Related:
 | Full recovery drill (`recovery-drill.mts`, this change) | exists, tested. Covers content, decryption of every stored secret under the recovered key, unresolved-send inventory, and the app started on the restored copy with sending disabled. Every step is timed. |
 | Host inventory (`ops/backup-inventory.sh`) | exists. Read-only, metadata only. **Not yet run on the host.** |
 | Encrypted off-host copy (`ops/backup/offhost-copy.sh`), scheduled run (`run-backup.sh`), freshness alert (`backup-check.mts`), systemd templates | exist, tested. **Not installed.** The owner chose the destination on 2026-11-23: an S3 bucket with an upload-only key. The two install commands and the restore are in [`ops/backup/README.md`](../ops/backup/README.md). |
-| Retention (`prune-backups.mts`, run by `run-backup.sh`) | exists, tested. **Off** (`BACKUP_RETENTION=0`) until Instinct turns it on after the first verified off-host cycle. Refuses the whole run while the newest backup or its drill is in doubt; never deletes a local backup without a complete off-host copy. |
+| Retention (`prune-backups.mts`, run by `run-backup.sh`) | exists, tested. **Off** (`BACKUP_RETENTION=0`) until the first mate turns it on after the first verified off-host cycle. Refuses the whole run while the newest backup or its drill is in doubt; never deletes a local backup without a complete off-host copy. |
 | Secrets/config bundle (`config-backup.mts`, `dazl-config-backup.timer`) | exists, tested. Env file, Caddyfile and unit files, `DAZL_MASTER_KEY*` replaced by a placeholder, encrypted to its **own** age recipients. **Not installed.** |
 | Replacement-host restore drill (`replacement-drill.mts`) | exists, tested end to end on synthetic data in CI (`npm run test:smoke:replacement`). Writes the dated restore report with measured RPO/RTO and sign-in/decrypt/scan/read checks. **Not yet run on a real replacement host.** |
 | Separate key-recovery drill (`replacement-drill.mts --mode keys`) | exists, tested. Monitored by `backup-check.mts` (`KEY_DRILL_REPORT`, quarterly). **Not yet run with the real offline keys.** |
@@ -25,7 +25,7 @@ Related:
 | Where `DAZL_MASTER_KEY` is kept besides the env file | **unknown, owner only.** Without it, restored LLM keys, connector secrets and Gmail tokens are unreadable. |
 | Restore ever performed on the host | no (backup-runbook.md). |
 
-## Step 1: inventory (Instinct, on the host, read-only)
+## Step 1: inventory (the first mate, on the host, read-only)
 
 ```bash
 bash ops/backup-inventory.sh --db <production DB_PATH> --backup-dir /var/backups/dazl > /tmp/dazl-inventory.json
@@ -66,7 +66,7 @@ node --experimental-strip-types scripts/backup/recovery-drill.mts --backup <newe
 
   The `key recovery` step must show `failed: 0` over a nonzero `total`. A wrong or stale key fails with a count per column; no key material or plaintext is printed.
 
-## Step 2: the isolated restore drill (Instinct; no production change)
+## Step 2: the isolated restore drill (the first mate; no production change)
 
 Run it on the production host or, better, on a replacement host built from scratch. Run as the app's user, into a private directory outside the live database's directory:
 
@@ -140,7 +140,7 @@ The `.db.json` sidecar travels inside the manifest's `source_sha256`. Recreate i
 Alerts go to `OPS_ALERT_WEBHOOK_URL` (https only; redirects are not followed, so a hook that redirects to plain http fails rather than leaking the alert). The same problems alert at most once per `BACKUP_ALERT_EVERY_S` (default 3600; `0` means every run; an invalid value falls back to 3600 with a log line), counted from a delivered alert: a failed delivery (webhook error or non-2xx, no destination) is retried on the next run, and the problem stays in the journal either way. There is deliberately no recovery notice: when the problem clears, the next alert is simply not sent. Every rclone call the monitor makes is bounded by `RCLONE_TIMEOUT_S` (a positive integer, default 120; `0`, negative or non-numeric values fall back to 120 with a log line, because `0` would mean no bound): a hung remote is reported as a problem, never a hung check. Only the newest few manifests are read each run (`dazl-backup-*` names by their embedded timestamp first, other names after), so the check stays fast as copies accrue; older copies are counted, not judged. Keep only `dazl-backup-*` names at the destination: a manual copy under another name is judged only when fewer than five dazl copies exist. A hung rclone helper that starts its own session escapes the monitor's process-group kill; only the unit's `TimeoutStartSec` ends that run, and it sends no alert. A few slow calls can still add up past the unit's 5-minute `TimeoutStartSec`; a run killed there has sent no alert and shows as a failed unit in the journal. Alerts carry problems, ages and file names, never data or paths.
 Known transient: `create-backup` writes its `.db.json` sidecar in place, so a check that reads it at that instant can raise one "unreadable sidecar" alert (throttled for an hour); the next run clears it. The off-host manifest is written with a rename, so it has no such window.
 
-**Retention** (`scripts/backup/prune-backups.mts`, step 4 of `run-backup.sh`). Off until `BACKUP_RETENTION=1`; Instinct sets it after the first verified off-host cycle (install step 7). Then, after every passing backup:
+**Retention** (`scripts/backup/prune-backups.mts`, step 4 of `run-backup.sh`). Off until `BACKUP_RETENTION=1`; the first mate sets it after the first verified off-host cycle (install step 7). Then, after every passing backup:
 - local: the newest `RETAIN_LOCAL` (12) are kept;
 - off-host: the newest `RETAIN_OFFHOST_HOURLY` (48), plus the newest copy of each of the last `RETAIN_OFFHOST_DAILY` (14) UTC days and `RETAIN_OFFHOST_WEEKLY` (8) ISO weeks.
 
@@ -174,7 +174,7 @@ CI runs the whole path on synthetic data on every PR (`release-gate.yml`, step "
 
 **Send gate.** `scripts/backup/send-gate.mts --db <restored app.db>` is read-only and exits 0 only when no outreach message, sequence step or follow-up is `sending` or `uncertain` no lease taken on the old host (`app_leases`, epoch ms) is unexpired and no `work_queue` item is still claimed under a live lease; a missing or unreadable database, or one without the tables it counts, exits 2, never "clear". `AUTOPILOT_KILL` stays set and the tick secret stays off until it exits 0.
 
-**Install (Instinct, after approval):**
+**Install (the first mate, after approval):**
 1. Copy `ops/backup/*.service` and `*.timer` to `/etc/systemd/system/` and replace the `CHANGE-ME` user and paths (also `RCLONE_CONFIG` in `dazl-config-backup.service`).
 2. Create `/etc/dazl-backup/env` (`ops/backup/env.example`; set `CONFIG_FILES`), `recipients.txt` (data public key) and `config-recipients.txt` (config public key). The two private keys and the master key go to their offline stores ("Secrets and config"), never to this host.
 3. Run `rclone config` as the app user if using rclone.
@@ -183,9 +183,9 @@ CI runs the whole path on synthetic data on every PR (`release-gate.yml`, step "
 6. Check the monitor: `systemctl start dazl-backup-check.service && journalctl -u dazl-backup-check -n 20` - one JSON line, `"ok":true` once a first backup and its drill report exist.
 7. Once that line shows `newest_offhost_verified: true` and `config_verified: true`: set `OFFHOST_REQUIRED=1`, `CONFIG_REQUIRED=1` and `BACKUP_RETENTION=1` in `/etc/dazl-backup/env`. After the first key drill (below), set `KEY_DRILL_REPORT=/var/backups/dazl/key-drill-report.json`.
 
-## Live drill (Instinct; the only steps code cannot do)
+## Live drill (the first mate; the only steps code cannot do)
 
-Everything above is proved on synthetic data in CI. What closes #360 is this, run by Instinct, with the reports attached to the issue. No production data leaves the host unencrypted, and sending is never enabled on the replacement.
+Everything above is proved on synthetic data in CI. What closes #360 is this, run by the first mate, with the reports attached to the issue. No production data leaves the host unencrypted, and sending is never enabled on the replacement.
 
 **A. On the production host, as root** (after install steps 1 to 6 with the R2 destination):
 
@@ -253,20 +253,20 @@ Each step's time is recorded in the report to measure the RTO.
 - What changes: `send-safety.mts` counts become SQL against Postgres (same tables and statuses); the replacement drill's step 4 restores with `pg_restore` into a throwaway database before starting the app with `DATABASE_URL` pointing at it.
 - With a managed provider's point-in-time recovery, RPO drops to minutes, but the provider's snapshots are not off-account copies: keep the encrypted `pg_dump` off-host copy too, and keep the same drill.
 
-## What Instinct or the owner must provision
+## What the first mate or the owner must provision
 
 | what | who | cost |
 |---|---|---|
-| Run `ops/backup-inventory.sh` on the host and attach the output | Instinct | free |
+| Run `ops/backup-inventory.sh` on the host and attach the output | the first mate | free |
 | The targets and retention above are set (Hermes decision under delegation); the owner may change them | owner (optional) | none |
 | Store `DAZL_MASTER_KEY` in two offline places, separate from backups; name who can recover it | owner | free (password manager / paper) |
-| A backup schedule on the host: install `ops/backup/dazl-backup.timer` and `dazl-backup-check.timer` | Instinct | free |
-| An off-host destination for encrypted copies, from the options below | owner chooses, Instinct sets up | see the options |
+| A backup schedule on the host: install `ops/backup/dazl-backup.timer` and `dazl-backup-check.timer` | the first mate | free |
+| An off-host destination for encrypted copies, from the options below | owner chooses, the first mate sets up | see the options |
 | An `age` key pair for the off-host copies; the private key stored offline, separately from the master key | owner | free (`apt install age`) |
 | An alert destination for stale or failed backups (`OPS_ALERT_WEBHOOK_URL`, for example a free Slack incoming webhook) | owner | free |
-| A first isolated drill on the host, then a replacement-host drill, each report attached to #360 | Instinct | free on the existing host; a temporary replacement instance costs its hourly price for the hours it runs |
+| A first isolated drill on the host, then a replacement-host drill, each report attached to #360 | the first mate | free on the existing host; a temporary replacement instance costs its hourly price for the hours it runs |
 
-**Off-host destination.** Decision (Hermes, under delegation, 2026-11-03): Cloudflare R2 through rclone (`OFFHOST_DEST=rclone:r2:dazl-backups`), on the free tier (10 GB-month, no egress fees: the database with this retention stays far below it, so no spend). Instinct creates the bucket and a bucket-scoped token on the dazl Cloudflare account; if that account is not available, the next choice is Backblaze B2's free 10 GB, then S3 (paid, needs Gagan's approval). Nothing below is set up.
+**Off-host destination.** Decision (Hermes, under delegation, 2026-11-03): Cloudflare R2 through rclone (`OFFHOST_DEST=rclone:r2:dazl-backups`), on the free tier (10 GB-month, no egress fees: the database with this retention stays far below it, so no spend). The first mate creates the bucket and a bucket-scoped token on the dazl Cloudflare account; if that account is not available, the next choice is Backblaze B2's free 10 GB, then S3 (paid, needs Gagan's approval). Nothing below is set up.
 
 **Off-host options.** List prices change, so check before choosing.
 - **Free:**

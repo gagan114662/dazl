@@ -6,12 +6,13 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 
 - **Builder (Claude):** writes code on branches, never on `main`. One focused change per branch. Every branch
   message states: what changed, exact claims, what is NOT verified, and how to test it.
-- **Reviewer (Instinct):** reads every diff, runs the tests on Linux, runs live scans with the test key, tries to
-  break it. Posts findings on the GitHub pull request (or WhatsApp if GitHub is not possible). Instinct decides:
-  her review is the merge gate (there is no GitHub branch rule on `main` since 2026-10-26; the gate is this
-  process), and Instinct merges. The builder's work is done
-  when Instinct is satisfied, not when the builder says so.
-- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given Instinct merge rights.
+- **Reviewer (the crew):** fresh agents that wrote none of the change, started by the first mate. They read every diff, run the
+  tests and try to break it. Their approval of the exact head SHA is the merge gate (there is no GitHub branch rule on `main`
+  since 2026-10-26; the gate is this process). `AGENTS.md`, "Shipping without waiting", has the steps.
+- **First mate (lead agent):** runs live scans with the test key, merges, deploys, checks live and closes the issue. Never for a
+  change it wrote itself: a crewmate that did not touch it does that.
+- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the first mate merge rights.
+  Billing, database changes, mail to real people, deleting data and spending still come to the owner first.
 
 ## The scoreboard is the definition of better
 
@@ -29,8 +30,8 @@ The v1 score does not yet prove buyer need, that the contact is the right decisi
 1. Builder takes the top item of `docs/STATUS.md` "Next", works on a branch `b/<topic>`, pushes, asks for review.
 2. Builder does NOT wait: it starts the next item on a new branch while review runs. Review findings come first:
    the builder fixes them on the same branch before starting anything new.
-3. Hermes-PC reviews and merges on GitHub. **Branches must not edit `docs/`** — no `docs/STATUS.md`,
-   no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; Hermes
+3. The first mate starts the review and merges (`AGENTS.md`). **Branches must not edit `docs/`** — no `docs/STATUS.md`,
+   no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; the first mate
    writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after the merge. (2026-11-13: every branch
    appending to STATUS.md re-conflicted every other branch, costing ~90 min of CI per re-merge.)
 
@@ -87,7 +88,7 @@ Builder runs on Sonnet for code, Haiku for small chores; Opus only on request. A
 Changes to the evidence verifier, grading/scoring rules, product policy, spend guards or privacy are design items.
 The scheduled builder (Sonnet) writes a design note in `docs/design/<topic>.md`, opens a "DESIGN:" PR, marks the item
 "needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements;
-Instinct reviews as usual.
+The crew reviews as usual.
 
 ## Closing issues
 
@@ -96,7 +97,7 @@ visible final acceptance", 2026-10-30).
 
 - **Builders never use GitHub closing keywords** (`Closes`/`Fixes`/`Resolves #N`) in a PR body or a commit
   message. They write `Refs #N`. An issue closes only after the fix is deployed and verified live (owner comment
-  on #569, 2026-11-02, after a PR body auto-closed it from an offline pin). The reviewer or the owner closes it,
+  on #569, 2026-11-02, after a PR body auto-closed it from an offline pin). The first mate or the owner closes it,
   and the issue/PR records the live evidence: the deployed commit, the real-provider or real-user-journey result,
   and the cleanup. `acceptance-gate.yml` job `no-closing-keywords` fails any PR that has a closing keyword.
 - **A passing tagged test is necessary evidence, never sufficient.** A test is tagged `#N` when its own
