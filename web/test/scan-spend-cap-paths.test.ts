@@ -21,6 +21,7 @@ import { SpendGuard, SpendRefused } from '../lib/llm/spend-guard.ts'
 import { tfFetch, tfSearch, resetTinyfishState } from '../lib/search/tinyfish.ts'
 import { apolloOrgEnrich, apolloPeopleSearch } from '../lib/enrich/apollo.ts'
 import { pdlPeopleSearch } from '../lib/enrich/pdl.ts'
+import { clayWorkEmails } from '../lib/people/clay.ts'
 import { renderViaService } from '../lib/scan/fetch-page.ts'
 import { outsideScanSpend, runWithoutAccountSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, scanSpendContext, SPEND_KINDS, type SpendKind } from '../lib/scan/spend-cap.ts'
 import { runValidation, RUN_RECORD_CONTRACT, type RunDeps } from '../lib/evals/judge-validation-run.ts'
@@ -280,6 +281,41 @@ for (const t of TRANSPORTS) {
   })
 }
 
+
+// Clay is asked about several people in one run and then read until the run completes, so it is not one request as TRANSPORTS assumes.
+const CLAY_PEOPLE = [{ name: 'Pat Lee', domain: 'acme.example', company: 'Acme' }, { name: 'Sam Roe', domain: 'acme.example', company: 'Acme' }]
+const clayReply = (init: RequestInit = {}) => init.method === 'POST'
+  ? Response.json({ routine_run_id: 'run-1', status: 'in_progress' }, { status: 202 })
+  : Response.json({ status: 'complete', data: CLAY_PEOPLE.map((_, i) => ({ id: `lead-${i + 1}`, status: 'complete', result: {} })) })
+const inScan = <T>(s: ReturnType<typeof scan>, fn: () => Promise<T>) => runWithScanSpend({ db: s.db, jobId: 'j1', tenantId: A, attempt: 1, cap: scanCapConfig({}), accountLimits: null }, fn)
+
+test('clay lookup: every person asked about is reserved when the run is sent; at the cap nothing is sent and the refusal is recorded', async () => {
+  const s = scan()
+  const reservedAtRun: number[] = []
+  const f = (async (_url: string, init: RequestInit = {}) => {
+    if (init.method === 'POST') reservedAtRun.push((s.raw.prepare("SELECT count(*) AS n FROM scan_spend_calls WHERE kind = 'clay.lookup' AND status = 'reserved'").get() as { n: number }).n)
+    return clayReply(init)
+  }) as unknown as typeof fetch
+  const run = await inScan(s, () => clayWorkEmails(CLAY_PEOPLE, 'clay-test', { fetchImpl: f }))
+  assert.deepEqual([reservedAtRun, run.sent], [[2], 2], 'one run, sent with both reservations in place')
+  assert.deepEqual((await scanSpendCalls(s.db, 'j1', A)).map(c => [c.kind, c.status]), [['clay.lookup', 'settled'], ['clay.lookup', 'settled']])
+  const s2 = scan()
+  s2.raw.prepare("UPDATE scan_jobs SET spend_cap_usd = 0.000001, spend_cap_reserved_usd = 0.000001 WHERE id = 'j1'").run()
+  const sent: string[] = []
+  const atCap = await inScan(s2, () => clayWorkEmails(CLAY_PEOPLE, 'clay-test', { fetchImpl: (async (url: string, init: RequestInit = {}) => { sent.push(url); return clayReply(init) }) as unknown as typeof fetch }))
+  assert.deepEqual([sent, atCap.sent, atCap.stopped], [[], 0, 'spend_refused'], 'no request at the cap')
+  assert.deepEqual((await scanSpendCalls(s2.db, 'j1', A)).map(c => [c.kind, c.status, c.reason]), [['clay.lookup', 'refused', 'over_cap']])
+})
+
+test('clay lookup: a refusal that is not a full limit sends nobody, not even the person already reserved', async () => {
+  const s = scan()
+  // the ledger takes the first reservation and then no further write, as a database that stopped accepting writes would
+  s.raw.exec("CREATE TRIGGER ledger_stops BEFORE INSERT ON scan_spend_calls WHEN (SELECT count(*) FROM scan_spend_calls) >= 1 BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END")
+  const sent: string[] = []
+  const run = await inScan(s, () => clayWorkEmails(CLAY_PEOPLE, 'clay-test', { fetchImpl: (async (url: string, init: RequestInit = {}) => { sent.push(url); return clayReply(init) }) as unknown as typeof fetch }))
+  assert.deepEqual([sent, run.sent, run.stopped], [[], 0, 'spend_refused'])
+  assert.deepEqual((await scanSpendCalls(s.db, 'j1', A)).map(c => [c.kind, c.status, c.actual_usd]), [['clay.lookup', 'settled', 0]], 'the one reservation is given back at nothing')
+})
 
 test('inventory: native Claude search is a single extra caller, not a host-wide exemption', () => {
   const { endpoint, file } = NATIVE_SEARCH

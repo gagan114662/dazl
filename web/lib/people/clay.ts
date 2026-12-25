@@ -2,6 +2,7 @@
 // email. One run takes 1 to 100 items and answers 202 with a run id; its results are then read until the run says complete.
 // The key travels only in the clay-api-key header. Nothing here logs a key, a name or an address.
 import { SpendRefused } from '../llm/spend-guard.ts'
+import { OWNER_POOL_LIMIT_REASON } from '../llm/spend-pool.ts'
 import { reserveScanSpend, unitCostUsd } from '../scan/spend-cap.ts'
 
 const CLAY_API = 'https://api.clay.com/public/v0'
@@ -25,8 +26,11 @@ export interface ClayRun { sent: number; stopped: ClayStop | null; answers: Clay
 type Item = { id?: unknown; status?: unknown; result?: unknown }
 type Hold = Awaited<ReturnType<typeof reserveScanSpend>>
 
-// Each person is reserved on the search's own spend cap first (lib/scan/spend-cap.ts); a refusal sends that person and the rest
-// nothing. Clay reports no charge per item, so every person it answered about is settled at the reserved price.
+// Each person is reserved on the search's own spend cap first (lib/scan/spend-cap.ts). A full limit (the search's cap or the account's
+// day or month) sends that person and the rest nothing, and the people reserved before it are still asked. Any other refusal (the ledger
+// could not be written, the search lost its job, an earlier charge is unknown) means no reservation can be relied on: nobody is asked.
+// Clay reports no charge per item, so every person it answered about is settled at the reserved price.
+const LIMIT_FULL = new Set(['over_cap', OWNER_POOL_LIMIT_REASON])
 export async function clayWorkEmails(people: ClayPerson[], key: string, o: ClayOptions = {}): Promise<ClayRun> {
   const holds: Hold[] = []
   let stopped: ClayStop | null = null
@@ -34,7 +38,9 @@ export async function clayWorkEmails(people: ClayPerson[], key: string, o: ClayO
     try { holds.push(await reserveScanSpend('clay.lookup', () => unitCostUsd('clay.lookup', 1))) } catch (e) {
       if (!(e instanceof SpendRefused)) { await giveBack(holds); throw e }
       stopped = 'spend_refused'
-      break
+      if (LIMIT_FULL.has(e.reason)) break
+      await giveBack(holds)
+      return { sent: 0, stopped, answers: [] }
     }
   }
   if (!holds.length) return { sent: 0, stopped, answers: [] }
