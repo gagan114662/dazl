@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Before every push: the lists that must be updated with a new route, error class, module-level cache or SQL statement. They were behind 21
 # of 74 failed web-ci runs (Dec 18 to 25) and take under a minute here. Installed by npm (web/package.json, "prepare").
+# The half that prepares each statement on Postgres needs DAZL_TEST_PG_URL; without it only CI runs that half.
 set -euo pipefail
-base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
-git diff --name-only "$base" HEAD -- web .github | grep -q . || exit 0
+# Skipped only when it is certain that nothing in web/ or .github/ changed. No origin/main to compare with means run it.
+if base=$(git merge-base HEAD origin/main 2>/dev/null) && git diff --quiet "$base" HEAD -- web .github; then exit 0; fi
+# The check reads the files on disk, so they must be what is being pushed: a list fixed but not committed would still fail in CI.
+git diff --quiet HEAD -- web .github || { echo "pre-push: commit or stash your changes in web/ and .github/ first"; exit 1; }
 [ -d web/node_modules ] || { echo "pre-push: run 'npm ci' in web/ first"; exit 1; }
 echo "pre-push: lists a change must keep up to date"
 npm --prefix web run -s check:push

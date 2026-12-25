@@ -22,8 +22,9 @@ REA analyzed dazl.
 
 ## What runs
 
-The exact PR head (not a synthetic merge commit) and exact PR base SHA are
-archived from git. Push runs use `before`; manual runs require an explicit base.
+GitHub's merge of the PR into the current `main` (what would land) and that
+merge's `main` parent are archived from git; a PR that is only behind `main` does
+not fail for it. Push runs use `before`; manual runs require an explicit base.
 Both trees use the head's same locked tools and ESLint configuration. Every
 tracked web JS/TS candidate is accounted for; ignored files are named in the
 report. Missing/invalid base, non-ancestor base, missing source, parser failure,

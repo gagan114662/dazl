@@ -41,10 +41,10 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$PR_HEAD" ]]; then
-            # Exactly two parents, main first and this PR second. The event's base may be an older main, never another history.
+            # Exactly two parents, main first and this PR second. The event's base may be an older or newer main, never another history.
             read -r _ main head extra <<< "$(git rev-list --parents -n 1 HEAD)"
             [[ "$head" == "$PR_HEAD" && -z "$extra" ]]
-            git merge-base --is-ancestor "$BASE" "$main"
+            git merge-base --is-ancestor "$BASE" "$main" || git merge-base --is-ancestor "$main" "$BASE"
             BASE=$main
           fi
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]

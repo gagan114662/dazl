@@ -8,13 +8,14 @@ import { createRequire } from 'node:module'
 import { devNull, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-interface Step { name?: string; uses?: string; run?: string; with?: Record<string, unknown> }
+interface Step { name?: string; env?: Record<string, string>; uses?: string; run?: string; with?: Record<string, unknown> }
 const { load } = createRequire(import.meta.url)('js-yaml') as { load: (yaml: string) => unknown }
 const steps = (load(readFileSync(new URL('../../.github/workflows/static-quality.yml', import.meta.url), 'utf8')) as { jobs: Record<string, { steps: Step[] }> }).jobs['static-quality'].steps
-const script = steps.find(s => s.name?.startsWith('Resolve exact comparison'))!.run!
+const step = steps.find(s => s.name?.startsWith('Resolve exact comparison'))!, script = step.run!
 
 test('static-quality checks the merge GitHub would land, and accepts a PR that is behind main', () => {
   assert.equal(steps.find(s => s.uses?.startsWith('actions/checkout'))!.with!.ref, '${{ github.sha }}')
+  assert.equal(step.env!.PR_HEAD, '${{ github.event.pull_request.head.sha }}')
   const dir = mkdtempSync(join(tmpdir(), 'static-quality-'))
   const clean: NodeJS.ProcessEnv = { NODE_ENV: 'test', PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' }
   try {
@@ -25,6 +26,9 @@ test('static-quality checks the merge GitHub would land, and accepts a PR that i
     git('checkout', '-qb', 'pr'); const head = commit('change')
     git('checkout', '-q', 'main'); const main = commit('newer')      // main moves on: the PR is now behind it
     git('merge', '-q', '--no-ff', '-m', 'merge', 'pr'); const merge = git('rev-parse', 'HEAD')
+    git('checkout', '-qf', main)
+    const three = git('commit-tree', `${merge}^{tree}`, '-p', main, '-p', head, '-p', first, '-m', 'three parents')
+    const newest = commit('newest')
     git('checkout', '-q', '--orphan', 'other'); const other = commit('unrelated')
 
     const resolve = (at: string, base: string, prHead: string) => {
@@ -38,7 +42,9 @@ test('static-quality checks the merge GitHub would land, and accepts a PR that i
     }
     assert.deepEqual(resolve(merge, main, head), { ok: true, base: main }, 'a PR behind main is compared with the main it would land on')
     assert.deepEqual(resolve(merge, first, head), { ok: true, base: main }, 'the event may name an older main')
+    assert.deepEqual(resolve(merge, newest, head), { ok: true, base: main }, 'or a newer one than the merge was made on')
     assert.equal(resolve(merge, main, first).ok, false, 'the merge of another commit is not this PR')
+    assert.equal(resolve(three, main, head).ok, false, 'a merge of three commits is refused')
     assert.equal(resolve(merge, other, head).ok, false, 'a base from another history is refused')
     assert.equal(resolve(head, main, head).ok, false, 'a commit that is not a merge is refused')
     assert.deepEqual(resolve(merge, main, ''), { ok: true, base: main }, 'a push to main compares with the commit before it')
