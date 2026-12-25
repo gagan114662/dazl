@@ -22,9 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # On a pull request github.sha is GitHub's merge of the PR into the current main: what would land. Checking the PR head
+      # alone failed every PR that was merely behind main, whatever its code (40 of 60 failures, Dec 22 to 25).
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -35,8 +37,16 @@ jobs:
       - name: Resolve exact comparison (never silently fall back)
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || inputs.base }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          if [[ -n "$PR_HEAD" ]]; then
+            # Exactly two parents, main first and this PR second. The event's base may be an older main, never another history.
+            read -r _ main head extra <<< "$(git rev-list --parents -n 1 HEAD)"
+            [[ "$head" == "$PR_HEAD" && -z "$extra" ]]
+            git merge-base --is-ancestor "$BASE" "$main"
+            BASE=$main
+          fi
           [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
           git cat-file -e "$BASE^{commit}"
           git merge-base --is-ancestor "$BASE" HEAD

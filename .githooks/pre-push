@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Before every push: the lists that must be updated with a new route, error class, module-level cache or SQL statement. They were behind 21
+# of 74 failed web-ci runs (Dec 18 to 25) and take under a minute here. Installed by npm (web/package.json, "prepare").
+set -euo pipefail
+base=$(git merge-base HEAD origin/main 2>/dev/null) || exit 0
+git diff --name-only "$base" HEAD -- web .github | grep -q . || exit 0
+[ -d web/node_modules ] || { echo "pre-push: run 'npm ci' in web/ first"; exit 1; }
+echo "pre-push: lists a change must keep up to date"
+npm --prefix web run -s check:push
