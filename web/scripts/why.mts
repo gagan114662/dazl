@@ -2,33 +2,38 @@
 //   npm run why                              the first search of scoreboard/trace-loop.json, on its newest recorded release
 //   npm run why -- "<search>"                another recorded search, worded as it was run
 //   npm run why -- --release <commit>        an earlier release
+//   npm run why -- --agents [--hours 48]     where the agents that build dazl lose work (lib/evals/agent-why.ts), with DAZL_AGENT_REPO
+//                                            (default gagan114662/dazl), DAZL_AGENT_PROJECT (default DAZL) and an optional GITHUB_TOKEN
 // Run it where TrajectDB is. TRAJECTDB_URL (default http://127.0.0.1:4318) and TRAJECTDB_KEY_FILE as for traces-to-trajectdb.mts;
 // DAZL_HEALTH_URL is where the live commit is read. It ends with the next step the loop in AGENTS.md asks for. Exit status 1 when TrajectDB could not be read or holds no run of the search.
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
+import { agentReport, pullsOf, seenOf } from '../lib/evals/agent-why.ts'
 import { requestGroup } from '../lib/evals/trajectdb.ts'
 import { reasonsOf, releasesOf, runsOf, whyReport, withoutRise, type SpanRow } from '../lib/evals/why.ts'
 
 const stop = (message: string, code: number): never => { console.error(message); process.exit(code) }
-const usage = 'usage: npm run why -- ["<search>"] [--release <commit>]'
+const usage = 'usage: npm run why -- ["<search>"] [--release <commit>] | --agents [--hours <1-168>]'
 const { values, positionals } = (() => {
-  try { return parseArgs({ options: { release: { type: 'string' } }, allowPositionals: true }) } catch { return stop(usage, 2) }
+  try { return parseArgs({ options: { release: { type: 'string' }, agents: { type: 'boolean' }, hours: { type: 'string' } }, allowPositionals: true }) } catch { return stop(usage, 2) }
 })()
 const asked = values.release?.trim().toLowerCase()
 if (positionals.length > 1 || (asked !== undefined && !/^[0-9a-f]{7,40}$/.test(asked))) stop(usage, 2)
+const hours = Number(values.hours ?? 48)
+if (!Number.isInteger(hours) || hours < 1 || hours > 168 || (values.agents ? positionals.length > 0 || asked !== undefined : values.hours !== undefined)) stop(usage, 2)
 const loop = JSON.parse(readFileSync(new URL('../../scoreboard/trace-loop.json', import.meta.url), 'utf8')) as { requests: string[] }
 const request = positionals[0]?.trim() || loop.requests[0]
 
 const base = (process.env.TRAJECTDB_URL || 'http://127.0.0.1:4318').replace(/\/$/, '')
 const key = process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : ''
 const LIMIT = 10_000
-async function query(sql: string): Promise<SpanRow[]> {
+async function query<T = SpanRow>(sql: string): Promise<T[]> {
   const response = await fetch(`${base}/api/v1/query`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify({ query: `${sql} LIMIT ${LIMIT}` }), signal: AbortSignal.timeout(120_000),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
-  const rows = (await response.json() as { rows?: SpanRow[] }).rows
+  const rows = (await response.json() as { rows?: T[] }).rows
   if (!Array.isArray(rows)) throw new Error('no rows in its answer')
   if (rows.length >= LIMIT) throw new Error('more rows than one read holds')
   return rows
@@ -41,7 +46,37 @@ async function liveCommit(): Promise<string | null> {
   } catch { return null }
 }
 
-try {
+/** One of GitHub's answers, or null when it could not be read. */
+async function github(path: string): Promise<unknown> {
+  const token = process.env.GITHUB_TOKEN
+  try {
+    const response = await fetch(`${(process.env.DAZL_GITHUB_API || 'https://api.github.com').replace(/\/$/, '')}/repos/${process.env.DAZL_AGENT_REPO || 'gagan114662/dazl'}/${path}`, {
+      headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(20_000),
+    })
+    return response.ok ? await response.json() : null
+  } catch { return null }
+}
+
+async function agents(): Promise<string> {
+  const project = process.env.DAZL_AGENT_PROJECT || 'DAZL'
+  const now = Date.now(), from = `agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000`
+  // one at a time: each reads much of the store
+  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${from} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed', 'interrupted') ORDER BY start_time DESC`)
+  const red = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${from} AND name = 'ci' AND attributes.input LIKE '%"ci":"red"%' ORDER BY start_time DESC`)
+  const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${from} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
+  const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${from} GROUP BY attributes.run ORDER BY last DESC`))
+  const [live, ...pages] = await Promise.all([liveCommit(), ...[1, 2, 3].map(page => github(`pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}`))])
+  const compared = live ? await github(`compare/${live}...main`) as { commits?: { sha?: string }[]; total_commits?: number } | null : null
+  const ahead = compared && Array.isArray(compared.commits) && compared.commits.length === compared.total_commits ? new Set(compared.commits.map(c => String(c.sha))) : null
+  return agentReport({
+    events, red, errors: new Map(errors.map(e => [String(e.name), Number(e.n)])), seen, newest: seen.size ? Math.max(...seen.values()) : null,
+    pulls: pages.every(Array.isArray) ? pullsOf((pages as unknown[][]).flat()) : null, waiting: ahead, now, hours, project,
+  })
+}
+
+if (values.agents) try { console.log(await agents()) } catch (error) {
+  stop(`TrajectDB at ${base} could not be read: ${error instanceof Error ? error.message : 'failed'}`, 1)
+} else try {
   // the group is a hash of the request (12 hex characters), so it is safe in the query; runsOf checks the field it came from
   const group = requestGroup(request)!
   const [roots, live] = await Promise.all([query(`SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' AND attributes LIKE '%${group}%' ORDER BY start_time DESC`), liveCommit()])
