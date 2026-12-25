@@ -16,7 +16,7 @@ function ReadyLeadDetails({ detail }: { detail: ReadyCompany['details'] }) {
     <dt>Date</dt><dd>{detail?.event_date ? `${detail.event_date}${detail.day_verified ? '' : ' (unconfirmed)'}` : 'No date confirmed'}</dd>
     <dt>Contact</dt><dd className="break-words">{detail?.contact_name ? [detail.contact_name, detail.contact_title].filter(Boolean).join(' · ') : 'No contact named'}</dd>
     <dt>Email</dt><dd>{detail?.email_undeliverable ? "This address can't receive email" : detail?.email ? <>
-      <bdi className="[overflow-wrap:anywhere]">{detail.email}</bdi>{detail.company_inbox && ` (${SHARED_INBOX_LABEL})`}
+      <bdi className="[overflow-wrap:anywhere]">{detail.email}</bdi>{detail.company_inbox && ` (${SHARED_INBOX_LABEL})`}{detail.email_note && ` (${detail.email_note})`}
       {detail.email_routing_only && <span className="block">Mail server found, mailbox not checked</span>}
     </> : 'No eligible work email'}</dd>
   </dl>

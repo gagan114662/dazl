@@ -93,6 +93,7 @@ import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-sit
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
+import { findPaidWorkEmails } from '../people/paid-work-email.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
@@ -1511,6 +1512,9 @@ export interface RunDeps {
   // trace: records this run's model calls and verifier page fetches (lib/evals/capture.ts, DAZL_TRACE_CAPTURE); absent = no recording.
   trace?: import('../evals/trace.ts').TraceRecorder
   linkedinTransport?: import('../signals/linkedin-people.ts').LinkedInTransport   // a reviewed LinkedIn transport (#192); none by default, so nothing is requested
+  // The paid work-email lookup's own environment and fetch (lib/people/paid-work-email.ts). Never fetchImpl: a trace records that
+  // fetch's request bodies, and the lookup sends people's names.
+  clay?: Pick<import('../people/paid-work-email.ts').PaidEmailDeps, 'env' | 'fetchImpl'>
   first5?: boolean; autopilot?: typeof runAutopilot; sourceHttp?: import('../sources/types.ts').SafeGet; newsHttp?: import('../sources/types.ts').SafeGet; score?: boolean; ground?: boolean; providers?: Record<Vendor, Provider>; fetchImpl?: typeof fetch; freeSiteFetch?: typeof fetch; master?: Buffer; fetchPage?: PageFetcher; now?: Date; judge?: Judge | null; advancedWorker?: import('../advanced/index.ts').WorkerFetch; crawlGet?: import('../connectors/sitecrawl.ts').Get; memory?: import('../memory.ts').Memory | null; paidFallback?: boolean; creditEnrichment?: boolean; salesHiringGate?: typeof applySalesHiringGate; jobBudgetMs?: number; clock?: () => number }
 
 // A free-trial scan's charge for each TinyFish call on dazl's key (lib/billing/trial-budget.ts), set while that scan runs.
@@ -2055,7 +2059,7 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
   return rows.map(row => row.company)
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, clock = Date.now }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'clock'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, clay, clock = Date.now }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'clay' | 'clock'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const scanDb = sqliteDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
   // Preserve a known stop when only its report failed, especially an unknown
@@ -2538,6 +2542,17 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   } finally {
     if (routingPending) {
+      // Off by default. After the free website pass, before the mail check, so both kinds of address are checked the same way.
+      // A search that switched paid enrichment off, is a free first search or a company-first check, has its own money cap or may only
+      // call Claude never asks. This reads the saved budget, not deps.creditEnrichment, which an account with its own day or month limits
+      // also turns off: the lookup reserves on those limits itself (lib/people/clay.ts).
+      const limits = parseRunBudget(job.run_budget)
+      if (limits?.credit_enrichment !== false && !limits?.first5 && !hasCompanyFirstBudget(job.run_budget) && limits?.max_usd === undefined && !qaClaudeOnlyJob(job.run_budget)) try {
+        await findPaidWorkEmails(scanDb, job.user_id, job.id, { ...clay, alive: () => postFinishAliveStrict(db, job), allowed: (id, name, email) => {
+          const lead = byId.get(id)
+          return !!lead && !rules.personHeld(lead.company, lead.domain, name, email) && !rules.accountHold({ ...lead, email })
+        } })
+      } catch (error) { captureError(error, { source: 'worker', where: 'paid-work-email', tenantId: job.user_id, ref: job.id }) }
       await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
       endEnrichment(db, job.id, job.attempts)
     }

@@ -52,6 +52,10 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //   - PDL: DAZL_SCAN_PRICE_PDL_PROFILE_USD, default USD 0.28 per profile (the published Pro tier-1 monthly price,
 //     peopledatalabs.com/pricing/person), reserved for the full size asked for and settled to the profiles returned
 //     (PDL bills per profile returned; a 404 "no match" is not billed, docs.peopledatalabs.com "How Credits Work");
+//   - Clay: DAZL_SCAN_PRICE_CLAY_USD, default USD 0.25 per person looked up (lib/people/clay.ts). Clay bills its own credits and its
+//     API reports no charge per item; its Launch plan was USD 185 for 2,500 credits, and top-ups cost 50% more (university.clay.com,
+//     plans and billing, read 2026-12-25), so the default allows about two top-up credits a person. Set it to the routine's real cost;
+//     a person Clay answered about is settled at the reserved price, and one refused before the run started at 0;
 //   - the rendering service: DAZL_SCAN_PRICE_RENDER_USD, default USD 0.01 per render (Browserless cloud bills 1 unit
 //     per started 30 s at USD 0.0020 per overage unit, browserless.io/pricing; a render is cut at 35 s, so 2 units, and
 //     the default allows 5). A self-hosted renderer can set 0.
@@ -98,8 +102,8 @@ export function scanCapConfig(env: Env = process.env): CapConfig {
   return { ok: true, capCad, fxCadPerUsd, capUsd: Math.min(capCad / fxCadPerUsd, HARD_CAP_USD) }
 }
 
-export type SpendKind = 'llm.anthropic' | 'llm.anthropic.web_search' | 'llm.openai' | 'tinyfish.search' | 'tinyfish.fetch' | 'apollo.org' | 'apollo.people' | 'pdl.people' | 'render'
-export const SPEND_KINDS: readonly SpendKind[] = ['llm.anthropic', 'llm.anthropic.web_search', 'llm.openai', 'tinyfish.search', 'tinyfish.fetch', 'apollo.org', 'apollo.people', 'pdl.people', 'render']
+export type SpendKind = 'llm.anthropic' | 'llm.anthropic.web_search' | 'llm.openai' | 'tinyfish.search' | 'tinyfish.fetch' | 'apollo.org' | 'apollo.people' | 'pdl.people' | 'clay.lookup' | 'render'
+export const SPEND_KINDS: readonly SpendKind[] = ['llm.anthropic', 'llm.anthropic.web_search', 'llm.openai', 'tinyfish.search', 'tinyfish.fetch', 'apollo.org', 'apollo.people', 'pdl.people', 'clay.lookup', 'render']
 
 // TinyFish's documented free allowance per UTC day (see the header).
 export const TINYFISH_FREE_SEARCHES_PER_DAY = 12_000
@@ -110,6 +114,7 @@ const UNIT_PRICE_ENV: Record<Exclude<SpendKind, 'llm.anthropic' | 'llm.anthropic
   'apollo.org': ['DAZL_SCAN_PRICE_APOLLO_ORG_USD'],
   'apollo.people': ['DAZL_SCAN_PRICE_APOLLO_PEOPLE_USD'],
   'pdl.people': ['DAZL_SCAN_PRICE_PDL_PROFILE_USD'],
+  'clay.lookup': ['DAZL_SCAN_PRICE_CLAY_USD'],
   render: ['DAZL_SCAN_PRICE_RENDER_USD'],
 }
 // The documented list-price defaults (see the header). TinyFish has none: it is free inside its allowance, else unknown.
@@ -117,6 +122,7 @@ export const DEFAULT_UNIT_USD: Partial<Record<keyof typeof UNIT_PRICE_ENV, numbe
   'apollo.org': 0.2,
   'apollo.people': 0.2,
   'pdl.people': 0.28,
+  'clay.lookup': 0.25,
   render: 0.01,
 }
 // Listed USD per million tokens for every model the scan path requests by default (lib/llm/provider.ts configuredModel):
