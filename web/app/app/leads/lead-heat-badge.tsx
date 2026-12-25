@@ -12,8 +12,9 @@ export function LeadHeatBadge({lead, badgeOnly}:{lead:DiscoverStateLead; badgeOn
   return <span className="block whitespace-normal [overflow-wrap:anywhere] text-xs text-[var(--ink-2)]">{label}</span>
  }
  const cls='pill pill-mint mr-2 mb-2'
- // #2704: Ready at the shared inbox beside a named owner, said on the pill so nobody reads it as the owner's own address.
- const inbox=discoverOwnerInbox(lead)?` · ${SHARED_INBOX_LABEL}`:''
+ // #2704: Ready at the shared inbox beside a named owner, said on the card's pill so nobody reads it as the owner's own address.
+ // Card only: the list's fixed-width status cell already cuts a dated HOT pill, so a longer one there hides the words.
+ const inbox=badgeOnly&&discoverOwnerInbox(lead)?` · ${SHARED_INBOX_LABEL}`:''
  // Ready on the qualify step's grade alone, with no dated reason: said so, so nobody reads it as timely.
  if(heat==='READY'&&discoverProfileFit(lead))return <span data-testid="lead-profile-fit" className={cls}>{PROFILE_FIT_LABEL}{inbox}</span>
  return signal ? <a data-testid="lead-heat" className={cls+' underline'} href={signal.source_url} target="_blank" rel="noopener noreferrer nofollow">HOT · {signal.label} · {signal.date}{inbox}</a>
