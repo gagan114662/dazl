@@ -73,8 +73,8 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // (connector 'discover'); nothing is matched, ranked or inferred here. The person was chosen by the run for this seller's offer.
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
 // companyInbox: the email is the company's own published inbox (info@, hello@ ...), shown only when no named person's own address is
-// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address, and it never
-// makes the lead Ready or approvable (#2606: a shared inbox reaches a desk, not the person the draft greets).
+// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address, and it makes
+// the lead Ready or approvable only beside a named owner (discoverOwnerInbox, #2704; otherwise #2606: it reaches a desk, not a person).
 export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean; companyInbox?: boolean }
 export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 // Owner decision 2026-12-12: an address that does not spell the person's name is still theirs when the page prints it right
@@ -82,8 +82,9 @@ export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 // address that carries the name, and it is never a shared inbox.
 export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
 // Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
-// (info@, hello@, contact@ ...) is shown as the way to reach it when no named person's own address is published; since #2606 it is never
-// a Ready or approvable contact (discoverApprove, stateWith) and never a draft recipient (lib/outreach/service.ts). Stored under this label
+// (info@, hello@, contact@ ...) is shown as the way to reach it when no named person's own address is published; since #2606 it is a
+// Ready or approvable contact (discoverApprove, stateWith) and a draft recipient (lib/outreach/service.ts) only beside a named owner
+// (discoverOwnerInbox below, #2704), and never one an automatic sender writes to (lib/outreach/send-gate.ts). Stored under this label
 // only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
 // Owner ruling (#2251): a mailbox the site prints for two or more named people and in its footer is such an inbox too.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
@@ -348,7 +349,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
   if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
   const c = discoverContact(l)
   if (!c?.email && c?.otherAddress) return { ok: false, reason: `The published address does not carry this person's name, so it is not known to be theirs.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
-  if ((!c?.email && c?.sharedInbox) || c?.companyInbox) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
+  if ((!c?.email && c?.sharedInbox) || (c?.companyInbox && !discoverOwnerInbox(l))) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
   if (!c?.email) return { ok: false, reason: c?.person?.linkedin ? 'No email address is published for this lead. Reach them through their LinkedIn profile.' : 'No email address is published for this lead yet.' }
   if (!emailOnCompanySite(c.email.address, c.email.source, l.company_domain)) return { ok: false, reason: 'The address is not at the company\'s own domain and was not found on the company\'s own website, only on another site.' }
   // the server's own verdict on the address (lib/outreach/service.ts discoverRecipientRefusal), sent with the lead: a personal mailbox
@@ -403,6 +404,16 @@ export const gatekeeperTitle = (title: string | null | undefined): boolean =>
   /\b(?:assistant to|executive assistant|personal assistant|administrative assistant|office assistant|receptionist|front desk)\b|^(?:ea|pa)(?:\s+to\b|$)/i.test((title ?? '').trim())
 const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.enrichments) || gatekeeperTitle(discoverContact(lead)?.person?.title)
 export const discoverNotTheBuyer = notTheBuyer
+// Lead ruling 2026-12-25 (#2704, narrowing #2606): when the company's own site prints only a shared inbox and the search names the
+// owner - a person with a printed title whose buying role is confirmed, never an assistant - the lead is Ready at that inbox and the
+// card says "shared inbox". A person approves, writes and sends it; an automatic sender never does (lib/outreach/send-gate.ts).
+// "Only" holds when no other non-shared address was published (otherAddress). The rule reads the stored rows, never a place or industry.
+export const SHARED_INBOX_LABEL = 'shared inbox'
+export function discoverOwnerInbox(lead: Parameters<typeof discoverContact>[0]): string | null {
+  const c = discoverContact(lead)
+  if (!c?.companyInbox || !c.email || !c.person?.title || c.otherAddress) return null
+  return roleNotConfirmed(lead.enrichments) || gatekeeperTitle(c.person.title) ? null : c.email.address
+}
 /** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
 export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (!notTheBuyer(lead)) return null
@@ -422,7 +433,7 @@ function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState
   if (discoverRequestReply(l)) return 'ready_request'
   const contact = discoverContact(l)
   const address = contact?.email?.address
-  if (address && contact.person && !contact.companyInbox && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
+  if (address && contact.person && (!contact.companyInbox || discoverOwnerInbox(l) === address) && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
     const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isUsableEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
     const routed = routing === 'not_refused' ? verdict !== 'refused'

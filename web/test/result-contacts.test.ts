@@ -72,7 +72,7 @@ test('same-address restrictions remain effective for the buyer and for an older 
 })
 
 test('table and card keep the selected discovery buyer or company inbox when a different colleague was crawled', () => {
-  for (const [chosen, expected] of [[[inbox, direct], direct.value], [[inbox], email + ' (company inbox)']] as const) {
+  for (const [chosen, expected] of [[[inbox, direct], direct.value], [[inbox], email + ' (shared inbox)']] as const) {
     const lead = { ...discovery, enrichments: [...discovery.enrichments, ...chosen] }
     const summary = leadCardSummary(lead)
     assert.equal(resultContacts(lead).email, expected.split(' ')[0])
@@ -106,7 +106,7 @@ test('sourced shared inboxes survive discovery promotion and legacy site crawls,
   const promoted = { ...discovery, enrichments: [domain, { ...crawled, kind: 'company_route' }, inbox] }
   assert.equal(resultContacts(legacy).email, email)
   assert.equal(resultContacts(promoted).email, email)
-  assert.equal(leadCardSummary(promoted).contactNoPerson, email + ' (company inbox)')
+  assert.equal(leadCardSummary(promoted).contactNoPerson, email + ' (shared inbox)')
   for (const lead of [
     { ...promoted, recipient_refused: 'suppressed' },
     { ...promoted, enrichments: [domain, other, { ...inbox, suppressed: 1 }] },

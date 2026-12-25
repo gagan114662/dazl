@@ -26,7 +26,7 @@ const found: DiscoverResult = {
   stop: 'end_turn', model: 'claude-opus-5-5', note: null,
 }
 
-async function search(t: TestContext, vendors: string, budget: string | null = null, mail = true) {
+async function search(t: TestContext, vendors: string, budget: string | null = null, mail = true, answer = true) {
   t.mock.method(Date, 'now', () => now)
   t.mock.method(Resolver.prototype, 'resolveMx', async () => mail ? [{ exchange: 'aspmx.l.google.com', priority: 1 }] : [])
   const set = { SITECRAWL_ENABLED: '1', DAZL_PAID_VENDORS: vendors, PROSPEO_API_KEY: 'test-key' }
@@ -48,6 +48,7 @@ async function search(t: TestContext, vendors: string, budget: string | null = n
     fetchImpl: async (input, init) => {
       if (String(input) === 'https://api.prospeo.io/enrich-person') {
         asked++
+        if (!answer) return Response.json({ error: true, error_code: 'NO_MATCH' }, { status: 400 })
         return Response.json({ error: false, free_enrichment: false, person: { email: { status: 'VERIFIED', revealed: true, email: `dana.ruiz@${domain}` } } })
       }
       if (String(input) === 'https://api.anthropic.com/v1/messages' && init?.body && JSON.parse(String(init.body)).model === 'claude-haiku-5-5')
@@ -85,4 +86,9 @@ test('a search that switched paid enrichment off, or carries its own money cap, 
 test('a found address at a domain that takes no mail is not Ready', async t => {
   const r = await search(t, 'prospeo', null, false)
   assert.deepEqual([r.asked, r.state], [1, 'no_contact'])
+})
+
+test('a lookup that finds no one costs nothing and leaves the lead held', async t => {
+  const r = await search(t, 'prospeo', null, true, false)
+  assert.deepEqual([r.asked, r.state, r.spend], [1, 'no_contact', [{ status: 'settled', reserve_usd: 0.05, actual_usd: 0 }]])
 })

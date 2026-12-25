@@ -76,6 +76,18 @@ test('a named buyer held only for contact becomes Ready on a verified address at
   assert.doesNotMatch(ledger, /ruiz|dana|test-key/i)
 })
 
+test('#2704 the shared inbox beside a named owner stays the way in when the lookup finds nothing, and gives way to their own address', async t => {
+  for (const [answer, address] of [[found('dana.ruiz@northwind.example'), 'dana.ruiz@northwind.example'], [{ error: true, error_code: 'NO_MATCH' }, 'info@northwind.example']] as const) {
+    const { db, job, lead, states } = setup(t)
+    const id = lead('northwind.example', { inbox: true })
+    await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: answer } }).fetchImpl })
+    routed(db, id, 'northwind.example')
+    assert.equal((await states())[id], 'ready_email')
+    const enrichments = db.prepare('SELECT * FROM lead_enrichments WHERE lead_id = ?').all(id) as never[]
+    assert.equal(discoverContact({ source_kind: 'discover', company_domain: 'northwind.example', enrichments })?.email?.address, address)
+  }
+})
+
 test('off by default: no vendor named, or no key, asks nothing', async t => {
   const { db, job, lead } = setup(t)
   lead('northwind.example')
