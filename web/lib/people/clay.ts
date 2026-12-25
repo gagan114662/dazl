@@ -32,7 +32,7 @@ export async function clayWorkEmails(people: ClayPerson[], key: string, o: ClayO
   let stopped: ClayStop | null = null
   while (holds.length < Math.min(people.length, 100)) {
     try { holds.push(await reserveScanSpend('clay.lookup', () => unitCostUsd('clay.lookup', 1))) } catch (e) {
-      if (!(e instanceof SpendRefused)) { await Promise.all(holds.map(h => h?.settle(0))); throw e }
+      if (!(e instanceof SpendRefused)) { await giveBack(holds); throw e }
       stopped = 'spend_refused'
       break
     }
@@ -41,12 +41,18 @@ export async function clayWorkEmails(people: ClayPerson[], key: string, o: ClayO
   const asked = people.slice(0, holds.length)
   const answer = await run(asked, key, o)
   if (answer.status === 'stop') {
-    await Promise.all(holds.map(h => h?.settle(0)))
+    await giveBack(holds)
     return { sent: 0, stopped: answer.why, answers: [] }
   }
-  await Promise.all(answer.answers.map((a, i) => a.status === 'uncertain' ? holds[i]?.uncertain() : holds[i]?.settle(holds[i]!.usd)))
+  for (const [i, a] of answer.answers.entries()) {
+    const hold = holds[i]
+    if (a.status === 'uncertain') hold?.uncertain()
+    else if (hold) await hold.settle(hold.usd)
+  }
   return { sent: asked.length, stopped, answers: answer.answers }
 }
+
+async function giveBack(holds: Hold[]): Promise<void> { for (const hold of holds) await hold?.settle(0) }
 
 async function run(people: ClayPerson[], key: string, o: ClayOptions): Promise<{ status: 'stop'; why: ClayStop } | { status: 'sent'; answers: ClayAnswer[] }> {
   const fetchImpl = o.fetchImpl ?? fetch
