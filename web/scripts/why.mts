@@ -3,11 +3,11 @@
 //   npm run why -- "<search>"                another recorded search, worded as it was run
 //   npm run why -- --release <commit>        an earlier release
 // Run it where TrajectDB is. TRAJECTDB_URL (default http://127.0.0.1:4318) and TRAJECTDB_KEY_FILE as for traces-to-trajectdb.mts;
-// DAZL_HEALTH_URL is where the live commit is read. Exit status 1 when TrajectDB could not be read or holds no run of the search.
+// DAZL_HEALTH_URL is where the live commit is read. It ends with the next step the loop in AGENTS.md asks for. Exit status 1 when TrajectDB could not be read or holds no run of the search.
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { requestGroup } from '../lib/evals/trajectdb.ts'
-import { reasonsOf, releasesOf, runsOf, whyReport, type SpanRow } from '../lib/evals/why.ts'
+import { reasonsOf, releasesOf, runsOf, whyReport, withoutRise, type SpanRow } from '../lib/evals/why.ts'
 
 const stop = (message: string, code: number): never => { console.error(message); process.exit(code) }
 const usage = 'usage: npm run why -- ["<search>"] [--release <commit>]'
@@ -21,16 +21,16 @@ const request = positionals[0]?.trim() || loop.requests[0]
 
 const base = (process.env.TRAJECTDB_URL || 'http://127.0.0.1:4318').replace(/\/$/, '')
 const key = process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : ''
-const LIMIT = 10_000
-async function query(sql: string): Promise<SpanRow[]> {
+const LIMIT = 10_000, NEWEST = 1_000
+async function query(sql: string, limit = LIMIT): Promise<SpanRow[]> {
   const response = await fetch(`${base}/api/v1/query`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ query: `${sql} LIMIT ${LIMIT}` }), signal: AbortSignal.timeout(120_000),
+    body: JSON.stringify({ query: `${sql} LIMIT ${limit}` }), signal: AbortSignal.timeout(120_000),
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const rows = (await response.json() as { rows?: SpanRow[] }).rows
   if (!Array.isArray(rows)) throw new Error('no rows in its answer')
-  if (rows.length >= LIMIT) throw new Error('more rows than one read holds')
+  if (limit === LIMIT && rows.length >= limit) throw new Error('more rows than one read holds')
   return rows
 }
 async function liveCommit(): Promise<string | null> {
@@ -42,13 +42,14 @@ async function liveCommit(): Promise<string | null> {
 }
 
 try {
-  const [roots, live] = await Promise.all([query("SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' ORDER BY start_time DESC"), liveCommit()])
-  const { now, before } = releasesOf(runsOf(roots, requestGroup(request)!), asked)
+  const [roots, live] = await Promise.all([query("SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' ORDER BY start_time DESC", NEWEST), liveCommit()])
+  const runs = runsOf(roots, requestGroup(request)!)
+  const { now, before } = releasesOf(runs, asked)
   // the id comes from the store: only one shaped as a trace id goes into the query
   const trace = now[0]?.trace
   const rows = trace && /^[0-9a-f]{32}$/.test(trace)
     ? await query(`SELECT trace_id, name, attributes FROM spans WHERE trace_id = '${trace}' AND name IN ('lead.decision', 'lead.readiness')`) : []
-  console.log(whyReport(request, now, before, reasonsOf(rows), live))
+  console.log(whyReport(request, now, before, reasonsOf(rows), live, asked ? 0 : withoutRise(runs)))
   if (!now.length) process.exitCode = 1
 } catch (error) {
   stop(`TrajectDB at ${base} could not be read: ${error instanceof Error ? error.message : 'failed'}`, 1)

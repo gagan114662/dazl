@@ -7,7 +7,7 @@ These rules apply to changes anywhere in this repository. Read `docs/NEVER-AGAIN
 ## The loop
 
 1. Run both searches on the live release: "Dental clinics in Oakville" and "Series A SaaS companies in Toronto that are hiring".
-2. Run `npm run why` in `web/` (add the search in quotes for the second one) and paste its output into the issue: it reads TrajectDB and shows where companies are lost, why each lead is not Ready, and the change since the last release. Query TrajectDB for anything it does not show, such as the slowest and most-failing steps.
+2. Run `npm run why` in `web/` (add the search in quotes for the second one) and paste its output into the issue: it reads TrajectDB and shows where companies are lost, why each lead is not Ready, the change since the last release, and the next step. Follow that step, including when it says to stop. Query TrajectDB for anything it does not show, such as the slowest and most-failing steps.
 3. Pick the single biggest loss. Post the query, the counts and three trace IDs.
 4. Before coding, write: "This change should move [score] from X to Y."
 5. Make one small fix, test it, deploy it and rerun both searches.
