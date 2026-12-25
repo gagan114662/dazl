@@ -12,14 +12,14 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 - **First mate (lead agent):** runs live scans with the test key, merges, deploys, checks live and closes the issue. Never for a
   change it wrote itself: a crewmate that did not touch it does that.
 - **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the first mate merge rights.
-  Billing, database changes, mail to real people, deleting data and spending still come to the owner first.
+  Billing, database changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first.
 
 ## The scoreboard is the definition of better
 
 `scoreboard/searches.json` holds fixed searches. `web/scripts/scoreboard.mts` runs them through the real pipeline (TinyFish required; one total budget, SCOREBOARD_MAX_USD_TOTAL, default $3; budget-stopped searches reported INCOMPLETE; results gitignored)
 and counts QUALIFIED leads (verified + dated within 90 days + ICP fit >= 4/5 + email or phone), see
 `web/lib/scan/scoreboard.ts`. A change that touches lead finding must report scoreboard numbers before and after
-(reviewer runs them with the test key). Merge rule: qualified leads go up, or hold for a pure fix.
+(the first mate runs them with the test key, within the task's spend limit). Merge rule: qualified leads go up, or hold for a pure fix.
 
     cd web && SCOREBOARD_ANTHROPIC_KEY=... TINYFISH_API_KEY=... SCOREBOARD_MAX_USD_TOTAL=3 node --experimental-strip-types scripts/scoreboard.mts
 
@@ -50,7 +50,7 @@ ready to start:
    that needs a new migration claims the next number from a single shared counter before starting, not after;
    a second lane needing one waits for the first to land. This is what broke #513 against #564 — two lanes each
    picked a migration number without checking the other.
-4. **The verify gate stays full, per lane.** Council review and CI green on the exact head, same as any other
+4. **The verify gate stays full, per lane.** The review `AGENTS.md` requires and CI green on the exact head, same as any other
    change. Parallel lanes never skip or shorten review to go faster.
 5. **Show the graph, not just the queue.** When `docs/STATUS.md` is updated, state which items are running in
    parallel right now, which are blocked on what, and which are serialized behind a migration claim — not only
@@ -87,8 +87,8 @@ Builder runs on Sonnet for code, Haiku for small chores; Opus only on request. A
 
 Changes to the evidence verifier, grading/scoring rules, product policy, spend guards or privacy are design items.
 The scheduled builder (Sonnet) writes a design note in `docs/design/<topic>.md`, opens a "DESIGN:" PR, marks the item
-"needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements;
-The crew reviews as usual.
+"needs design" in STATUS.md and moves on. The owner decides what `AGENTS.md` keeps for the owner; the first mate decides the rest;
+the crew reviews as usual.
 
 ## Closing issues
 

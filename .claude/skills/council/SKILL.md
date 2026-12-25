@@ -82,5 +82,5 @@ Rounds: 2
 Fixed: R1-2 (unreadable play fell back to the global offer), R2-1 (missing negative test). Declined: R3-4 (style).
 ```
 
-If a reviewer gives no score, write `no score`; never invent one. If the PR is open, edit the description rather
-than posting a comment. If there is no PR, put the same result in your reply.
+If a reviewer gives no score, write `no score`; never invent one. When the lead agent ran the review, post the
+result as its own PR comment, not in text the builder also edits. If there is no PR, put the same result in your reply.
