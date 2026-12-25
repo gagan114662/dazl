@@ -66,7 +66,7 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     searched: await ids(scan, `SELECT DISTINCT user_id AS id FROM scan_jobs WHERE ${SEARCH}`),
     search_finished: await ids(scan, `SELECT DISTINCT user_id AS id FROM scan_jobs WHERE ${SEARCH} AND status = 'done'`),
     got_leads: await ids(scan, `SELECT DISTINCT j.user_id AS id FROM scan_jobs j WHERE ${SEARCH} AND EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id AND l.quarantined_at IS NULL)`),
-    mailbox: new Set([...await ids(scan, 'SELECT tenant_id AS id FROM gmail_accounts'), ...await ids(app, 'SELECT DISTINCT tenant_id AS id FROM mailbox_connections')]),
+    mailbox: new Set([...await ids(scan, 'SELECT tenant_id AS id FROM gmail_accounts'), ...await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM mailbox_connections'), ...await ids(app, 'SELECT DISTINCT tenant_id AS id FROM mailbox_connections')]),
     drafted: await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0'),
     approved: await ids(scan, "SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0 AND (approved_hash IS NOT NULL OR status IN ('approved', 'sending', 'sent', 'uncertain'))"),
     sent: await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0 AND sent_at IS NOT NULL'),
@@ -85,7 +85,7 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     days: o.days, accounts: customers.length, unconfirmed: users.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
     testListLoaded: (env.DAZL_CHATGPT_TEST_USERS ?? '').split(',').some(id => chatgptTestUser(id.trim(), env)),
     failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who),
-    heldEmails: tally(await scan.all("SELECT tenant_id AS id, coalesce(error, hold_reason, status) AS reason FROM outreach_messages WHERE test = 0 AND sent_at IS NULL AND status <> 'sent' AND created_at >= ? AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status = 'uncertain')", [since]), who),
+    heldEmails: tally(await scan.all("SELECT tenant_id AS id, CASE WHEN status = 'skipped' THEN coalesce(error, 'skipped') ELSE coalesce(error, hold_reason, status) END AS reason FROM outreach_messages WHERE test = 0 AND sent_at IS NULL AND status <> 'sent' AND created_at >= ? AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status = 'uncertain')", [since]), who),
   }
 }
 
@@ -108,7 +108,7 @@ export function customerReport(c: Customers): string {
   const next = c.waitingList ? 'Owner decision: new customers cannot search until searches run on API keys (#2491). No fix after sign-up reaches a customer before that.'
     : c.accounts === 0 ? 'No customer yet. Invite one person and watch them go from sign-up to a sent email.'
     : c.accounts < FEW ? `Only ${c.accounts} customers, too few to rank. Ask the ones who stopped what stopped them, and fix that first.`
-    : !stuck || !after ? 'Every customer got a reply. Take the next step from `npm run why`.'
+    : !stuck || !after ? 'Every customer got a reply. Bring in more customers.'
     : `Find why ${c.stopped[stuck]} of ${c.accounts} customers never ${after === 'mailbox' ? 'connected a mailbox' : SAID[after].replace(/^have /, 'had ')}, and fix that one step.`
   lines.push('', `Next: ${next}`)
   return lines.join('\n')

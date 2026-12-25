@@ -128,6 +128,17 @@ test('a bounce is not a reply, and a sent email is not one that did not go out',
   assert.deepEqual([...c.heldEmails], [['gmail_reconnect_needed', 1]], 'the latest error, not the old hold')
 })
 
+test('a mailbox saved in either store counts, and a draft the customer skipped is not blamed on its old hold', async () => {
+  const connect = (raw: Database.Database, id: string) => raw.prepare("INSERT INTO mailbox_connections (id, tenant_id, provider, created_at, updated_at) VALUES (?, ?, 'outlook', '2026-01-01', '2026-01-01')").run(id, id)
+  const app = store(), scan = store()
+  for (const s of [app, scan]) { s.user('a'); s.user('b') }
+  connect(scan.raw, 'a'); connect(app.raw, 'b')
+  scan.mail('a', scan.found('a'), { status: 'skipped', hold: 'warmup_manual' })
+  const c = await readCustomers(sqliteDb(app.raw), sqliteDb(scan.raw), { now: NOW, days: 30, env: {} })
+  assert.equal(c.reached.mailbox, 2)
+  assert.deepEqual([...c.heldEmails], [['skipped', 1]])
+})
+
 test('a teammate who accepted an invitation is not a customer lost', async () => {
   const s = store()
   s.user('founder'); s.user('mate'); s.found('founder')

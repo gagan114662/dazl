@@ -16,6 +16,6 @@ try {
   console.log(customerReport(await readCustomers(app, scan, { now: Math.floor(Date.now() / 1000), days })))
   process.exit(0)
 } catch {
-  console.error('Customer report unavailable. Check that DB_PATH is the live store and that its release has migrated it.')
+  console.error('Customer report unavailable. Check that DB_PATH (and DATABASE_URL, if set) is the live store and that its release has migrated it.')
   process.exit(1)
 }
