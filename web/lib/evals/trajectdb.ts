@@ -6,7 +6,7 @@
 // prompt, reply, lead, contact, company name or tenant id is copied, whatever the stored span holds. The request is never
 // copied: redaction (capture.ts) learns names only from model replies and saved leads, so a name in the request of a search that
 // failed early is still in it. The root span carries an id derived from the request instead, so the runs of one request can be
-// grouped.
+// grouped. A lead decision carries even the host only as a hash (hostHash).
 // Each accepted lead adds a lead.readiness row (Ready or not, its route, whether it is dated, why not Ready), and the root carries the
 // search's six scores (searchScores), so TrajectDB shows where a search loses companies: proposed -> accepted -> named -> reachable -> Ready.
 import { createHash } from 'node:crypto'
@@ -30,6 +30,10 @@ const int = (v: unknown): number | null => typeof v === 'number' && Number.isSaf
 // A value that is one of the code's own words (a stage, a reason, a proof state), never free text.
 const code = (v: unknown): string | null => typeof v === 'string' && /^[a-z][a-z0-9_.:-]{0,79}$/.test(v) ? v : null
 const host = (v: unknown): string | null => { try { return typeof v === 'string' ? new URL(v).hostname.toLowerCase() || null : null } catch { return null } }
+// A lead decision names a company by its website, so it carries the host only as this hash: the same host gives the same value in
+// every search and release, so decisions can be grouped by company, and the address is never stored. It is unkeyed: it keeps the
+// address from a reader of the store, but anyone who guesses a host can confirm it.
+const hostHash = (v: unknown): string | null => { const h = host(v); return h ? hex(`dazl.host:${h}`, 16) : null }
 // Runtime errors whose words are fixed by the platform; any other free-text error is copied only as `error`.
 const PLATFORM_ERRORS = /^(fetch failed|the operation was aborted( due to timeout)?|this operation was aborted|terminated)$/i
 const errorCode = (e: string): string => code(e) ?? (PLATFORM_ERRORS.test(e) ? e.toLowerCase().replace(/ /g, '_') : 'error')
@@ -82,7 +86,7 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 
 // The spans of one stored trace. Ids are derived from the stored trace's id, so copying the same row again replaces its earlier copy.
 // The fate of each company a search looked at, from its run report (lib/scan/run-report.ts): `verified`, `review:<reason>`,
-// `dropped:<reason>`. Copied as the website's host, the decision and the reason's own code; never a name or free text.
+// `dropped:<reason>`. Copied as a hash of the website's host, the decision and the reason's own code; never a name, address or free text.
 export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
   const traceId = traceIdOf(t.id), rootId = hex(`${t.id}:root`, 16)
   // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
@@ -96,7 +100,7 @@ export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate
     const [kind, ...rest] = String(d.fate ?? '').split(':')
     return {
       traceId, spanId: hex(`${t.id}:${d.id}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
-      attributes: attrs({ 'url.domain': host(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
+      attributes: attrs({ 'dazl.host_hash': hostHash(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
         'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : undefined, 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
       status: { code: 1 },
     }

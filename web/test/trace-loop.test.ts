@@ -10,6 +10,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -111,7 +112,8 @@ test('each accepted lead is one lead.readiness row with its route, date and the 
     const parent = decisions.get(r.parentSpanId!)
     assert.ok(parent, 'its parent is a lead decision')
     assert.equal(attr(parent, 'dazl.decision'), 'accepted')
-    assert.equal(attr(parent, 'url.domain'), attr(r, 'url.domain'))
+    // A decision carries its host only as a hash (#2703, owned by trace-lead-decisions.test.ts), worked out here from the row's host.
+    assert.equal(attr(parent, 'dazl.host_hash'), createHash('sha256').update(`dazl.host:${attr(r, 'url.domain')}`).digest('hex').slice(0, 16))
   }
   // Ready is the product's own count: the one the Leads header shows for this search.
   assert.equal(readinessRows(spans).filter(r => r.ready).length, (await discoverJobCounts(sqliteDb(db), T, J))?.ready)

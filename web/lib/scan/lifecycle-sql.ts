@@ -1,9 +1,17 @@
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { SETTLE_FREE_ORPHANS_STALE_SQL, STALE_SCANS_SQL } from './free-orphans.ts'
+import { STALLED } from './scan-outcome.ts'
 
 export const CLAIMED_JOB_COLUMNS = 'id, user_id, business_name, industry, location, attempts, query, icp, sources, funded_by, watch_id, csv_domain, run_budget, spend_reserved_usd'
 export const OWNED_ATTEMPT = "id = ? AND user_id = ? AND status = 'running' AND attempts = ?"
 export const RENEW_OWNED_ATTEMPT = `UPDATE scan_jobs SET claimed_at = ? WHERE ${OWNED_ATTEMPT}`
+// #2706: the attempt ends its own search that made no progress (lib/scan/runner.ts assertOwned) the way a person's stop does
+// (lib/scan/store.ts cancelJob): with any lead saved it is done and keeps them, with none it failed. Params: finished_at, enrich_finished_at, fence.
+export const STOP_STALLED_ATTEMPT = `UPDATE scan_jobs
+  SET status = CASE WHEN EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = scan_jobs.id) THEN 'done' ELSE 'failed' END,
+      error = '${STALLED}', claimed_at = NULL, finished_at = ?,
+      enrich_finished_at = CASE WHEN enrich_started_at IS NOT NULL AND enrich_finished_at IS NULL THEN ? ELSE enrich_finished_at END
+  WHERE ${OWNED_ATTEMPT}`
 
 // A reservation from any attempt may have been billed. Do not claim or retry the job by only checking the latest attempt.
 export const RESERVED_SCAN_CALL = "EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'reserved')"
