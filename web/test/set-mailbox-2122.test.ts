@@ -102,6 +102,21 @@ test('#2122 the operator command saves nothing and records nothing when a check 
   assert.equal(saved(raw).n, 1)
 })
 
+// The bug this guards: the save commits before the audit write, so a refused audit write read as a failed connect
+// while the mailbox was in fact connected.
+test('#2122 an audit write refused after the save tells the operator which mailbox stays connected', async () => {
+  process.env.DAZL_MASTER_KEY = MASTER.toString('base64')
+  const raw = store(), db = sqliteDb(raw), s = servers()
+  raw.exec("CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT, 'audit write refused'); END")
+  const error = await operatorConnectMailbox(db, { workspace: 'A', operator: 'Pat Operator', body: { ...BODY } }, s.deps).then(() => null, (e: unknown) => e)
+  assert.ok(error instanceof Error)
+  const row = raw.prepare("SELECT id FROM mailbox_connections WHERE tenant_id = 'A'").get() as { id: string }
+  assert.equal(error.message, `mailbox ${row.id} is connected, but its credential.saved audit event was not recorded: audit write refused`)
+  assert.equal((await loadSmtpMailbox(db, 'A', row.id, MASTER))?.password, CLEAN)
+  assert.deepEqual(events(raw), [])
+  for (const secret of [SHOWN, CLEAN]) assert.ok(!error.message.includes(secret))
+})
+
 test('#2122 the command reads the app password from stdin and prints it nowhere, refused or not', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'set-mailbox-2122-'))
   try {

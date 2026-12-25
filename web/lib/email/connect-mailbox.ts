@@ -72,10 +72,15 @@ export async function connectMailbox(db: Db, workspaceId: string, body: unknown,
 // The operator command on the host, for a workspace whose owner cannot type the app password into Settings. The
 // workspace must exist; the save is recorded in its audit trail as the route records it, with the operator as a
 // support actor instead of a signed-in member. Unlike the route, a failed audit write fails the command: the operator
-// is there to see it, and the mailbox stays connected.
+// is there to see it. The save has already committed by then, so the error names the mailbox that stays connected.
 export async function operatorConnectMailbox(db: Db, o: { workspace: string; operator: string; body: Record<string, unknown> }, deps: ConnectDeps = {}): Promise<ConnectResult> {
   if (!await db.get('SELECT 1 AS found FROM organizations WHERE id = ?', [o.workspace])) return { ok: false, status: 404, body: { error: 'No such workspace' } }
   const r = await connectMailbox(db, o.workspace, o.body, deps)
-  if (r.ok) await record(db, { tenantId: o.workspace, actorId: `op:${o.operator}`, actorKind: 'support', action: 'credential.saved', resourceType: 'smtp', resourceId: r.id })
+  if (!r.ok) return r
+  try {
+    await record(db, { tenantId: o.workspace, actorId: `op:${o.operator}`, actorKind: 'support', action: 'credential.saved', resourceType: 'smtp', resourceId: r.id })
+  } catch (e) {
+    throw new Error(`mailbox ${r.id} is connected, but its credential.saved audit event was not recorded: ${e instanceof Error ? e.message : 'unknown error'}`)
+  }
   return r
 }
