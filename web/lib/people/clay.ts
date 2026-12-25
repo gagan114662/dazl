@@ -6,8 +6,7 @@ import { reserveScanSpend, unitCostUsd } from '../scan/spend-cap.ts'
 
 const CLAY_API = 'https://api.clay.com/public/v0'
 export const CLAY_ROUTINE = 'function:t_0tqiktzTADnRzny5QpK'
-// The routine's own input and output names, as the owner's Clay workspace defines them.
-export const CLAY_INPUTS = { name: 'Full Name', domain: 'Company Domain', company: 'Company Name' } as const
+// The routine's own output name, as the owner's Clay workspace defines it.
 export const CLAY_WORK_EMAIL = 'Work Email'
 // Clay allows 300 requests a minute per workspace (developers.clay.com, rate limits). A run still unfinished after WAIT_MS keeps its
 // claims: whatever it finds later is not read, and those leads are not looked up again.
@@ -52,8 +51,8 @@ export async function clayWorkEmails(people: ClayPerson[], key: string, o: ClayO
 async function run(people: ClayPerson[], key: string, o: ClayOptions): Promise<{ status: 'stop'; why: ClayStop } | { status: 'sent'; answers: ClayAnswer[] }> {
   const fetchImpl = o.fetchImpl ?? fetch
   const unknown = (): { status: 'sent'; answers: ClayAnswer[] } => ({ status: 'sent', answers: people.map(() => ({ status: 'uncertain' })) })
-  // Item ids are positions, so no internal id leaves dazl.
-  const items = people.map((p, i) => ({ id: `lead-${i + 1}`, inputs: { [CLAY_INPUTS.name]: p.name, [CLAY_INPUTS.domain]: p.domain, [CLAY_INPUTS.company]: p.company } }))
+  // Item ids are positions, so no internal id leaves dazl. The input names are the routine's own.
+  const items = people.map((p, i) => ({ id: `lead-${i + 1}`, inputs: { 'Full Name': p.name, 'Company Domain': p.domain, 'Company Name': p.company } }))
   let runId: unknown
   try {
     const res = await fetchImpl(`${CLAY_API}/routines/${CLAY_ROUTINE}/run`, {

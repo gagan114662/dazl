@@ -46,7 +46,7 @@ async function search(t: TestContext, env: Record<string, string>, budget: strin
   const job = claimKeyedJob(db, id)
   assert.ok(job)
   let asked = 0, runFetchSawClay = false
-  const clay = (async (input: string, init: RequestInit = {}) => {
+  const clay = (async (_input: string, init: RequestInit = {}) => {
     if (init.method === 'POST') {
       asked += JSON.parse(String(init.body)).items.length
       return Response.json({ routine_run_id: 'run-1', status: 'in_progress' }, { status: 202 })
