@@ -30,19 +30,23 @@ const ENV = { CLAY_API_KEY: 'test-key', DAZL_CLAY_LOOKUP: '1', DAZL_CHATGPT_TEST
 const RUN = 'https://api.clay.com/public/v0/routines/function:t_0tqiktzTADnRzny5QpK/run'
 const RESULTS = 'https://api.clay.com/public/v0/routines/run/run-1/results?limit=100'
 const SAID = 'found by lookup, not on their website'
-type Opts = { person?: string; label?: string; grade?: string; inbox?: boolean; fit?: number; email?: string }
+type Opts = { person?: string; label?: string; grade?: string; inbox?: boolean; fit?: number; email?: string; job?: string }
 
 function setup(t: TestContext) {
   const db = new Database(':memory:')
   t.after(() => db.close())
   migrateAllSqlite(db)
-  const job = createJob(db, T, { business_name: 'Seller', industry: 'Dental supplies', location: 'Toronto' })
-  db.prepare("UPDATE scan_jobs SET attempts = 1, status = 'running' WHERE id = ?").run(job)
+  const newJob = () => {
+    const id = createJob(db, T, { business_name: 'Seller', industry: 'Dental supplies', location: 'Toronto' })
+    db.prepare("UPDATE scan_jobs SET attempts = 1, status = 'running' WHERE id = ?").run(id)
+    return id
+  }
+  const job = newJob()
   let n = 0
   const lead = (host: string, o: Opts = {}) => {
     const id = (++n).toString(16).padStart(24, '0')
     db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, source_url, signal, source_kind, fit, confidence)
-      VALUES (?, ?, ?, ?, ?, 'Runs a family dental practice with three chairs', 'discover', ?, 90)`).run(id, job, host, host, `https://${host}/`, o.fit ?? 4)
+      VALUES (?, ?, ?, ?, ?, 'Runs a family dental practice with three chairs', 'discover', ?, 90)`).run(id, o.job ?? job, host, host, `https://${host}/`, o.fit ?? 4)
     const add = (kind: string, value: string, label: string | null, path = '') => addEnrichment(db, T, id, { connector: 'discover', kind, value, label, confidence: null, source_url: `https://${host}/${path}`, source_date: '2026-12-25', retrieved_at: NOW })
     add('person', o.person ?? 'Dana Ruiz, Practice Owner', o.label ?? 'named on a public page', 'team')
     add('qualification', o.grade ?? 'MATCH 90/100: a family dental practice with three chairs', null)
@@ -54,7 +58,7 @@ function setup(t: TestContext) {
   const emails = () => (db.prepare("SELECT lead_id, value FROM lead_enrichments WHERE label = ? ORDER BY lead_id").all(PROVIDER_EMAIL_LABEL) as { lead_id: string; value: string }[])
   const claims = () => db.prepare('SELECT lookup, status FROM connector_claims WHERE connector = ? ORDER BY lookup').all(CLAY) as { lookup: string; status: string }[]
   const rows = (id: string) => db.prepare('SELECT * FROM lead_enrichments WHERE lead_id = ?').all(id) as never[]
-  return { db, job, lead, states, emails, claims, rows }
+  return { db, job, newJob, lead, states, emails, claims, rows }
 }
 
 // what lib/people/published-mail-routing.ts records for a domain; catch_all is what a mailbox check records for a domain taking any address
@@ -196,15 +200,26 @@ test('at most 40 a search, across its attempts, and the best fits first', async 
   assert.equal(c.sent().length, 40)
 })
 
-test('at most 200 a day across every workspace; lookups older than a day do not count', async t => {
+test('at most 80 a day across every workspace; lookups older than a day do not count', async t => {
   const { db, job, lead, claims } = setup(t)
   for (let i = 0; i < 8; i++) lead(`c${i}.example`)
   const claim = db.prepare("INSERT INTO connector_claims (tenant_id, connector, scan_job_id, lookup, status, claimed_at) VALUES ('other', ?, 'x', ?, 'ok', ?)")
-  for (let i = 0; i < 195; i++) claim.run(CLAY, `work_email lead:today${i}`, NOW - 3_600)
+  for (let i = 0; i < 75; i++) claim.run(CLAY, `work_email lead:today${i}`, NOW - 3_600)
   for (let i = 0; i < 300; i++) claim.run(CLAY, `work_email lead:old${i}`, NOW - 86_400 - 60)
   const c = clay({})
   assert.deepEqual(await findPaidWorkEmails(sqliteDb(db), T, job, c.deps()), sum({ held: 8, asked: 5, none: 5, over_cap: 3 }))
   assert.equal(claims().filter(r => r.lookup.includes('00000')).length, 5)
+})
+
+test('a day holds two full searches of 40; a third search that day asks nobody', async t => {
+  const { db, job, newJob, lead } = setup(t)
+  const jobs = [job, newJob(), newJob()]
+  jobs.forEach((j, n) => { for (let i = 0; i < 45; i++) lead(`s${n}c${i}.example`, { job: j }) })
+  const c = clay({})
+  const full = sum({ held: 45, asked: 40, none: 40, over_cap: 5 })
+  for (const [j, want] of [[jobs[0], full], [jobs[1], full], [jobs[2], sum({ held: 45, over_cap: 45 })]] as const)
+    assert.deepEqual(await findPaidWorkEmails(sqliteDb(db), T, j, c.deps()), want)
+  assert.equal(c.sent().length, 80)
 })
 
 test('never twice for one lead, and a failed or unfinished answer is held as possibly charged', async t => {
