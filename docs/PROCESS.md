@@ -7,8 +7,8 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 - **Builder (Claude):** writes code on branches, never on `main`. One focused change per branch. Every branch
   message states: what changed, exact claims, what is NOT verified, and how to test it.
 - **Reviewer (the crew):** fresh agents that wrote none of the change, started by the first mate. They read every diff, run the
-  tests and try to break it. Their approval of the exact head SHA is the merge gate (there is no GitHub branch rule on `main`
-  since 2026-10-26; the gate is this process). `AGENTS.md`, "Shipping without waiting", has the steps.
+  tests and try to break it. Their approval of the exact head SHA is the merge gate (GitHub also blocks
+  a merge to `main` without a pull request and green required checks, but it cannot tell who reviewed). `AGENTS.md`, "Shipping without waiting", has the steps.
 - **First mate (lead agent):** runs live scans with the test key, merges, deploys, checks live and closes the issue. Never for a
   change it wrote itself: a crewmate that did not touch it does that.
 - **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the first mate merge rights.
@@ -32,7 +32,7 @@ The v1 score does not yet prove buyer need, that the contact is the right decisi
    the builder fixes them on the same branch before starting anything new.
 3. The first mate starts the review and merges (`AGENTS.md`). **Branches must not edit `docs/`** — no `docs/STATUS.md`,
    no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; the first mate
-   writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after the merge. (2026-11-13: every branch
+   updates `docs/STATUS.md` and `docs/DECISIONS.md` in one small docs PR per batch. (2026-11-13: every branch
    appending to STATUS.md re-conflicted every other branch, costing ~90 min of CI per re-merge.)
 
 ## Parallel work (task graph, not a flat queue)

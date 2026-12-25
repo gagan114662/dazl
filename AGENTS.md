@@ -23,7 +23,8 @@ Report to the owner only: a before/after score table, the biggest remaining loss
 **Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives a job to Instinct (or Hermes-PC), including host and setup tasks, it is the lead agent's. The owner's decisions stay the owner's: the list below replaces the 2026-11-12 delegation.
 
 - **Builder:** the agent that wrote the change. Before filing it runs one reviewer (`sol-loop`); that is preparation, not approval, so the full council runs once, not twice. It never approves, merges or deploys its own work.
-- **Lead agent:** the first mate in Infinitary, the agent the owner talks to. It starts the review that counts, merges, deploys, checks live, closes the issue, and writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after a merge.
+- **Lead agent:** the first mate in Infinitary, the agent the owner talks to. It starts the review that counts, merges, deploys, checks live, closes the issue, and keeps `docs/STATUS.md` and `docs/DECISIONS.md` current in one small docs PR per batch.
+- **`main` takes only pull requests** with every required check green, for everyone (owner, 2026-12-25). Never push to it, and never ask for the rule to be switched off to get a merge through. If `full-suite` is missing, mark the PR ready for review or add `ready-to-merge`.
 - **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review and the merge to a crewmate that did not touch it.
 
 Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies, and an owner's hold or freeze stops merges, deploys and paid checks.
