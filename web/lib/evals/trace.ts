@@ -11,6 +11,7 @@ import type { SafeGet } from '../sources/types.ts'
 import { stageOfPrompt } from '../scan/model-usage.ts'
 import { PRICES_USD_PER_M } from '../llm/spend-guard.ts'
 import { costWithin } from './steps.ts'
+import type { LeadReadiness } from './lead-readiness.ts'
 
 export const TRACE_VERSION = 1
 // The buyer search's own steps (lib/evals/steps.ts): metadata only, so a World is never built from them (worldFromTrace reads
@@ -44,7 +45,12 @@ export interface Trace {
   // `complete: false` whenever anything was dropped; worldFromTrace refuses such a trace.
   capture?: { complete?: boolean; max_bytes?: number; truncated_strings?: number; bodies_truncated?: number; spans_metadata_only?: boolean; spans_omitted?: number; leads_omitted?: number; input_omitted?: boolean }
 }
-export interface TraceLead { company: string; name: string; contact: string | null; source_url: string; excerpt: string | null; event_date: string | null; review_reason: string | null; confidence: number | null }
+export interface TraceLead {
+  company: string; name: string; contact: string | null; source_url: string; excerpt: string | null; event_date: string | null; review_reason: string | null; confidence: number | null
+  // When the run saved the lead (unix seconds), and what its state said when the run ended (./lead-readiness.ts). Absent on a
+  // trace stored before they were recorded, and readiness on a lead that is not a discovery lead or whose state could not be read.
+  saved_at?: number | null; readiness?: LeadReadiness
+}
 
 // Which model reply a prompt asks for. model-usage's stage table labels the extraction template 'other', so the
 // extraction opening is matched first; everything else is that table's label.
