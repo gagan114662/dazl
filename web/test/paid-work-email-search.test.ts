@@ -90,8 +90,8 @@ test('the same search with the lookup off asks no one and the lead stays held fo
   }
 })
 
-test('a search that switched paid enrichment off, or carries its own money cap, never asks', async t => {
-  for (const budget of ['{"credit_enrichment":false}', '{"max_usd":3}']) assert.equal((await search(t, ON, budget)).asked, 0, budget)
+test('a search that switched paid enrichment off, is a free first search, or carries its own money cap, never asks', async t => {
+  for (const budget of ['{"credit_enrichment":false}', '{"first5":true}', '{"max_usd":3}']) assert.equal((await search(t, ON, budget)).asked, 0, budget)
 })
 
 test('a found address at a domain that takes no mail is not Ready', async t => {

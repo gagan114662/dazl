@@ -2543,9 +2543,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   } finally {
     if (routingPending) {
       // Off by default. After the free website pass, before the mail check, so both kinds of address are checked the same way.
-      // A search that switched paid enrichment off, has its own money cap or may only call Claude never asks.
+      // A search that switched paid enrichment off, is a free first search or a company-first check, has its own money cap or may only
+      // call Claude never asks. This reads the saved budget, not deps.creditEnrichment, which an account with its own day or month limits
+      // also turns off: the lookup reserves on those limits itself (lib/people/clay.ts).
       const limits = parseRunBudget(job.run_budget)
-      if (limits?.credit_enrichment !== false && limits?.max_usd === undefined && !qaClaudeOnlyJob(job.run_budget)) try {
+      if (limits?.credit_enrichment !== false && !limits?.first5 && !hasCompanyFirstBudget(job.run_budget) && limits?.max_usd === undefined && !qaClaudeOnlyJob(job.run_budget)) try {
         await findPaidWorkEmails(scanDb, job.user_id, job.id, { ...clay, alive: () => postFinishAliveStrict(db, job), allowed: (id, name, email) => {
           const lead = byId.get(id)
           return !!lead && !rules.personHeld(lead.company, lead.domain, name, email) && !rules.accountHold({ ...lead, email })
