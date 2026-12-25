@@ -63,7 +63,7 @@ test('a named buyer held only for contact becomes Ready on a verified address at
   const id = lead('northwind.example', { person: 'Dr. Dana Ruiz, Practice Owner', inbox: true })
   assert.equal((await states())[id], 'no_contact', 'before: held for its contact')
   const v = vendor({ 'northwind.example': { body: found('Dana.Ruiz@northwind.example') } })
-  assert.deepEqual(await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl }), { asked: 1, found: 1, stopped: null })
+  assert.deepEqual(await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl }), { asked: 1, found: 1, stopped: null })
   assert.equal((await states())[id], 'no_contact', "Prospeo's word alone is not a mail check")
   routed(db, id, 'northwind.example')
   assert.equal((await states())[id], 'ready_email', 'after the mail-server check: Ready')
@@ -80,7 +80,7 @@ test('#2704 the shared inbox beside a named owner stays the way in when the look
   for (const [answer, address] of [[found('dana.ruiz@northwind.example'), 'dana.ruiz@northwind.example'], [{ error: true, error_code: 'NO_MATCH' }, 'info@northwind.example']] as const) {
     const { db, job, lead, states } = setup(t)
     const id = lead('northwind.example', { inbox: true })
-    await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: answer } }).fetchImpl })
+    await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: answer } }).fetchImpl })
     routed(db, id, 'northwind.example')
     assert.equal((await states())[id], 'ready_email')
     const enrichments = db.prepare('SELECT * FROM lead_enrichments WHERE lead_id = ?').all(id) as never[]
@@ -93,7 +93,7 @@ test('off by default: no vendor named, or no key, asks nothing', async t => {
   lead('northwind.example')
   const v = vendor({ 'northwind.example': { body: found('dana.ruiz@northwind.example') } })
   for (const env of [{ DAZL_PAID_VENDORS: '', PROSPEO_API_KEY: 'k' }, { DAZL_PAID_VENDORS: 'apollo', PROSPEO_API_KEY: 'k' }, { DAZL_PAID_VENDORS: 'prospeo' }, { DAZL_PAID_VENDORS: 'prospeo', PROSPEO_API_KEY: ' ' }])
-    assert.equal((await findPaidWorkEmails(db, T, job, { env, fetchImpl: v.fetchImpl })).asked, 0)
+    assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env, fetchImpl: v.fetchImpl })).asked, 0)
   assert.equal(v.asked.length, 0)
 })
 
@@ -109,7 +109,7 @@ test('it asks only about leads an address would make Ready, and lifts no other h
   lead('has.example', { email: 'dana.ruiz@has.example' })
   const before = await states()
   const v = vendor(Object.fromEntries(['undated', 'unfit', 'role', 'assistant', 'nobody', 'has'].map(h => [`${h}.example`, { body: found(`dana.ruiz@${h}.example`) }])))
-  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })
+  await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl })
   assert.equal(v.asked.length, 0)
   assert.deepEqual(await states(), before)
   for (const id of Object.values(held)) assert.notEqual(before[id], 'ready_email')
@@ -123,7 +123,7 @@ test('an address that is not this person at this company is never kept, and its 
   const v = vendor({ ...Object.fromEntries(Object.entries(wrong).map(([h, e]) => [h, { body: found(e) }])),
     'unverified.example': { body: { error: false, person: { email: { status: 'UNVERIFIED', revealed: true, email: 'dana.ruiz@unverified.example' } } } },
     'hidden.example': { body: { error: false, person: { email: { status: 'VERIFIED', revealed: false, email: 'dana.*****@hidden.example' } } } } })
-  assert.deepEqual(await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl }), { asked: 5, found: 0, stopped: null })
+  assert.deepEqual(await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl }), { asked: 5, found: 0, stopped: null })
   assert.deepEqual(emails(), [])
   assert.equal((db.prepare('SELECT SUM(results) AS n FROM connector_audit WHERE connector = ?').get(PROSPEO) as { n: number }).n, 3)
 })
@@ -132,7 +132,7 @@ test('the workspace rules are asked before the lookup and again with the address
   const { db, job, lead, emails } = setup(t)
   const barred = lead('barred.example'), refused = lead('refused.example'), fine = lead('fine.example')
   const v = vendor(Object.fromEntries(['barred', 'refused', 'fine'].map(h => [`${h}.example`, { body: found(`dana.ruiz@${h}.example`) }])))
-  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl, allowed: (id, _name, email) => id !== barred && !(id === refused && email) })
+  await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl, allowed: (id, _name, email) => id !== barred && !(id === refused && email) })
   assert.deepEqual(v.asked.map(a => a.body.data.company_website).sort(), ['fine.example', 'refused.example'])
   assert.deepEqual(emails().map(e => e.lead_id), [fine])
 })
@@ -141,14 +141,14 @@ test('both caps hold, across searches and workspaces, and a bad cap means none',
   const { db, job, lead } = setup(t)
   for (let i = 0; i < 6; i++) lead(`c${i}.example`, { fit: i === 5 ? 5 : 3 })
   const v = vendor(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`c${i}.example`, { body: found(`dana.ruiz@c${i}.example`) }])))
-  for (const bad of ['-1', 'many', '1.5']) assert.equal((await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: bad }, fetchImpl: v.fetchImpl })).asked, 0, bad)
+  for (const bad of ['-1', 'many', '1.5']) assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: bad }, fetchImpl: v.fetchImpl })).asked, 0, bad)
   const one = { env: { ...ENV, DAZL_WORK_EMAIL_PER_SEARCH: '1' }, fetchImpl: v.fetchImpl }
-  assert.equal((await findPaidWorkEmails(db, T, job, one)).asked, 1)
+  assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, one)).asked, 1)
   assert.equal(v.asked[0].body.data.company_website, 'c5.example', 'the best fit is asked about first')
-  assert.equal((await findPaidWorkEmails(db, T, job, one)).asked, 0, 'a retried search does not get a second allowance')
+  assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, one)).asked, 0, 'a retried search does not get a second allowance')
   // another workspace's credit counts against the same monthly cap
   db.prepare("INSERT INTO connector_audit (id, tenant_id, connector, lookup, status, results) VALUES ('x', 'other', ?, 'work_email', 'ok', 1)").run(PROSPEO)
-  const second = await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: '4' }, fetchImpl: v.fetchImpl })
+  const second = await findPaidWorkEmails(sqliteDb(db), T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: '4' }, fetchImpl: v.fetchImpl })
   assert.deepEqual([second.asked, second.stopped, v.asked.length], [2, 'monthly_cap', 3])
 })
 
@@ -156,9 +156,9 @@ test('the same search never asks twice, and an unreadable answer is held as poss
   const { db, job, lead } = setup(t)
   lead('none.example'); lead('broken.example')
   const v = vendor({ 'broken.example': { status: 500, body: { error: true, error_code: 'INTERNAL_ERROR' } } })
-  assert.equal((await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })).asked, 2)
-  assert.equal((await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })).asked, 0)
-  assert.equal((await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: '1' }, fetchImpl: v.fetchImpl })).stopped, 'monthly_cap', 'the uncertain call uses a credit')
+  assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl })).asked, 2)
+  assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl })).asked, 0)
+  assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: '1' }, fetchImpl: v.fetchImpl })).stopped, 'monthly_cap', 'the uncertain call uses a credit')
 })
 
 test('a refused key, spent credits or a rate limit stops the pass and is not counted as spend', async t => {
@@ -166,7 +166,7 @@ test('a refused key, spent credits or a rate limit stops the pass and is not cou
     const { db, job, lead } = setup(t)
     for (let i = 0; i < 9; i++) lead(`c${i}.example`)
     const v = vendor(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}.example`, answer])))
-    assert.equal((await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })).stopped, why)
+    assert.equal((await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl })).stopped, why)
     assert.ok(v.asked.length <= 3, `${why}: only the calls already running`)
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM connector_audit WHERE connector = ? AND (results > 0 OR status IN ('reserved', 'uncertain'))").get(PROSPEO) as { n: number }).n, 0, why)
   }
@@ -192,7 +192,7 @@ test('an answer about another person is refused even when the address could be t
   const hosts = { 'david.example': 'David Ruiz', 'married.example': 'Dana Smith', 'short.example': 'Daniella Ruiz', 'same.example': 'Dana M. Ruiz' }
   for (const h of Object.keys(hosts)) lead(h, h === 'short.example' ? { person: 'Dani Ruiz, Practice Owner' } : {})
   const v = vendor(Object.fromEntries(Object.entries(hosts).map(([h, full_name]) => [h, { body: { error: false, person: { full_name, email: { status: 'VERIFIED', revealed: true, email: `druiz@${h}` } } } }])))
-  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })
+  await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: v.fetchImpl })
   assert.deepEqual(emails().map(e => e.value).sort(), ['druiz@same.example', 'druiz@short.example'])
   assert.equal((db.prepare('SELECT SUM(results) AS n FROM connector_audit WHERE connector = ?').get(PROSPEO) as { n: number }).n, 4)
 })
@@ -218,7 +218,7 @@ test('a short rate limit is waited out once; an answer of another shape is uncer
 test('the spreadsheet says the address was not published', async t => {
   const { db, job, lead } = setup(t)
   const id = lead('northwind.example')
-  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: found('dana.ruiz@northwind.example') } }).fetchImpl })
+  await findPaidWorkEmails(sqliteDb(db), T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: found('dana.ruiz@northwind.example') } }).fetchImpl })
   const row = (await discoverExportFields(sqliteDb(db), T, [{ lead_id: id, source_kind: 'discover' }])).get(id)
   assert.equal(row?.contact, 'dana.ruiz@northwind.example')
   assert.match(row?.best_person_found_via ?? '', /email found by Prospeo, not published by the company$/)

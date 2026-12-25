@@ -2543,7 +2543,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       // A search that switched paid enrichment off, has its own money cap or may only call Claude never asks.
       const limits = parseRunBudget(job.run_budget)
       if (limits?.credit_enrichment !== false && limits?.max_usd === undefined && !qaClaudeOnlyJob(job.run_budget)) try {
-        await findPaidWorkEmails(db, job.user_id, job.id, { fetchImpl, alive: () => postFinishAliveStrict(db, job), allowed: (id, name, email) => {
+        await findPaidWorkEmails(scanDb, job.user_id, job.id, { fetchImpl, alive: () => postFinishAliveStrict(db, job), allowed: (id, name, email) => {
           const lead = byId.get(id)
           return !!lead && !rules.personHeld(lead.company, lead.domain, name, email) && !rules.accountHold({ ...lead, email })
         } })

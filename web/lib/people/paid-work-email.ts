@@ -10,9 +10,8 @@
 // ready_linkedin), and an answer is kept only when it is at the company's own domain and the card's own rule (discoverContact) reads it
 // as this person's address. The row says the address came from Prospeo; it is never shown as published by the company, and
 // Prospeo's word is not recorded as a mailbox check: dazl's own mail-server check (published-mail-routing.ts) runs next and decides Ready.
-import type Database from 'better-sqlite3'
-import { addEnrichment, audit, auditReleaseUnsent, auditSettleClaim, auditTryReserve, type AuditEntry } from '../connectors/store.ts'
-import { sqliteDb } from '../db/client.ts'
+import { addEnrichmentTx, settleClaimTx, tryReserveTx, writeAudit, writeReleaseUnsent, writeSettleClaim, type AuditEntry } from '../connectors/store.ts'
+import type { Db, TxBody } from '../db/client.ts'
 import { discoverContact, discoverNotTheBuyer, discoverSite, discoverState, emailOnCompanySite, PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE, type DiscoverStateLead } from '../discover/card.ts'
 import { discoverStatesForDb } from '../discover/state-db.ts'
 import { paidVendorOn } from '../paid-vendors.ts'
@@ -38,9 +37,9 @@ export interface PaidEmailDeps {
 type Target = { id: string; name: string; site: string; lead: DiscoverStateLead }
 
 // The leads one address away from Ready, best graded first so a small cap goes to the best fits.
-async function targets(db: Database.Database, tenantId: string, jobId: string, now: Date): Promise<Target[]> {
+async function targets(db: Db, tenantId: string, jobId: string, now: Date): Promise<Target[]> {
   const out: Target[] = []
-  await discoverStatesForDb(sqliteDb(db), tenantId, [jobId], now, lead => {
+  await discoverStatesForDb(db, tenantId, [jobId], now, lead => {
     const state = discoverState(lead)
     const contact = state === 'no_contact' || state === 'ready_linkedin' ? discoverContact(lead) : null
     const site = discoverSite((lead as { company_domain?: string | null }).company_domain)
@@ -51,7 +50,7 @@ async function targets(db: Database.Database, tenantId: string, jobId: string, n
   return out.sort((a, b) => (b.lead.fit ?? 0) - (a.lead.fit ?? 0))
 }
 
-export async function findPaidWorkEmails(db: Database.Database, tenantId: string, jobId: string, deps: PaidEmailDeps = {}): Promise<PaidEmailSummary> {
+export async function findPaidWorkEmails(db: Db, tenantId: string, jobId: string, deps: PaidEmailDeps = {}): Promise<PaidEmailSummary> {
   const env = deps.env ?? process.env
   const summary: PaidEmailSummary = { asked: 0, found: 0, stopped: null }
   const key = env.PROSPEO_API_KEY?.trim()
@@ -64,39 +63,40 @@ export async function findPaidWorkEmails(db: Database.Database, tenantId: string
 
   // Count and claim in one write transaction, so two searches finishing together cannot both take the last credit. An unsettled claim
   // counts as spent: the call may have been charged.
-  const claim = (entry: AuditEntry) => db.transaction((): { id: string } | 'capped' | 'done' | 'enough' => {
+  const claim = (entry: AuditEntry) => db.tx(function* (t): TxBody<{ id: string } | 'capped' | 'done' | 'enough'> {
     // a retried search keeps its claims, so the per-search cap holds across its attempts
-    const asked = db.prepare('SELECT COUNT(*) AS n FROM connector_claims WHERE tenant_id = ? AND connector = ? AND scan_job_id = ?').get(tenantId, PROSPEO, jobId) as { n: number }
-    if (asked.n >= perSearch) return 'enough'
-    const used = db.prepare("SELECT COUNT(*) AS n FROM connector_audit WHERE connector = ? AND created_at > ? AND (results > 0 OR status IN ('reserved', 'uncertain'))").get(PROSPEO, now - WINDOW_S) as { n: number }
-    if (used.n >= monthly) return 'capped'
-    const got = auditTryReserve(db, entry)
+    const asked = yield* t.get<{ n: number }>('SELECT COUNT(*) AS n FROM connector_claims WHERE tenant_id = ? AND connector = ? AND scan_job_id = ?', [tenantId, PROSPEO, jobId])
+    if (Number(asked?.n ?? 0) >= perSearch) return 'enough'
+    const used = yield* t.get<{ n: number }>("SELECT COUNT(*) AS n FROM connector_audit WHERE connector = ? AND created_at > ? AND (results > 0 OR status IN ('reserved', 'uncertain'))", [PROSPEO, now - WINDOW_S])
+    if (Number(used?.n ?? 0) >= monthly) return 'capped'
+    const got = yield* tryReserveTx(t, entry)
     return 'id' in got ? got : 'done'
-  }).immediate()
+  })
 
   async function worker(): Promise<void> {
     for (let t = queue.shift(); t; t = queue.shift()) {
       if (summary.stopped || deadline.aborted || deps.alive?.() === false) return
       const entry: AuditEntry = { tenantId, connector: PROSPEO, jobId, lookup: `work_email lead:${t.id}`, status: 'reserved', results: 0 }
-      const got = claim(entry)
-      if (got === 'capped') { summary.stopped = 'monthly_cap'; audit(db, { ...entry, lookup: 'work_email', status: 'monthly_cap' }); return }
+      const got = await claim(entry)
+      if (got === 'capped') { summary.stopped = 'monthly_cap'; await writeAudit(db, { ...entry, lookup: 'work_email', status: 'monthly_cap' }); return }
       if (got === 'enough') return
       if (got === 'done') continue // this search already asked about this lead
       summary.asked++
       const answer = await prospeoWorkEmail({ name: t.name, website: t.site }, key!, deps.fetchImpl, deadline)
-      if (answer.status === 'stop') { summary.stopped = answer.why; auditReleaseUnsent(db, entry, got.id, answer.why); return }
-      if (answer.status === 'someone_else') { auditSettleClaim(db, entry, got.id, 'contact rejected: another person', answer.charged ? 1 : 0); continue }
-      if (answer.status !== 'found') { auditSettleClaim(db, entry, got.id, answer.status === 'none' ? 'empty' : 'uncertain', 0); continue }
+      if (answer.status === 'stop') { summary.stopped = answer.why; await writeReleaseUnsent(db, entry, got.id, answer.why); return }
+      if (answer.status === 'someone_else') { await writeSettleClaim(db, entry, got.id, 'contact rejected: another person', answer.charged ? 1 : 0); continue }
+      if (answer.status !== 'found') { await writeSettleClaim(db, entry, got.id, answer.status === 'none' ? 'empty' : 'uncertain', 0); continue }
       const date = new Date(now * 1000).toISOString().slice(0, 10)
       const row = { connector: 'discover', kind: 'email', value: answer.email, label: PROVIDER_EMAIL_LABEL, confidence: null, source_url: PROVIDER_EMAIL_SOURCE, source_date: date, retrieved_at: now }
       const read = discoverContact({ ...t.lead, enrichments: [...(t.lead.enrichments ?? []), row] })
       const theirs = emailOnCompanySite(answer.email, null, t.site) && read?.email?.address === answer.email && !read.companyInbox
         && deps.allowed?.(t.id, t.name, answer.email) !== false && deps.alive?.() !== false
-      db.transaction(() => {
+      const lead = t.id
+      await db.tx(function* (t2): TxBody<void> {
         // results is the credits used: the monthly cap counts it, kept or not
-        auditSettleClaim(db, entry, got.id, theirs ? 'ok' : 'contact rejected: not this person at this company', answer.charged ? 1 : 0)
-        if (theirs) addEnrichment(db, tenantId, t.id, row)
-      }).immediate()
+        yield* settleClaimTx(t2, entry, got.id, theirs ? 'ok' : 'contact rejected: not this person at this company', answer.charged ? 1 : 0)
+        if (theirs) yield* addEnrichmentTx(t2, tenantId, lead, row)
+      })
       if (theirs) summary.found++
     }
   }
