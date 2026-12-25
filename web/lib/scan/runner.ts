@@ -44,7 +44,8 @@ import type { Vendor } from '../llm/vendors.ts'
 import { runAutopilot } from '../outreach/autopilot.ts'
 import { insertHeldLeadLegacy, insertVerifiedLeadLegacy, MAX_ATTEMPTS, STALE_RUNNING_S, reapStaleJobs, markSeenBefore } from './store.ts'
 import { KEEP_MODEL_CALLS_JOB_SQL, SETTLE_FREE_ORPHANS_JOB_SQL } from './free-orphans.ts'
-import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import { attemptFence, CLAIMED_JOB_COLUMNS, claimSelectedScanStep, finalizeScanStep, handBackScanStep, ownAttemptStep, renewOwnedAttempt, RENEW_OWNED_ATTEMPT, OWNED_ATTEMPT, STOP_STALLED_ATTEMPT, type ScanAttempt } from './lifecycle-sql.ts'
+import { STALLED, STALLED_RUNNING_S } from './scan-outcome.ts'
 import { kickQueueRunner, queueTenants } from './queue-runner.ts'
 import { kickSharedScanQueue, sharedScanQueue, renewScanLeases } from '../queue/scan-claimer.ts'
 import { RELEASE_CREATION_RESERVE_SQL, RELEASE_REFUSAL_RESERVE_SQL, SETTLE_REAPED_TRIAL_SQL } from '../billing/trial-reap.ts'
@@ -707,6 +708,15 @@ class DiscoverySaveFailed extends Error {}
 // retry would repeat the same provider spend). Candidates are in memory until finish(): nothing partial is saved.
 class ScanTimedOut extends Error { constructor() { super('scan_timeout') } }
 const jobDeadlines = new WeakMap<Job, { at: number; now: () => number }>()
+// #2706: when the search last made progress (a lead saved, or a change on its live company list, `seen` being the last one
+// written), from the job's clock. Kept only while the search researches (hermesRun); assertOwned ends the search past STALLED_RUNNING_S.
+const jobProgress = new WeakMap<Job, { at: number; now: () => number; seen: string | null }>()
+function noteProgress(job: Job, seen?: string): void {
+  const p = jobProgress.get(job)
+  if (!p || (seen !== undefined && seen === p.seen)) return
+  if (seen !== undefined) p.seen = seen
+  p.at = p.now()
+}
 // cf_runner stage 2: the search's own admitted result URLs, kept per job so the site lookup can take a company's homepage the
 // model cited (only when its domain label is the company's name; the homepage is then read and name-checked like any linked site).
 const citedByJob = new WeakMap<Job, string[]>()
@@ -728,6 +738,16 @@ export function assertOwned(db: Db, job: Job): Promise<void>
 export function assertOwned(db: Database.Database, job: Job): void
 export function assertOwned(db: DbLike, job: Job): void | Promise<void> {
   const now = Math.floor(Date.now() / 1000)
+  // #2706: a live attempt renews its claim at every step, so the stale-claim reaper never ends one that has stopped getting anywhere.
+  const quiet = jobProgress.get(job)
+  if (quiet && quiet.now() - quiet.at > STALLED_RUNNING_S * 1000) {
+    const stopped = (changes: number): never => {
+      if (changes === 1) reportScanFailure(job, STALLED, null)
+      throw new ScanStopped()
+    }
+    if ('kind' in db) return db.run(STOP_STALLED_ATTEMPT, [now, now, ...attemptFence(job)]).then(r => stopped(r.changes))
+    return stopped(db.prepare(STOP_STALLED_ATTEMPT).run(now, now, ...attemptFence(job)).changes)
+  }
   const check = (renewed: boolean) => {
     if (!renewed) throw new ScanStopped()
     const d = jobDeadlines.get(job)
@@ -949,6 +969,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
     if (limit) putBackScheduled(db, job, limit, Math.floor(Date.now() / 1000))
     return true
   })
+  if (streaming && owned && leads.length + review.length > 0) noteProgress(job)
   if (!streaming && owned && status === 'done') void searchFinished(sqliteDb(db), job.user_id, job.id, leads.length, review.length) // #1616: counts only
   // A fault ending reports one event to the error reporter; an expected one (nothing found, a spending stop, no key) reports nothing
   // (lib/scan/failure-report.ts lists every ending). After the write, only for the attempt that wrote it, and it can never change the result.
@@ -2034,7 +2055,7 @@ function interruptedCompanies(db: Database.Database, job: Job, offer: string | n
   return rows.map(row => row.company)
 }
 
-async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
+async function runDiscoverLane(db: Database.Database, job: Job, key: string, spendGuards: SpendGuard[], ledger: SourceRunLedger, profileProvider: Provider, { fetchImpl, fetchPage, crawlGet, freeSiteFetch, onApolloEvidence, clock = Date.now }: Pick<RunDeps, 'fetchImpl' | 'fetchPage' | 'crawlGet' | 'freeSiteFetch' | 'onApolloEvidence' | 'clock'>, discover: typeof discoverLeads = discoverLeads, enrich: typeof enrichLeads | null = enrichLeads, trialReserveUsd: number | null = null): Promise<'done' | 'failed'> {
   const scanDb = sqliteDb(db)
   // Once discovery is over, a storage error must not requeue provider work.
   // Preserve a known stop when only its report failed, especially an unknown
@@ -2248,11 +2269,12 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
         onCompanies: (list: CompanyList) => { if (!listed) saveCompanyList(db, job, list); listed = true },
         readYield: () => discoverJobCounts(sqliteDb(db), job.user_id, job.id, discoverStateBeforeRouting),
         ...(timeLimit ? { timeLeft: () => timeLimit.at - timeLimit.now() } : {}),
-        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onReading: reading => saveRequestReading(db, job, reading), onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>saveLiveProgress(db,job,progress), onProgress: renew, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: maxUsd - spent,
+        onPlan: async plan=>{ await saveSearchBuyers(process.env.DATABASE_URL?await getDb():sqliteDb(db), job.user_id, sells?.offer ?? null, plan) }, onReading: reading => saveRequestReading(db, job, reading), onLeadVerified: websites.publish, onLeadWithdrawn: lead=>withdrawDiscoveryLead(db,job,lead), onDiscoveryProgress: progress=>{ noteProgress(job, JSON.stringify(progress)); saveLiveProgress(db,job,progress) }, onProgress: renew, onVerification: phase=>{assertOwned(db,job);if(phase==='start')verificationStarted=Math.floor(Date.now()/1000);else verificationFinished=Math.floor(Date.now()/1000)}, maxUsd: maxUsd - spent,
         // A test hands in its own page reader (fetchPage), as every other step of a scan takes it; without one the search reads the web itself.
         ...(fetchPage ? { readPage: async (url: string) => { const page = await fetchPage(url); return page && 'text' in page ? seenPage(url, page) : null } } : {}) }
     )
     let result: Awaited<ReturnType<typeof round>>
+    jobProgress.set(job, { at: clock(), now: clock, seen: null })
     try {
       result = await round([], 0)
       // #2124: research the service stopped answering is taken up once more after a pause (lib/search/resume-research.ts), for the
@@ -2267,7 +2289,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       // No final website pass follows a recoverable research interruption.
       // Finish the bounded reads already in flight for companies we are keeping.
       if (recoverable(result)) await websites.drain()
-    } finally { await websites.close() }
+    } finally { jobProgress.delete(job); await websites.close() }
     if (result.markets_unsearched) result.cut_short = [...(result.cut_short ?? []), 'markets_unsearched']
     if (result.stop === 'error') {
       const message = result.failure?.message ?? 'buyer_discovery_failed'
