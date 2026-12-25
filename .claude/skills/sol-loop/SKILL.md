@@ -80,7 +80,7 @@ the same base diff and the change since the last round. Ask it to mark each old 
 ## 5. Stop
 
 Agreed: `APPROVE` on the current behavior diff, no blocker or should open, no concern of your own. Stuck: an item
-stays disputed after two replies, or the budget ends; write both sides in 2-3 lines each for Instinct. Budget end is
+stays disputed after two replies, or the budget ends; write both sides in 2-3 lines each for the lead agent. Budget end is
 not approval.
 
 In the PR description write `Reviewed with sol-loop: <N> rounds, verdict: approved` (no model names in dazl PRs).

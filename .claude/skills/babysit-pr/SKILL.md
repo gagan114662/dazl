@@ -127,7 +127,7 @@ narrows code.
 ## Base branch and merging
 
 Keep an eye on changes to `main` and merge it into the branch when needed (a merge commit; never rebase,
-rewrite history or force-push, since Instinct reviews exact head SHAs). `pr-wait` reports when
+rewrite history or force-push, since reviews are of exact head SHAs). `pr-wait` reports when
 new base commits touch this PR's files, and when the PR becomes BEHIND or DIRTY.
 `watch_pull_request` reports conflicts only, so check for BEHIND yourself
 before you call the PR ready.
@@ -135,12 +135,12 @@ If an overlapping PR makes this one obsolete, stop monitoring, report it to the
 user, and ask before closing the PR unless closure was explicitly authorized.
 
 If nothing has changed, stay quiet rather than posting filler comments. Stop
-when `pr-wait` exits 0, or when the "Ready for Instinct" gate in `full-stop` passes on the latest head.
+when `pr-wait` exits 0, or when the "Ready for the lead agent" gate in `full-stop` passes on the latest head.
 
-**Never merge in dazl,** even when asked to "full send": Instinct is the only one who merges (`docs/PROCESS.md`).
+**Never merge in dazl,** even when asked to "full send": the lead agent is the only one who merges (`AGENTS.md`).
 Report that the PR is ready, with its exact head SHA. When the branch is BEHIND or DIRTY, or base commits that
 landed after the last green run touch this PR's files, bring `main` in with a merge commit (never rewrite a branch
 someone has reviewed), push, and wait for green again.
 
-In dazl, Instinct's review comments are the gate: answer every HOLD on the PR with what changed and the new head
+In dazl, review comments are the gate: answer every HOLD on the PR with what changed and the new head
 SHA. Bot comments that only say a reviewer bot is out of credits need no reply.
