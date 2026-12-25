@@ -1,4 +1,4 @@
-import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply, PROVIDER_EMAIL_SOURCE } from '../../../lib/discover/card.ts'
+import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverProviderNote, discoverRequestReply, PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
 import { domainBasisFor, emailsInText, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
@@ -117,9 +117,9 @@ function emailEvidence(lead: EmailLead): { address: string; source: string | nul
   return { address: contact.email, source: contactSource ?? signalSource }
 }
 
-function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType<typeof emailEvidence>>; displayOnly: boolean }) {
+function EmailProvenance({ email, displayOnly, lead }: { email: NonNullable<ReturnType<typeof emailEvidence>>; displayOnly: boolean; lead: EmailLead }) {
   if (email.source === PROVIDER_EMAIL_SOURCE) return <div className="text-xs text-[var(--ink-2)] break-words" data-testid="provider-work-email">
-    Work email: {email.address} <span>(found by Prospeo, not published by the company)</span>
+    Work email: {email.address} <span>({discoverProviderNote(lead) ?? PROVIDER_EMAIL_SAID})</span>
   </div>
   return <div className="text-xs text-[var(--ink-2)] break-words" data-testid={displayOnly ? 'company-first-published-email' : 'published-work-email'}>
     Published work email{displayOnly ? ' (display only)' : ''}: {email.address}{' '}
@@ -139,7 +139,7 @@ export function LikelyEmailProvenance({lead}:{lead:EmailLead}){
 export function PublishedEmailProvenance({ lead }: { lead: EmailLead }) {
   const email = emailEvidence(lead)
   if (!email) return <div className="text-xs text-[var(--ink-2)]">Published work email unavailable</div>
-  return <EmailProvenance email={email} displayOnly={!!displayEmail(lead)} />
+  return <EmailProvenance email={email} displayOnly={!!displayEmail(lead)} lead={lead} />
 }
 
 type ResearchEmailLead = EmailLead & {
@@ -158,5 +158,5 @@ export function ResearchPublishedEmail({ lead }: { lead: ResearchEmailLead }) {
   const address = email.address.trim().toLowerCase()
   if (lead.enrichments?.some(row => row.kind === 'email' && 'suppressed' in row &&
       row.suppressed && row.value.trim().toLowerCase() === address)) return null
-  return <EmailProvenance email={email} displayOnly />
+  return <EmailProvenance email={email} displayOnly lead={lead} />
 }

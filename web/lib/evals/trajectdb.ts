@@ -47,6 +47,7 @@ function attrs(fields: Record<string, string | number | boolean | null | undefin
   return out
 }
 
+const LOOKUP_COUNTS = ['held', 'barred', 'already', 'over_cap', 'asked', 'found', 'not_theirs', 'none', 'uncertain'] as const
 const OPERATION: Record<string, string> = { model: 'chat', model_call: 'chat', research: 'invoke_agent' }
 // What one step says about itself in the copy, by its kind. Unknown fields of a stored span are never copied.
 function stepFields(s: Span): Record<string, string | number | boolean | null | undefined> {
@@ -79,6 +80,8 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
     case 'research':
       return { ...base, 'dazl.cost_usd': cost, 'dazl.cost_known': known, 'url.domain': host(input.url), 'dazl.proof': code(output.proof), 'dazl.saved': typeof output.saved === 'boolean' ? output.saved : undefined,
         'dazl.reason': code(output.reason), 'dazl.turns': int(output.turns), 'dazl.pages_read': int(output.pages_read), 'dazl.questions': int(output.questions) }
+    case 'lookup':
+      return { ...base, 'dazl.stopped': code(output.stopped), 'dazl.skipped': code(output.skipped), ...Object.fromEntries(LOOKUP_COUNTS.map(k => [`dazl.lookup.${k}`, int(output[k])])) }
     case 'http': case 'page': case 'source_http':
       return { ...base, 'url.domain': host(input.url), 'http.request.method': code(typeof input.method === 'string' ? input.method.toLowerCase() : null), 'http.response.status_code': int(output.status) }
   }

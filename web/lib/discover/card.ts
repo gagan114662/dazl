@@ -2,8 +2,8 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { PROVIDER_CATCH_ALL_SAID, PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, recordedDeliverability, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
@@ -63,7 +63,7 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
   // or a colleague's stored beside it, and a person's profile (/in/...), never a company page.
   const c = discoverContact({ ...l, source_kind: 'discover' })
   if (c?.person?.source) out.push({ field: 'person', label: 'Person', url: c.person.source })
-  if (c?.email) out.push({ field: 'email', label: c.email.source === PROVIDER_EMAIL_SOURCE ? 'Email (from Prospeo)' : 'Email', url: c.email.source })
+  if (c?.email) out.push({ field: 'email', label: c.email.source === PROVIDER_EMAIL_SOURCE ? 'Email (found by lookup)' : 'Email', url: c.email.source })
   const profile = c?.person?.linkedin?.trim()
   if (profile && PROFILE.test(profile)) out.push({ field: 'linkedin', label: 'LinkedIn', url: profile })
   return out
@@ -89,8 +89,8 @@ export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on 
 // Owner ruling (#2251): a mailbox the site prints for two or more named people and in its footer is such an inbox too.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 // Owner decision 2026-12-25: a paid lookup (lib/people/paid-work-email.ts, off by default) may supply the named person's own address when
-// no page prints it. It counts as their work email under every rule below, and it is always said to come from the provider, never from a page.
-export { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE }
+// no page prints it. It counts as their work email under every rule below, and it is always said to come from the lookup, never from a page.
+export { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE }
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
 export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
@@ -438,6 +438,7 @@ function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState
     const verdict = discoveryMailbox(l, address)
     const routed = routing === 'not_refused' ? verdict !== 'refused'
       : positiveMailRoute(verdict) || (routing === 'positive_or_unsaved' && verdict === 'unconfirmed' && !routingSaved(l, address))
+        || (proof.length > 0 && proof.every(isProviderEmail) && lookupCatchAll(l, address))
     if (proof.length && !proof.some(row => row.suppressed === 1) && routed) return 'ready_email'
   }
   return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
@@ -447,6 +448,21 @@ const deliverabilityRows = (lead: { enrichments?: Row[] }) =>
   (lead.enrichments ?? []).flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value }] : [])
 function discoveryMailbox(lead: { enrichments?: Row[] }, address: string) {
   return mailboxReadiness(address, deliverabilityRows(lead))
+}
+// Owner's rule for the lookup (2026-12-25): an address it found is Ready even when dazl's own mailbox check recorded its domain as
+// catch-all (accepting any address), and the card flags it. Only a person's own click sends to it (lib/outreach/service.ts).
+const lookupCatchAll = (lead: { enrichments?: Row[] }, address: string) => recordedDeliverability(address, deliverabilityRows(lead))?.verdict === 'catch_all'
+/** The card's address when only the paid lookup supplied it, and whether its domain is catch-all; null for any other address. */
+export function discoverProviderEmail(lead: Parameters<typeof discoverContact>[0]): { address: string; catchAll: boolean } | null {
+  const address = discoverContact(lead)?.email?.address
+  const rows = (lead.enrichments ?? []).filter(r => r.value?.trim().toLowerCase() === address)
+  if (!address || !rows.some(isProviderEmail) || rows.some(isPageProvenEmail)) return null
+  return { address, catchAll: lookupCatchAll(lead, address) }
+}
+/** What the card says beside such an address. */
+export function discoverProviderNote(lead: Parameters<typeof discoverContact>[0]): string | null {
+  const found = discoverProviderEmail(lead)
+  return found ? (found.catchAll ? `${PROVIDER_EMAIL_SAID}; ${PROVIDER_CATCH_ALL_SAID}` : PROVIDER_EMAIL_SAID) : null
 }
 // Any stored row, even one mailboxReadiness ignores (an acceptance with no check time), means a check ran: never "not saved yet".
 const routingSaved = (lead: { enrichments?: Row[] }, address: string) => deliverabilityRows(lead).some(row => {

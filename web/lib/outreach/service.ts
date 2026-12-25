@@ -22,7 +22,7 @@ import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverOwnerInbox, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverOwnerInbox, discoverPublicBodyHeld, PROVIDER_EMAIL_LABEL, profileFitScore } from '../discover/card.ts'
 import { linkedinDraftText, type LinkedinDraft } from './linkedin-draft.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
@@ -599,22 +599,26 @@ export function createDraft(db: Database.Database, tenantId: string, leadId: str
   return db.transaction(() => createDraftInner(db, tenantId, leadId, businessName, o.manual === true, o.manual === true && o.likely === true)).immediate()
 }
 // Owner decision 2026-12-12: a likely email may be drafted to when a person asks, and is sent only by that person's own click.
-// Whether a message's recipient is a likely address is read from the lead's own record every time (never a flag an edit could
-// lose): the address is stored as the lead's likely email and no page-verified email row carries it. The send gate's
+// Owner decision 2026-12-25: an address the paid lookup found (lib/people/paid-work-email.ts) is held the same way: no page printed it,
+// so it is never sent automatically. Whether a message's recipient is such an address is read from the lead's own record every time
+// (never a flag an edit could lose): the address is stored as the lead's likely or looked-up email and no page-verified email row
+// carries it. The send gate's
 // likely_recipient rule reads it for every step that sends without the person's own click. A record that cannot be read is
 // 'unreadable', never "not likely": the rule answers review_unreadable, which the scheduled rounds skip and retry next round
 // (no stop, no send), and the other steps refuse as for a likely address (likelyRecipient below fails closed the same way).
 export function likelyRecipientState(db: Database.Database, tenantId: string, leadId: string, toEmail: string): 'likely' | 'not' | 'unreadable' {
   const to = norm(toEmail)
   if (!to) return 'not'
-  let rows: { kind: string; value: string | null }[]
+  let rows: { kind: string; value: string | null; label: string | null }[]
   try {
-    rows = db.prepare("SELECT kind, value FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null }[]
+    rows = db.prepare("SELECT kind, value, label FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND connector = 'discover' AND kind IN ('likely_email', 'email')").all(tenantId, leadId) as { kind: string; value: string | null; label: string | null }[]
   } catch (e) {
     captureError(e, { source: 'worker', where: 'likelyRecipient', tenantId })
     return 'unreadable'
   }
-  return rows.some(r => r.kind === 'likely_email' && norm(r.value ?? '') === to) && !rows.some(r => r.kind === 'email' && norm(r.value ?? '') === to) ? 'likely' : 'not'
+  const lookedUp = (r: { kind: string; label: string | null }) => r.kind === 'email' && r.label === PROVIDER_EMAIL_LABEL
+  const held = rows.some(r => (r.kind === 'likely_email' || lookedUp(r)) && norm(r.value ?? '') === to)
+  return held && !rows.some(r => r.kind === 'email' && !lookedUp(r) && norm(r.value ?? '') === to) ? 'likely' : 'not'
 }
 export function likelyRecipient(db: Database.Database, tenantId: string, leadId: string, toEmail: string): boolean {
   return likelyRecipientState(db, tenantId, leadId, toEmail) !== 'not'

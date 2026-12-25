@@ -15,5 +15,5 @@ export function ContactStatusLine({ status }: { status: { confirmed: boolean; te
 }
 
 export function EmailSourceLink({ url }: { url: string }) {
-  return <a className="underline" href={url} target="_blank" rel="noopener noreferrer nofollow">{url === PROVIDER_EMAIL_SOURCE ? 'Email found by Prospeo' : 'Email source'}</a>
+  return <a className="underline" href={url} target="_blank" rel="noopener noreferrer nofollow">{url === PROVIDER_EMAIL_SOURCE ? 'Found by Clay' : 'Email source'}</a>
 }

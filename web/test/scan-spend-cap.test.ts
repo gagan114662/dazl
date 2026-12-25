@@ -39,7 +39,7 @@ test('cap setting: CAD 5 default, CAD 187.50 hard ceiling, FX floor 1.50; malfor
 })
 
 test('unit prices: documented defaults, env overrides, malformed settings and TinyFish free allowance', () => {
-  assert.deepEqual(DEFAULT_UNIT_USD, { 'apollo.org': 0.2, 'apollo.people': 0.2, 'pdl.people': 0.28, 'prospeo.person': 0.05, render: 0.01 })
+  assert.deepEqual(DEFAULT_UNIT_USD, { 'apollo.org': 0.2, 'apollo.people': 0.2, 'pdl.people': 0.28, 'clay.lookup': 0.25, render: 0.01 })
   assert.ok(near(unitCostUsd('apollo.org', 1, {}), 0.2))
   assert.ok(near(unitCostUsd('apollo.people', 1, {}), 0.2))
   assert.ok(near(unitCostUsd('pdl.people', 5, {}), 1.4))
