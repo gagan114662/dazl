@@ -1,4 +1,4 @@
-// Renders the real Ready pill (LeadHeatBadge, as the lead card and the Leads table show it) for test/shared-inbox-ready-2704.test.ts:
+// Renders the real Ready pill (LeadHeatBadge: badgeOnly as the lead card shows it, without as the Leads table's status cell does) for test/shared-inbox-ready-2704.test.ts:
 // one dated clinic lead whose site prints only info@ beside its named owner, the same lead with nobody named, and the same lead
 // with the owner's own address. Made-up clinic, person and addresses.
 import { createElement } from 'react'
@@ -15,9 +15,10 @@ const lead = (name: string, enrichments: object[]) => ({ source_kind: 'discover'
   source_url: `https://${domain}/careers`, signal: 'Harbour Lane Dental is hiring a dental receptionist.', why: 'Harbour Lane Dental opened a second location.',
   fit: 4, intent: 4, confidence: 'high', event_date: new Date(Date.now() - 6 * 86_400_000).toISOString().slice(0, 10), event_date_proof: 'page_bound',
   date_status: 'verified', review_reason: null, enrichments })
-const text = (l: ReturnType<typeof lead>) => renderToStaticMarkup(createElement(LeadHeatBadge, { lead: l as never, badgeOnly: true })).replace(/<[^>]+>/g, '')
+const text = (l: ReturnType<typeof lead>, badgeOnly = true) => renderToStaticMarkup(createElement(LeadHeatBadge, { lead: l as never, badgeOnly })).replace(/<[^>]+>/g, '')
 process.stdout.write(JSON.stringify({
   owner: text(lead('Jordan Avery', [person, inbox, acceptedMailbox(inbox.value)])),
+  ownerRow: text(lead('Jordan Avery', [person, inbox, acceptedMailbox(inbox.value)]), false),
   nobody: text(lead('', [inbox, acceptedMailbox(inbox.value)])),
   ownAddress: text(lead('Jordan Avery', [person, inbox, own, acceptedMailbox(own.value)])),
 }))
