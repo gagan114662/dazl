@@ -171,13 +171,18 @@ const heldShapes: [string, Record<string, string>[], string, string][] = [
 ]
 
 for (const [shape, rows, to] of ownerInboxShapes) {
-  test(`#2704 a draft saved before #2606 to ${shape} beside the named co-owner is approved by a person, never by autopilot`, t => {
+  test(`#2704 a draft saved before #2606 to ${shape} beside the named co-owner is approved by a person, never for autopilot or a sequence`, t => {
     const db = storedLead(t, rows)
     sender(db)
     const id = 'c'.repeat(24)
     const stored = savedDraft(db, id, to, 'draft')
     const before = stored()
     assert.throws(() => approve(db, tenant, id, false, { copyOut: true, automatic: true }), refused('lead_shared_inbox'))
+    assert.equal(approveBlockReason(db, tenant, id, { skipAccount: true, automatic: true }), 'lead_shared_inbox', 'calibration grades it as autopilot would send it')
+    // a sequence set is approved only with a mailbox to send from (the row an app-password mailbox saves: lib/outreach/mailbox.ts)
+    db.prepare("INSERT INTO users (id, email, password_hash, salt) VALUES (?, 'pat@harbourline.example', 'x', 'y')").run(tenant)
+    db.prepare("INSERT INTO mailbox_connections (id, tenant_id, provider, smtp_username, created_at, updated_at) VALUES ('m', ?, 'smtp', 'pat@harbourline.example', ?, ?)").run(tenant, new Date().toISOString(), new Date().toISOString())
+    assert.throws(() => approve(db, tenant, id, true), refused('lead_shared_inbox'), 'nor as the first email of a sequence set, whose steps the scheduler sends')
     assert.deepEqual(stored(), before)
     for (const copyOut of [false, true]) assert.equal(approveBlockReason(db, tenant, id, { skipAccount: true, copyOut }), null)
     assert.equal(listMessages(db, tenant).find(m => m.id === id)?.approval_hold ?? null, null)

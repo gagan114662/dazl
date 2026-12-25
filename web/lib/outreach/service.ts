@@ -1008,8 +1008,9 @@ const mailboxReady = (m: SendingMailbox | null): boolean => m?.kind === 'smtp' |
 // Every check approve makes before its write transaction, in the same order. Throws OutreachError on the first refusal.
 // copyOut (Refs #2198): the person will send this email themselves from their own email app, so approval does not need a
 // connected mailbox. Every other check, the sender details included (the footer and unsubscribe line go into the copied
-// email), still runs. automatic: autopilot approving its own draft, which a shared inbox beside a named owner still holds (#2704).
-function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false, automatic = false) {
+// email), still runs. automatic: the approval of an email an automatic sender sends (autopilot's own draft, the drafts calibration
+// grades for it, a sequence set the scheduler sends on a timer), which a shared inbox beside a named owner still holds (#2704).
+function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false, automatic = sequenceSet) {
   if (!sequenceSet && tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, id)) throw new OutreachError('approve_sequence_set')
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
@@ -1025,9 +1026,9 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 // Read-only: why approve would refuse this message right now (its error code), or null. The same approveChecks plus the
 // identity hold approve re-reads under its write lock. skipAccount leaves out only the account-wide checks (sender details,
 // Gmail) so a view can tell "fix your setup" apart from a hold on the lead itself; approve never skips them.
-export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean } = {}): string | null {
+export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean; automatic?: boolean } = {}): string | null {
   try {
-    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut)
+    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut, !!o.automatic)
     // #855, last: every other hold on the draft, its lead or the account is said before the cooldown.
     const v = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
     return v.ok ? null : v.code
@@ -1035,14 +1036,15 @@ export function approveBlockReason(db: Database.Database, tenantId: string, id: 
 }
 
 export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean; automatic?: boolean } = {}): void {
-  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut, !!o.automatic)
+  const automatic = !!o.automatic || sequenceSet
+  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut, automatic)
   // #855: another play may have contacted this recipient or company after this draft was made. Read here, and again under the write
   // lock below after every other hold (a website review hold is left to that read, so it is said first).
   const early = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
   if (!early.ok && early.rule !== 'domain_review') throw new OutreachError(early.code)
   db.transaction(() => {
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
-    refuse(mayEmail(db, 'approve.lock', messageWho(tenantId, m, { automatic: !!o.automatic })))
+    refuse(mayEmail(db, 'approve.lock', messageWho(tenantId, m, { automatic })))
     snapshotSignalContext(db, tenantId, id)
     db.prepare("UPDATE outreach_messages SET status = 'approved', approved_hash = ? WHERE id = ? AND tenant_id = ? AND status = 'draft'").run(hash(m.to_email, m.subject, m.body), id, tenantId)
   }).immediate()
