@@ -348,7 +348,7 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
     return { kind: 'leads', label: `Stopped early - ${n} lead${n === 1 ? '' : 's'} kept`, detail: `Partial: ${cause}`, next: null, partial: cause }
   }
   if (j.status === 'done' && j.error === STALLED) {
-    const n = j.lead_count ?? 0, cause = `this search made no progress for ${stalledFor()}, so dazl stopped it - the result may be incomplete.`
+    const n = j.lead_count ?? 0, cause = `This search made no progress for ${stalledFor()}, so dazl stopped it - the result may be incomplete.`
     return { kind: 'leads', label: `Stopped - no progress for ${stalledFor()} - ${n} lead${n === 1 ? '' : 's'} kept`, detail: `Partial: ${cause}`, next: null, partial: cause }
   }
   const enrich = enrichState(j)

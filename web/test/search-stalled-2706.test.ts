@@ -48,7 +48,7 @@ test('#2706 a search with no progress for an hour ends as stopped, keeps the lea
   assert.deepEqual([last.company, last.turn], ['Buyer 2 Offices', 1], 'no request after the hour without progress')
   const shown = await scan.shown()
   assert.deepEqual([shown.status, shown.lead_count, shown.outcome.kind, shown.outcome.label], ['done', 2, 'leads', 'Stopped - no progress for 1 hour - 2 leads kept'])
-  assert.equal(shown.outcome.partial, 'this search made no progress for 1 hour, so dazl stopped it - the result may be incomplete.')
+  assert.equal(shown.outcome.partial, 'This search made no progress for 1 hour, so dazl stopped it - the result may be incomplete.')
   assert.deepEqual(reported.map(e => [e.code, e.job]), [['stalled', scan.id]], 'reported once as a fault')
 })
 
