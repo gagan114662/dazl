@@ -20,6 +20,8 @@
 //     key_unreadable                   the saved key could not be decrypted (master key or stored data is wrong)
 //     scan_timeout                     the scan ran past its time limit
 //     timeout                          the reaper ended a scan whose last attempt stopped renewing its claim
+//     stalled                          a live attempt made no progress for STALLED_RUNNING_S and ended its own scan (#2706); reported
+//                                      also when it kept leads and ended 'done', since nothing else would say it got stuck
 //     accounting_failed                a paid call answered and its cost could not be saved
 //     accounting_uncertain             a paid call may have been billed and has no settled cost
 //     source_error                     a lead source failed and no source ran clean
@@ -67,7 +69,7 @@ import { ProviderError } from '../llm/provider.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 
 export const FAULT_SCAN_ENDINGS: ReadonlySet<string> = new Set([
-  'provider_rate_limited', 'provider_rejected', 'key_rejected', 'key_unreadable', 'scan_timeout', 'timeout', 'accounting_failed',
+  'provider_rate_limited', 'provider_rejected', 'key_rejected', 'key_unreadable', 'scan_timeout', 'timeout', 'stalled', 'accounting_failed',
   'accounting_uncertain', 'source_error', 'feedback_unreadable', 'research_interrupted', 'discovery_save_failed', 'native_search_estimate_exceeded', 'native_search_provider_limit', 'native_search_accounting_pending',
   'spend_accounting_unavailable', 'spend_count_failed', 'spend_config_invalid', 'model_unpriced', 'spend_refused', 'ownership_lost', 'unlisted',
 ])
