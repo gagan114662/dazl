@@ -292,7 +292,7 @@ test('a lead whose proof page is gone is dropped and counted, never listed; the 
 
 for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], [true, 'dana.ruiz'], [true, 'info'], [true, 'office'], [true, 'geral'], [true, 'biuro'], [true, 'reception'], [true, 'alex.lee']] as const) test(
   alreadyNamed ? `Discovery matches a named dentist to the clinic contact (${mailbox})` : mailbox === 'dana.ruiz' ? 'Discovery starts contact enrichment and makes a proven named contact actionable'
-    : 'Discovery starts contact enrichment and keeps a shared inbox out of Ready',
+    : 'Discovery starts contact enrichment and makes the clinic\'s shared inbox beside its named buyer actionable',
   async t => {
   t.mock.method(Date, 'now', () => Date.parse('2026-11-26T12:00:00Z'))
   const crawlSetting = process.env.SITECRAWL_ENABLED
@@ -357,8 +357,8 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
   const displayed = discoverContact(contactLead)
   assert.equal(displayed?.person?.name, 'Dana Ruiz')
   // Contact depth (product call 2026-12-14): the clinic's own published inbox (info@, office@) read on its own site is shown as its
-  // contact when no named person's own address is published, said as a company inbox; since #2606 it never turns Approve on.
-  // reception@ is not a contact route the crawl reads.
+  // contact when no named person's own address is published, said as a shared inbox; beside the named buyer it turns Approve on
+  // (#2704, narrowing #2606). reception@ is not a contact route the crawl reads.
   const companyInbox = mailbox === 'info' || mailbox === 'office' || mailbox === 'geral' || mailbox === 'biuro'
   assert.equal(displayed?.email?.address ?? null, hasPersonalAddress || companyInbox ? address : null)
   assert.equal(displayed?.companyInbox ?? false, companyInbox)
@@ -368,7 +368,7 @@ for (const [alreadyNamed, mailbox] of [[false, 'office'], [false, 'dana.ruiz'], 
     // 3d617b0c: an address read beside the buyer on their own page is stored under the verified-on-source-page label
     // (discoverEmailLabel), the only label READY accepts since 4fb339bc; the approval check below still has to pass with it
     hasPersonalAddress ? [discoverEmailLabel(address, 'Dana Ruiz', title), origin + '/team'] : companyInbox ? [COMPANY_INBOX_LABEL, origin + '/team'] : undefined)
-  assert.equal(discoverApprove(contactLead, new Date(Date.now())).ok, hasPersonalAddress)
+  assert.equal(discoverApprove(contactLead, new Date(Date.now())).ok, hasPersonalAddress || companyInbox)
 })
 
 test('#1726 and #1980: a saved work address gets routing evidence without lifting source review', async t => {
