@@ -1,4 +1,4 @@
-import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply } from '../../../lib/discover/card.ts'
+import { discoverContact, discoverSite, emailOnCompanySite, discoverLikelyEmail, discoverRequestReply, PROVIDER_EMAIL_SOURCE } from '../../../lib/discover/card.ts'
 import { peopleSearchable } from '../../../lib/people/searchable-holds.ts'
 import { domainBasisFor, emailsInText, publishedContact, type PublishedEmailLead } from '../../../lib/outreach/published-email.ts'
 
@@ -118,6 +118,9 @@ function emailEvidence(lead: EmailLead): { address: string; source: string | nul
 }
 
 function EmailProvenance({ email, displayOnly }: { email: NonNullable<ReturnType<typeof emailEvidence>>; displayOnly: boolean }) {
+  if (email.source === PROVIDER_EMAIL_SOURCE) return <div className="text-xs text-[var(--ink-2)] break-words" data-testid="provider-work-email">
+    Work email: {email.address} <span>(found by Prospeo, not published by the company)</span>
+  </div>
   return <div className="text-xs text-[var(--ink-2)] break-words" data-testid={displayOnly ? 'company-first-published-email' : 'published-work-email'}>
     Published work email{displayOnly ? ' (display only)' : ''}: {email.address}{' '}
     <FieldSource field="Email" source={email.source} />

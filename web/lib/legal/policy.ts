@@ -18,7 +18,7 @@ export const PRIVACY_REQUIRES_ENV = {
   DAZL_TRACE_CAPTURE: '',           // unset: no debug copies of scans are kept
   // #1428: unset, so the providers the policy does not name are never called
   TINYFISH_ENABLED: '',             // lib/search/tinyfish.ts tinyfishEnabled: TinyFish search and fetch
-  DAZL_PAID_VENDORS: '',            // lib/paid-vendors.ts: OpenAI, Apollo, People Data Labs, ZeroBounce, Jina
+  DAZL_PAID_VENDORS: '',            // lib/paid-vendors.ts: OpenAI, Apollo, People Data Labs, ZeroBounce, Jina, Prospeo
   DAZL_DISCOVER_LANE: '',           // lib/scan/runner.ts laneSwitchedOn: '0' would run the older engine (TinyFish, Jina, key enrichment)
   AUTOPILOT_AVAILABLE: '',          // lib/beta.ts: sending without a person's approval
   DAZL_SOCIAL_SIGNALS: '',          // lib/search/social-posts.ts socialSignalsEnabled: reading public Reddit and X posts (#2591)
@@ -86,6 +86,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
   'api.apollo.io': { name: 'Apollo', role: 'customer_provider', off: 'DAZL_PAID_VENDORS' },
   'api.peopledatalabs.com': { name: 'People Data Labs', role: 'customer_provider', off: 'DAZL_PAID_VENDORS' },
   'api.zerobounce.net': { name: 'ZeroBounce', role: 'provider', off: 'DAZL_PAID_VENDORS' }, // #899: mailbox check of a guessed US work address; only with EMAIL_GUESS_ENABLED and an operator key
+  'api.prospeo.io': { name: 'Prospeo', role: 'provider', off: 'DAZL_PAID_VENDORS' }, // lib/people/prospeo.ts: the name and company website of a lead's buyer, on the operator's key. The policy must name Prospeo before this is switched on in production
   'api.telegram.org': { name: 'Telegram', role: 'provider' }, // #1088: operator alerts only, and only when OPS_ALERT_WEBHOOK_URL is a Telegram bot URL: the scrubbed error summary (lib/ops/errors.ts alertText), never customer content
   'api.hubapi.com': { name: 'HubSpot', role: 'customer_provider' },
   'api.pipedrive.com': { name: 'Pipedrive', role: 'customer_provider' },

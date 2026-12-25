@@ -6,12 +6,13 @@
 //   zerobounce     -> no mailbox check: a pattern-derived address stays "unverified", with a free MX lookup of its domain;
 //   openai         -> scans run on Claude (an OpenAI key is not used for scans);
 //   jina           -> our own fetch of the page (lib/scan/fetch-page.ts).
+//   prospeo        -> the free website pass alone (owner decision 2026-12-25: the one lookup he approved, lib/people/paid-work-email.ts).
 // TinyFish (search / fetch) and the OpenRouter free decider are not on this list: TinyFish runs inside its free allowance and the
 // decider is a free model; both are governed by their own caps.
-export const PAID_VENDORS = ['apollo', 'pdl', 'zerobounce', 'openai', 'jina'] as const
+export const PAID_VENDORS = ['apollo', 'pdl', 'zerobounce', 'openai', 'jina', 'prospeo'] as const
 export type PaidVendor = typeof PAID_VENDORS[number]
 
-const NAMES: Record<PaidVendor, string> = { apollo: 'Apollo', pdl: 'People Data Labs', zerobounce: 'ZeroBounce', openai: 'OpenAI', jina: 'Jina Reader' }
+const NAMES: Record<PaidVendor, string> = { apollo: 'Apollo', pdl: 'People Data Labs', zerobounce: 'ZeroBounce', openai: 'OpenAI', jina: 'Jina Reader', prospeo: 'Prospeo' }
 
 export function paidVendorsAllowed(env: Record<string, string | undefined> = process.env): Set<PaidVendor> {
   // an operator setting of the process: a call's own env (a test's, a staging fake's) that does not name it does not turn it off

@@ -93,6 +93,7 @@ import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-sit
 import { effectiveCapUsd, noteAccountLimitRefusal, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
+import { findPaidWorkEmails } from '../people/paid-work-email.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
 import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
@@ -2538,6 +2539,13 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     }
   } finally {
     if (routingPending) {
+      // Off by default. After the free website pass, before the mail check, so both kinds of address are checked the same way.
+      try {
+        await findPaidWorkEmails(db, job.user_id, job.id, { fetchImpl, alive: () => postFinishAliveStrict(db, job), allowed: (id, name, email) => {
+          const lead = byId.get(id)
+          return !!lead && !rules.personHeld(lead.company, lead.domain, name, email) && !rules.accountHold({ ...lead, email })
+        } })
+      } catch (error) { captureError(error, { source: 'worker', where: 'paid-work-email', tenantId: job.user_id, ref: job.id }) }
       await recordPublishedMailRouting(db, { tenantId: job.user_id, jobId: job.id, attempts: job.attempts })
       endEnrichment(db, job.id, job.attempts)
     }
