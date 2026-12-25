@@ -19,6 +19,7 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { addEnrichment } from '../lib/connectors/store.ts'
+import { COMPANY_INBOX_LABEL } from '../lib/discover/card.ts'
 import { discoverJobCounts } from '../lib/discover/state-db.ts'
 import { beginScanTrace, capTrace, getTrace, listTraces } from '../lib/evals/capture.ts'
 import { traceStep, withTraceSteps } from '../lib/evals/steps.ts'
@@ -116,6 +117,20 @@ test('each accepted lead is one lead.readiness row with its route, date and the 
   }
   // Ready is the product's own count: the one the Leads header shows for this search.
   assert.equal(readinessRows(spans).filter(r => r.ready).length, (await discoverJobCounts(sqliteDb(db), T, J))?.ready)
+})
+
+// #2704: the company's own site prints only its inbox, beside the named owner. It is Ready once its mailbox is confirmed, and until
+// then its row says the mailbox holds it, as an own address's would, not that a shared inbox does.
+test('#2704 a shared inbox beside a named owner is recorded as held by its mailbox, then Ready', async t => {
+  for (const [routing, expected] of [[null, { ready: false, reason: 'email_unconfirmed' }], ['info@owner.example|accepted', { ready: true, reason: undefined }]] as const) {
+    const { db, lead, person, row } = store()
+    t.after(() => db.close())
+    lead('owner'); person('owner')
+    addEnrichment(db, T, 'owner', { connector: 'discover', kind: 'email', value: 'info@owner.example', label: COMPANY_INBOX_LABEL, confidence: null, source_url: 'https://owner.example/contact', source_date: DATED, retrieved_at: 1 })
+    if (routing) row('owner', 'deliverability', routing)
+    const { row: stored, trace } = await captured(db)
+    assert.deepEqual(readinessRows(trajectSpans(stored, trace)), [{ host: 'owner.example', route: 'shared_inbox', has_date: true, named: true, ...expected }])
+  }
 })
 
 test('the readiness rows and scores carry no name, address, phone number, request or page text', async t => {

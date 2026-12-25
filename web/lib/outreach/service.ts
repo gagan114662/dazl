@@ -22,7 +22,7 @@ import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
 import { pickCrawledEmail, addressCitationUrl, draftEvidenceUrls } from './published-email.ts'
-import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverContact, discoverLikelyEmail, discoverLinkedIn, discoverOwnerInbox, discoverPublicBodyHeld, profileFitScore } from '../discover/card.ts'
 import { linkedinDraftText, type LinkedinDraft } from './linkedin-draft.ts'
 import { discoverLeadSql, discoverNoTable, discoverStatesFromRows, discoverStoredLeadSql, type DiscoverLeadRow, type DiscoverStoredRow } from '../discover/state-db.ts'
 import { personalMailbox } from './work-mailbox.ts'
@@ -183,11 +183,13 @@ export function leadEvidenceEligible(db: Database.Database, tenantId: string, le
 // grade, reason or proof changed, or by an older release, keeps its words and goes no further. A draft to a shared inbox, or to an
 // address the company's own site keeps as its inbox (#2251, even one spelling a person's name), is held too: releases before #2606
 // drafted to that inbox and counted the lead Ready, and since #2606 neither is a contact (lib/discover/card.ts discoverApprove).
+// ownerInbox (#2704): a person's own approve or send to the inbox the card shows beside a named owner (discoverOwnerInbox) is not
+// held by that rule; an automatic sender and a scheduled sequence step never pass it (lib/outreach/send-gate.ts).
 export type DiscoverDraftHold = 'lead_research_only' | 'lead_needs_review' | 'lead_shared_inbox'
 // Outreach reads the hold once per listed draft, and compiling these two statements cost more than running them, so each
 // database compiles them once. The enrichment read is kept only once it compiles: a database without that table yet retries.
 const holdReads = new WeakMap<Database.Database, { lead: Database.Statement; stored?: Database.Statement }>()
-export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string, to?: string | null): DiscoverDraftHold | null {
+export function discoverDraftHold(db: Database.Database, tenantId: string, leadId: string, to?: string | null, o: { ownerInbox?: boolean } = {}): DiscoverDraftHold | null {
   let reads = holdReads.get(db)
   if (!reads) holdReads.set(db, reads = { lead: db.prepare(discoverLeadSql) })
   const lead = reads.lead.get(tenantId, leadId) as DiscoverLeadRow | undefined
@@ -199,7 +201,8 @@ export function discoverDraftHold(db: Database.Database, tenantId: string, leadI
   if (state === 'review') return 'lead_needs_review'
   const address = norm(to ?? '')
   const companyInbox = (r: DiscoverStoredRow) => r.connector === 'discover' && r.kind === 'email' && r.label === COMPANY_INBOX_LABEL && norm(r.value) === address
-  return address && (isGenericInbox(address) || stored.some(companyInbox)) ? 'lead_shared_inbox' : null
+  if (!address || !(isGenericInbox(address) || stored.some(companyInbox))) return null
+  return o.ownerInbox && discoverOwnerInbox({ ...lead, enrichments: stored }) === address ? null : 'lead_shared_inbox'
 }
 
 // Server-created test material (test = 1) addressed to the currently allowlisted,
@@ -642,8 +645,10 @@ const discoveryContactFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, 
 const discoveryEmailFromEvidence = (lead: Omit<DiscoveryRecipientLead, 'id'>, enrichments: DiscoveryContactEvidence[]) =>
   discoveryContactFromEvidence(lead, enrichments)?.email ?? null
 
+const discoverContactEvidence = (db: Database.Database, tenantId: string, leadId: string) =>
+  db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[]
 const discoverOwnContact = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
-  discoveryContactFromEvidence({ name, company_domain: companyDomain }, db.prepare(`SELECT kind, connector, value, label, source_url, retrieved_at FROM lead_enrichments WHERE tenant_id = ? AND lead_id = ? AND ${DISCOVERY_CONTACT_EVIDENCE} ORDER BY retrieved_at, id`).all(tenantId, leadId) as DiscoveryContactEvidence[])
+  discoveryContactFromEvidence({ name, company_domain: companyDomain }, discoverContactEvidence(db, tenantId, leadId))
 const discoverOwnEmail = (db: Database.Database, tenantId: string, leadId: string, name: string | null, companyDomain: string | null) =>
   discoverOwnContact(db, tenantId, leadId, name, companyDomain)?.email ?? null
 
@@ -694,11 +699,15 @@ const refuse = (v: Verdict): void => { if (!v.ok) throw new OutreachError(v.code
 type DraftAddress = { to: string; addressUrl: string; crawled: CrawledRows; own: boolean }
 // The address a discovery lead's draft goes to: the named person's own, as the card decides it (lib/discover/card.ts
 // discoverContact), with the page that prints it. own: the lead has such an address. The company inbox the card shows when no
-// person's own address is published is never drafted to (#2606): the draft would greet a person at a shared desk.
+// person's own address is published is drafted to only beside a named owner and only when the person did not ask for the likely
+// address instead (#2704, card.ts discoverOwnerInbox; #2606 otherwise); it is never the person's own (own stays false), so the
+// draft greets no one by name there (composeLeadCopy).
 function discoverDraftAddress(db: Database.Database, tenantId: string, lead: Lead & { company_domain: string | null }, likely: boolean): DraftAddress {
-  const contact = discoverOwnContact(db, tenantId, lead.id, lead.name, lead.company_domain)
+  const evidence = discoverContactEvidence(db, tenantId, lead.id)
+  const contact = discoveryContactFromEvidence({ name: lead.name, company_domain: lead.company_domain }, evidence)
   const mine = contact?.companyInbox ? null : contact?.email ?? null
-  let row = mine ? { value: mine.address, source_url: mine.source } : undefined
+  const ownerInbox = mine || likely ? null : discoverOwnerInbox({ name: lead.name, company_domain: lead.company_domain, source_kind: 'discover', enrichments: evidence })
+  let row = mine ? { value: mine.address, source_url: mine.source } : ownerInbox && contact?.email ? { value: ownerInbox, source_url: contact.email.source } : undefined
   // Asked for by a person, and only when no verified address exists: the lead's likely email, by the card's own rule (a named
   // person, the company's own domain, the person's name in the address, never a shared inbox). Every recipient rule still applies.
   if (!row && likely) {
@@ -999,14 +1008,15 @@ const mailboxReady = (m: SendingMailbox | null): boolean => m?.kind === 'smtp' |
 // Every check approve makes before its write transaction, in the same order. Throws OutreachError on the first refusal.
 // copyOut (Refs #2198): the person will send this email themselves from their own email app, so approval does not need a
 // connected mailbox. Every other check, the sender details included (the footer and unsubscribe line go into the copied
-// email), still runs.
-function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false) {
+// email), still runs. automatic: the approval of an email an automatic sender sends (autopilot's own draft, the drafts calibration
+// grades for it, a sequence set the scheduler sends on a timer), which a shared inbox beside a named owner still holds (#2704).
+function approveChecks(db: Database.Database, tenantId: string, id: string, sequenceSet: boolean, skipAccount = false, copyOut = false, automatic = sequenceSet) {
   if (!sequenceSet && tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status NOT IN ('stopped','done')").get(tenantId, id)) throw new OutreachError('approve_sequence_set')
   const m = getMsg(db, tenantId, id)
   if (!m) throw new OutreachError('not_found')
   if (m.status !== 'draft') throw new OutreachError('not_a_draft')
   if (hasDraftPlaceholder(m.subject, m.body)) throw new OutreachError('placeholder')
-  refuse(mayEmail(db, 'approve', messageWho(tenantId, m), {
+  refuse(mayEmail(db, 'approve', messageWho(tenantId, m, { automatic }), {
     account: () => !skipAccount && !getSettings(db, tenantId) ? 'sender_identity_missing'
       : !skipAccount && !copyOut && !mailboxReady(sendingMailbox(db, tenantId)) ? 'gmail_not_connected' : null,
   }))
@@ -1016,24 +1026,25 @@ function approveChecks(db: Database.Database, tenantId: string, id: string, sequ
 // Read-only: why approve would refuse this message right now (its error code), or null. The same approveChecks plus the
 // identity hold approve re-reads under its write lock. skipAccount leaves out only the account-wide checks (sender details,
 // Gmail) so a view can tell "fix your setup" apart from a hold on the lead itself; approve never skips them.
-export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean } = {}): string | null {
+export function approveBlockReason(db: Database.Database, tenantId: string, id: string, o: { skipAccount?: boolean; copyOut?: boolean; automatic?: boolean } = {}): string | null {
   try {
-    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut)
+    const m = approveChecks(db, tenantId, id, false, !!o.skipAccount, !!o.copyOut, !!o.automatic)
     // #855, last: every other hold on the draft, its lead or the account is said before the cooldown.
     const v = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
     return v.ok ? null : v.code
   } catch (e) { if (e instanceof OutreachError) return e.code; throw e }
 }
 
-export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean } = {}): void {
-  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut)
+export function approve(db: Database.Database, tenantId: string, id: string, sequenceSet = false, o: { copyOut?: boolean; automatic?: boolean } = {}): void {
+  const automatic = !!o.automatic || sequenceSet
+  const m = approveChecks(db, tenantId, id, sequenceSet, false, !!o.copyOut, automatic)
   // #855: another play may have contacted this recipient or company after this draft was made. Read here, and again under the write
   // lock below after every other hold (a website review hold is left to that read, so it is said first).
   const early = mayEmail(db, 'approve.cooldown', messageWho(tenantId, m))
   if (!early.ok && early.rule !== 'domain_review') throw new OutreachError(early.code)
   db.transaction(() => {
     // Read under the write lock, the same lock the identity review action takes, so a withdraw cannot slip in between this check and the update.
-    refuse(mayEmail(db, 'approve.lock', messageWho(tenantId, m)))
+    refuse(mayEmail(db, 'approve.lock', messageWho(tenantId, m, { automatic })))
     snapshotSignalContext(db, tenantId, id)
     db.prepare("UPDATE outreach_messages SET status = 'approved', approved_hash = ? WHERE id = ? AND tenant_id = ? AND status = 'draft'").run(hash(m.to_email, m.subject, m.body), id, tenantId)
   }).immediate()
@@ -1284,7 +1295,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   // senderCheck re-proves the sending identity for the transport in use; authority adds that transport's connection
   // generation to the shared recheck (send-authority.ts).
   // now is read at the handoff itself, after the await
-  const handoffWho = messageWho(tenantId, m, { excludeMessageId: m.id })
+  const handoffWho = messageWho(tenantId, m, { excludeMessageId: m.id, automatic: !!d.authorize })
   const handoffRecheck = (senderCheck: () => string | null, authority: { sender: string; expectRefreshCt?: string; smtpConnectionId?: string }): Yes => {
     let final = m
     try {
