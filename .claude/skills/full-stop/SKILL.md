@@ -1,11 +1,11 @@
 ---
 name: full-stop
-description: The default way to finish a change in dazl. Trigger this if the user says 'full stop' (even as a closing "Full stop." that reads like emphasis) or 'full send', or asks to get a PR ready for the lead agent. Proves the change, reviews it with the council, files the PR, babysits CI, then stops for the lead agent to merge.
+description: The default way to finish a change in dazl. Trigger this if the user says 'full stop' (even as a closing "Full stop." that reads like emphasis) or 'full send', or asks to get a PR ready for the lead agent. Proves the change, reviews it with one reviewer, files the PR, babysits CI, then stops for the lead agent to merge.
 ---
 
 > Vendored from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT, see `../LICENSE-tstack`) and adapted for
 > dazl. In tstack, full-stop defers to full-send; here it holds the workflow itself, because in dazl nobody but
-> The lead agent merges. See `../README.md` for every change from upstream.
+> the lead agent merges. See `../README.md` for every change from upstream.
 
 # Full Stop (the dazl default)
 
@@ -18,14 +18,13 @@ that is ready for the lead agent. Your updates may go unread until you stop, so 
 1. **Finish the change.** Do the smallest change that meets the goal. Fix the case that happened, not every case
    that could. Work on a branch, never on `main`. Keep at most two of your PRs open at a time.
 2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Review it with the `council` skill.** The three reviewer agents (`.claude/agents/reviewer-*.md`) review the
-   change; fix what they rightly find and loop until they agree, or until a disagreement is written down for
-   the lead agent. For a small change you may use `sol-loop` (one reviewer, not your own model) instead; say which you
-   used.
-4. **File the PR with the `file-pr` skill.** Bring `main` in first (see "Updating from main"). Put the council
+3. **Review it with the `sol-loop` skill** (one reviewer, not your own model). Fix what it rightly finds. This is
+   preparation: the review that counts is started by the lead agent after you hand off (`AGENTS.md`, "Shipping without
+   waiting"), so do not run the full council yourself.
+4. **File the PR with the `file-pr` skill.** Bring `main` in first (see "Updating from main"). Put the review
    result and one line on how you proved the change in the description.
 5. **Babysit the PR with the `babysit-pr` skill.** Fix real CI failures and review findings. Prove each fix
-   before you push it. When a fix changes behavior, run the council again on the new diff.
+   before you push it. When a fix changes behavior, run the review again on the new diff.
 6. **Stop at the gate and hand off.** See "Ready for the lead agent".
 
 Stay active from step 1 to step 6. If you end your turn while CI is running, make sure something wakes you (see
@@ -60,7 +59,7 @@ Where you can, commit the issue's reported scenario as a test whose name carries
 ## Never merge
 
 You may commit and push to this task's own branch. Never merge, enable auto-merge, enter a merge queue, push to
-`main`, close a PR, bypass branch protection, or ask another agent to do any of those. The lead agent merges.
+`main`, close a PR, bypass branch protection, or ask another agent to do any of those. The lead agent merges; only the lead agent may hand that to someone else, for a change it wrote itself.
 
 ### Updating from main
 
@@ -73,14 +72,14 @@ force-push a pushed branch, reviewed or not.
 The PR is ready when all of these are true on the latest commit:
 
 - Your proof covers every change in the diff.
-- The council (or sol-loop) approved the current behavior diff, or each open disagreement is written in the PR.
+- Your reviewer approved this head, or each open disagreement is written in the PR with both sides.
 - CI is green on the exact head.
 - Every review finding is fixed, or answered with a reason on the PR.
 - The branch is mergeable with `main` (no conflicts).
 - The PR body and commit messages say `Refs #N`, never a closing keyword (CI job `no-closing-keywords`).
 
 Then stop and report, on the PR and to the user: the PR link, the **exact head SHA**, the test commands and their
-output, the council result, what is NOT verified, and that the PR is open and unmerged, waiting for the lead agent.
+output, the review result, what is NOT verified, and that the PR is open and unmerged, waiting for the lead agent.
 
 If something blocks readiness, say what blocks it, what you tried, and what you need. Ask the user with the
 harness's question tool when you cannot continue alone (proof impossible within the safety rules, the goal is

@@ -1,6 +1,6 @@
 ---
 name: council
-description: Trigger this if the user says 'council', and as the review step of full-stop. Three adversarial reviewer agents on different Claude models review the change in parallel; the author fixes what they rightly find and loops until all three approve.
+description: Trigger this if the user says 'council', and when the lead agent reviews a finished PR. Three adversarial reviewer agents on different Claude models review the change in parallel; the author fixes what they rightly find and loops until all three approve.
 ---
 
 > Vendored from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT, see `../LICENSE-tstack`) and adapted for
@@ -62,12 +62,13 @@ Do not let repeated reviews grow the change. It is your job to keep the scope to
 
 ## Recording the result
 
-Put the result in the PR description. dazl keeps model names out of commits, PRs and PR comments, so use the seat
+The agent that ran the council posts the result on the PR, with the exact head SHA each seat approved. dazl keeps model names out of commits, PRs and PR comments, so use the seat
 names:
 
 ```markdown
 ## Council review
 
+Head approved: <40-hex SHA>
 Rounds: 2
 
 | Reviewer | Round 1 | Round 2 |

@@ -9,9 +9,9 @@ description: Trigger this if the user says 'full send'. In dazl this does NOT me
 # Full Send (dazl: same as full-stop, never merges)
 
 Upstream, "full send" takes a change all the way to a merged PR. **In dazl it must not merge:** the lead agent is the only
-one who merges and deploys (`docs/PROCESS.md`), and nobody else may merge, enable auto-merge, push to `main` or bypass
+one who merges and deploys (`AGENTS.md`), and nobody else may merge, enable auto-merge, push to `main` or bypass
 review on anyone's behalf.
 
 So treat "full send" exactly as "full stop": read the [full-stop](../full-stop/SKILL.md) skill and follow it (prove,
-council review, file, babysit CI, then stop with the PR open and unmerged for the lead agent). Its proof permissions and
+one review, file, babysit CI, then stop with the PR open and unmerged for the lead agent). Its proof permissions and
 dazl safety rules apply unchanged. Tell the user in your report that the PR is waiting for the lead agent, not merged.

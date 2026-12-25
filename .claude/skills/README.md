@@ -7,7 +7,7 @@ unmerged for the lead agent, who is the only one who merges and deploys (`AGENTS
 
 | Skill | Say | What it does in dazl |
 | --- | --- | --- |
-| `full-stop` | "full stop" | The default: prove, council review, file, babysit CI, stop for the lead agent. Never merges. |
+| `full-stop` | "full stop" | The default: prove, one review, file, babysit CI, stop for the lead agent. Never merges. |
 | `full-send` | "full send" | Same as `full-stop` here. It never merges in dazl. |
 | `council` | "council" | Three reviewer agents on different Claude models review in parallel; loop until all approve. |
 | `sol-loop` | "sol loop" | One review loop with the strongest reviewer agent that is not the author's model. |

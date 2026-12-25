@@ -20,17 +20,19 @@ Report to the owner only: a before/after score table, the biggest remaining loss
 
 ## Shipping without waiting
 
-**Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives Instinct (or Hermes-PC) the review, the merge or the deploy, read:
+**Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives a job to Instinct (or Hermes-PC), including host and setup tasks, it is the lead agent's. The owner's decisions stay the owner's.
 
-- **Builder:** the agent that wrote the change. Never approves, merges or deploys its own work.
-- **Reviewer:** agents that did not write any of it (the `council` or `sol-loop` skill). They approve an exact head SHA on the PR.
-- **Lead agent (first mate):** checks that the review and every check are real, then merges, deploys, checks live and closes the issue. Also writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after a merge. If the lead agent wrote the change, another agent does this.
+- **Builder:** the agent that wrote the change. Before filing it runs one reviewer (`sol-loop`); that is preparation, not approval, so the full council runs once, not twice. It never approves, merges or deploys its own work.
+- **Lead agent:** the first mate in Infinitary, the agent the owner talks to. It starts the review that counts, merges, deploys, checks live, closes the issue, and writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after a merge.
+- **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review and the merge to a crewmate that did not touch it.
 
 Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies, and an owner's hold or freeze stops merges, deploys and paid checks.
 
-1. **Review starts within 15 minutes** of a PR's checks turning green. A PR with no reviewer after that is the lead agent's to assign.
-2. **The lead agent merges, deploys and checks live in one go**, without asking the owner, once the review approves the exact head SHA on the PR (all three `council` seats, or `sol-loop` for a small change), every finding is fixed or answered, and every check is green and read. A new commit needs a new approval. Batch limits apply, and paid live checks stay inside the limit the task names, with the running total posted (`docs/NEVER-AGAIN.md` #11); with no named limit, run free checks only.
-3. **The lead agent closes the issue** when every criterion passed on dazl.ai, with the `Live check (prod <sha>): PASS` line. Otherwise it stays open and says what failed. (`no-deploy` issues close by the standing rule below.)
+1. **The lead agent starts the review within 15 minutes** of a PR's checks turning green, on the final head SHA, and posts each verdict on the PR with that SHA. It is the full `council` for sign-in, permissions, tenant isolation, billing, spending, sending, evidence, grading, migrations, `ops/`, workflows and these rules. For anything else the lead agent may use one reviewer.
+   - Every reviewer must approve. A disputed blocker or should goes to one fresh reviewer who sees both sides; if it stands, it is fixed or the PR is dropped. The lead agent never overrides it. A nit may be declined with a reason.
+   - A new commit needs a new approval. When it is only a clean merge of `main`, one reviewer confirms the PR's own change is the same and the checks are green again.
+2. **Then the lead agent merges, deploys and checks live in one go**, without asking the owner. After approval it adds `ready-to-merge` and waits for the full suite on that SHA; a short run is not a pass. For a search or lead change it runs the before and after searches itself. Batch limits apply, and paid checks stay inside the limit the task names, with the running total posted (`docs/NEVER-AGAIN.md` #11); with no named limit, run free checks only.
+3. **The lead agent closes the issue** when every criterion passed on dazl.ai, with the `Live check (prod <sha>): PASS` line and the evidence beside it. Otherwise it stays open and says what failed. (`no-deploy` issues close by the standing rule below.)
 4. **Repairs come before new work.** Review findings, red checks and failed live checks on your own PR come first. While a PR waits on someone else, start the next ready item (a migration still waits for its number, `docs/PROCESS.md`). At most two builders work at once (owner, 2026-12-25).
 5. **Aim for one PR per issue.** Before a second one, write on the issue what is left, as a checklist. Issues marked "do not start yet" stay unstarted.
 6. **A worse live result is undone the same day:** roll back by the supported deploy route, then revert the change on `main` in a reviewed PR before the next deploy. If the release migrated the database or closed a security hole, check a rollback is safe first, or fix forward.
