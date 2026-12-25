@@ -1,6 +1,6 @@
 name: release-gate
 # What must hold before a commit is deployed (issue #362; web/docs/DEPLOY.md "Release gate"). Runs on every pull request
-# touching web/ or ops/, and on every push to main, so the exact commit Instinct deploys has a run of its own:
+# touching web/ or ops/, and on every push to main, so the exact commit the first mate deploys has a run of its own:
 # - browser: the production build, then every production smoke check against it in Chromium: pages and chunks load,
 #   chunk-load recovery, the /app sign-in gate, the two-tenant leak check, the scan view transparency UI
 #   harness on fenced fixture data, release identity plus readiness, and the

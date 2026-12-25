@@ -6,12 +6,13 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 
 - **Builder (Claude):** writes code on branches, never on `main`. One focused change per branch. Every branch
   message states: what changed, exact claims, what is NOT verified, and how to test it.
-- **Reviewer (Instinct):** reads every diff, runs the tests on Linux, runs live scans with the test key, tries to
-  break it. Posts findings on the GitHub pull request (or WhatsApp if GitHub is not possible). Instinct decides:
-  her review is the merge gate (there is no GitHub branch rule on `main` since 2026-10-26; the gate is this
-  process), and Instinct merges. The builder's work is done
-  when Instinct is satisfied, not when the builder says so.
-- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given Instinct merge rights.
+- **Reviewer (the crew):** reads every diff, runs the tests on Linux, runs live scans with the test key, tries to
+  break it. Posts findings on the GitHub pull request (or WhatsApp if GitHub is not possible). The crew decides:
+  its review is the merge gate (there is no GitHub branch rule on `main` since 2026-10-26; the gate is this
+  process), and the crew merges. The first mate is the final authority to merge and move forward. The builder's
+  work is done when the review passes, not when the builder says so.
+- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the crew and the first mate merge rights.
+  Billing, database changes, mail to real people, deleting data and spending still come to the owner first.
 
 ## The scoreboard is the definition of better
 
@@ -87,7 +88,7 @@ Builder runs on Sonnet for code, Haiku for small chores; Opus only on request. A
 Changes to the evidence verifier, grading/scoring rules, product policy, spend guards or privacy are design items.
 The scheduled builder (Sonnet) writes a design note in `docs/design/<topic>.md`, opens a "DESIGN:" PR, marks the item
 "needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements;
-Instinct reviews as usual.
+The crew reviews as usual.
 
 ## Closing issues
 

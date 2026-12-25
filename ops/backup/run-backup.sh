@@ -7,7 +7,7 @@
 #   3. offhost-copy.sh, when OFFHOST_DEST is set: the encrypted copy, read back and hash-checked
 # Settings come from the environment (dazl-backup.service EnvironmentFile; no secrets needed: the off-host recipients
 # are PUBLIC keys and the database is read, never written).
-#   4. prune-backups.mts, ONLY when BACKUP_RETENTION=1 (the owner approves the numbers in docs/RECOVERY.md, Instinct sets
+#   4. prune-backups.mts, ONLY when BACKUP_RETENTION=1 (the owner approves the numbers in docs/RECOVERY.md, the first mate sets
 #      the flag): deletes local backups and off-host copies beyond RETAIN_* and refuses whole while the newest backup
 #      or its drill is in doubt. Unset or anything else: nothing is ever deleted (backups accumulate; the disk alert is
 #      the backstop). dazl-backup-check.timer alerts when backups stop or fail.

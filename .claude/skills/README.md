@@ -3,12 +3,12 @@
 Every Claude Code session on this repo loads these skills. The reviewer agents they use are in `../agents/`.
 
 **Default flow: `full-stop`.** Prove, review with the `council`, file, babysit CI, then stop with the PR open and
-unmerged for Instinct, who is the only one who merges and deploys (`docs/PROCESS.md`).
+merged once the review passes. The crew reviews and merges; the first mate is the final authority (`docs/PROCESS.md`).
 
 | Skill | Say | What it does in dazl |
 | --- | --- | --- |
-| `full-stop` | "full stop" | The default: prove, council review, file, babysit CI, stop for Instinct. Never merges. |
-| `full-send` | "full send" | Same as `full-stop` here. It never merges in dazl. |
+| `full-stop` | "full stop" | The default: prove, council review, file, babysit CI, merge at the gate. |
+| `full-send` | "full send" | Same as `full-stop` here, including the merge. |
 | `council` | "council" | Three reviewer agents on different Claude models review in parallel; loop until all approve. |
 | `sol-loop` | "sol loop" | One review loop with the strongest reviewer agent that is not the author's model. |
 | `file-pr` | "file a PR" | A short PR that leads with the problem, plus dazl's claims / not-verified / how-to-test. |
@@ -30,9 +30,9 @@ Codex-only `agents/openai.yaml` interface files were not vendored.
 
 ## Changes from upstream
 
-- **No merging.** `full-send` no longer merges; it runs `full-stop`. `full-stop` holds the workflow itself, uses the
-  `council` for review, and stops at a "Ready for Instinct" gate. `babysit-pr`, `modernize` and `takeover` never
-  merge.
+- **Merging by the crew.** `full-send` runs `full-stop`. `full-stop` holds the workflow itself, uses the `council` for
+  review, and merges at a "Ready to merge" gate, except for billing, database, mail, deletion and spending changes,
+  which wait for the owner. `babysit-pr`, `modernize` and `takeover` never merge.
 - **Review by Claude models, not other providers.** `council` seats the three reviewer agents instead of one model
   per provider; `sol-loop` uses the strongest reviewer agent that is not the author's model instead of GPT Sol.
 - **dazl safety rules win.** A "full stop" request permits local builds, browser automation against a local server
@@ -40,7 +40,7 @@ Codex-only `agents/openai.yaml` interface files were not vendored.
   production data or configuration.
 - **No model names in commits, PRs or PR comments** (a dazl rule). `file-pr`, `leaving-pr-comments`, `council` and
   `sol-loop` name the harness or the reviewer seat instead of a model.
-- **No history rewrites.** Instinct reviews exact head SHAs, so a pushed branch takes `main` by a merge
+- **No history rewrites.** The crew reviews exact head SHAs, so a pushed branch takes `main` by a merge
   commit, never a rebase, amend, squash or force-push. Every skill says the same (`babysit-pr`, `full-stop`,
   `modernize`, and `pr-wait`'s DIRTY/BEHIND hints).
 - **`babysit-pr` without `gh`.** In Claude Code cloud sessions `gh` is installed but not authenticated. `pr-wait`

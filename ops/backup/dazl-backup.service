@@ -1,4 +1,4 @@
-# Hourly backup of the dazl SQLite database (ops/backup/run-backup.sh; docs/RECOVERY.md). A TEMPLATE: Instinct installs
+# Hourly backup of the dazl SQLite database (ops/backup/run-backup.sh; docs/RECOVERY.md). A TEMPLATE: the first mate installs
 # it after the owner approves the targets and the off-host destination. Copy to /etc/systemd/system/, set the env file,
 # then: systemctl daemon-reload && systemctl enable --now dazl-backup.timer dazl-backup-check.timer
 [Unit]

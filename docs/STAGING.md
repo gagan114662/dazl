@@ -60,7 +60,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
   - a broken commit, which is removed while the live release keeps serving;
   - the floor being reached mid-build.
 
-## One-time setup (Instinct, on the box, as root)
+## One-time setup (the first mate, on the box, as root)
 
 1. **DNS.** Add an `A` record `staging.dazl.ai` pointing to the box's public IPv4 address, the same as `dazl.ai`. Add an `AAAA` record too if `dazl.ai` has one. Check with `dig +short staging.dazl.ai`.
 2. **User and directories:**
@@ -130,7 +130,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
    systemctl list-timers dazl-staging-prebuilt.timer
    ```
 
-## Sign in with Google (runbook, Instinct)
+## Sign in with Google (runbook, the first mate)
 Staging can sign people in with Google through its **own** OAuth client, used for identity only. Gmail stays stubbed:
 the Gmail client is never configured on staging, and the app refuses sign-in on staging while it is.
 1. In Google Cloud, create a new OAuth client (Web application) for staging only. Its consent screen asks only for
@@ -172,7 +172,7 @@ No real site changes its stack on demand, so an adoption, a removal and an outag
 
 Code: `web/lib/scan/tech-fixture.ts`; tests `web/test/tech-fixture-769.test.ts`, `web/test/tech-fixture-route-769.test.ts`.
 
-## Stripe in test mode (runbook, Instinct)
+## Stripe in test mode (runbook, the first mate)
 Staging takes test-mode Stripe only: `deploy.sh --check-env` refuses any `sk_live_` or `rk_live_` key, and staging never holds a live key. Set these four values in `/etc/dazl-staging/env`, all from the Stripe dashboard with **Test mode** switched on:
 
 | Variable | Value | Where it comes from |
@@ -207,7 +207,7 @@ The same chain is pinned in CI without Stripe by `web/test/stripe-flow.test.ts`,
 - `curl -s https://staging.dazl.ai/api/health` reports the commit at the head of `main`. After the next merge it changes within about 2 minutes plus build time.
 - Locally, the same checks run in Chromium: `DAZL_ENV=staging npm run build && npm run test:smoke:staging` (in `web/`).
 
-## Send-safety scenarios (runbook, Instinct; issue #362)
+## Send-safety scenarios (runbook, the first mate; issue #362)
 `web/scripts/staging-send-scenarios.mts` drives the app's real send, sequence, reply-sync, unsubscribe and uncertain-send code through six scenarios and writes `evidence.json`:
 
 | scenario | proves |

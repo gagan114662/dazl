@@ -1,7 +1,7 @@
 // Backup retention (issue #360; docs/RECOVERY.md "Retention"). Deletes local backups and off-host copies beyond the
 // owner-approved policy, and only when the newest backup is known good. Run by ops/backup/run-backup.sh after a
 // backup, its restore check and its off-host copy all passed, and only when BACKUP_RETENTION=1 (the owner approves the
-// numbers, Instinct sets the flag; until then backups accumulate and nothing is ever deleted).
+// numbers, the first mate sets the flag; until then backups accumulate and nothing is ever deleted).
 //   local (--dir):        the newest RETAIN_LOCAL (default 48: two days of hourly backups) by sidecar createdAt
 //   off-host (--offhost): never for s3:BUCKET/PREFIX (the box's key cannot delete; the bucket lifecycle rule expires
 //                         copies). Otherwise the newest RETAIN_OFFHOST_HOURLY copies (default 48), plus the newest copy of each of the

@@ -1,5 +1,5 @@
 # Alerts when the scheduler is stale, crashed, or tenants are blocked or overdue (web/scripts/ops/scheduler-check.mts;
-# docs/SCHEDULER.md). A TEMPLATE for Instinct: copy with the .timer to /etc/systemd/system/, replace CHANGE-ME, then
+# docs/SCHEDULER.md). A TEMPLATE for the first mate: copy with the .timer to /etc/systemd/system/, replace CHANGE-ME, then
 # systemctl daemon-reload && systemctl enable --now dazl-scheduler-check.timer. It only reads the app's health endpoint.
 [Unit]
 Description=dazl scheduler freshness check

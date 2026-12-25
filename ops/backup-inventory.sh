@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Backup inventory for the dazl host (issue #360; docs/RECOVERY.md "Step 1: inventory"). READ-ONLY and metadata only:
 # it lists what backs the service up today without reading a database, a backup's contents, an env file or any secret.
-# Output: one JSON object on stdout. Run on the host by Instinct (root not required for most checks; without root some
+# Output: one JSON object on stdout. Run on the host by the first mate (root not required for most checks; without root some
 # schedules are not visible and say so):
 #   bash ops/backup-inventory.sh --db /path/to/app.db [--backup-dir /var/backups/dazl ...] > inventory.json
 # Reports:

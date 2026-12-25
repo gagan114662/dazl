@@ -3,6 +3,12 @@
 Decisions made by the owner (gagan). Agents read this before changing the behaviour it covers.
 Newest first. A decision changes only when the owner says so.
 
+## 2026-12-25: the crew reviews and merges; the first mate is the final authority
+
+Owner decision 2026-12-25: Instinct is removed from dazl's roles. The crew reviews every change and merges it on a
+green, reviewed PR; the first mate is the final authority to merge and move forward. Billing, database changes,
+mail to real people, deleting data and spending still come to the owner first.
+
 ## 2026-11-13: held leads get a people search inside the existing cap (Refs #1037)
 
 Recorded on main by Hermes-PC after merging PR #1164 (0a048875), from the builder's text in PR comment 6871524111, per
@@ -72,7 +78,7 @@ PRs #192 and #949; "it needs to be as good as Gojiberry"). How the code holds ea
 - Off by default: `LINKEDIN_SESSION_TRANSPORT=1` on top of every existing LinkedIn gate; nothing is set in production.
 A checkpoint / captcha / restricted-account page or a logged-out answer stops the run, starts the 24 h cooldown AND
 switches the tenant's `adv:linkedin` connector off until an operator re-enables it. Turning it on is Gagan's call
-(via Instinct), after the controlled real-fixture capture.
+(via the first mate), after the controlled real-fixture capture.
 
 ## 2026-11-06: LinkedIn post engagers through a signed-in throwaway session
 
@@ -121,7 +127,7 @@ community sites). Paid enrichment stays bring-your-own-key only.
 
 ## 2026-10-26: review before main
 
-Every change goes on a branch. Instinct reviews the diff, runs the tests and live scans, and approves
+Every change goes on a branch. The crew reviews the diff, runs the tests and live scans, and approves
 before anything merges to main or is deployed.
 
 ## 2026-11-22: LinkedIn is read only in the user's own browser (#1122, owner brief Step 4)

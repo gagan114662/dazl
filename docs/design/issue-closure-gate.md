@@ -55,5 +55,5 @@ the crm route test); that is a local environment artefact, not a CI or code resu
 
 ## Not changed
 
-Who merges or closes (Instinct/owner), review strictness, branch protection. `acceptance-gate.yml` is not a
+Who merges or closes (crew, first mate, owner), review strictness, branch protection. `acceptance-gate.yml` is not a
 required check; making any job required is a repo-settings change for the owner.
