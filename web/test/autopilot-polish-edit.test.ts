@@ -52,8 +52,9 @@ const audits = (db: Database.Database) => recentAutopilotAudit(db, 'A') as { act
 
 const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 const OWNER = { subject: 'Owner changed subject', body: 'Owner edited body should stay for review' }
-const STALE = 'Subject: Stale model subject\n\nThis stale model rewrite followed an owner edit.\n\nThanks,'
-const FRESH = 'Subject: Polished subject\n\nThis polished body replaces the template when nobody edits.\n\nThanks,'
+// The leads name no person, so a usable rewrite greets no one (#2668).
+const STALE = 'Subject: Stale model subject\n\nHi there,\n\nThis stale model rewrite followed an owner edit.\n\nThanks,'
+const FRESH = 'Subject: Polished subject\n\nHi there,\n\nThis polished body replaces the template when nobody edits.\n\nThanks,'
 async function run(model: string, edit: boolean | 'aba') {
   const db = await setup(); ok(db); warmed(db); migrateKeys(db); saveKey(db, 'A', 'anthropic', KEY, master); lead(db, 'a@one.example')
   const s = sendStub(NOW)

@@ -24,3 +24,16 @@ test('leads the search kept or held are decisions too', () => {
   const got = trajectSpans({ ...(row as object), decisions: [{ url: 'https://two.example/', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, t).slice(1)
   assert.deepEqual(got.map(s => String(Object.values(s.attributes.find(a => a.key === 'dazl.decision')!.value)[0])), ['accepted', 'review', 'rejected'])
 })
+
+// #2703: a decision names its company only by a hash of the website host, never the address, and the same host gives the same hash
+// in every search, so decisions can be grouped by company across searches and releases.
+test('each decision carries a hash of its website host and never the host', () => {
+  const attrsOf = (spans: { attributes: { key: string; value: object }[] }[]) => spans.map(s => Object.fromEntries(s.attributes.map(a => [a.key, String(Object.values(a.value)[0])])))
+  const first = trajectSpans(row, trace).slice(1)
+  // The first 16 hex characters of SHA-256 of "dazl.host:" and the host.
+  assert.deepEqual(attrsOf(first).map(a => [a['dazl.host_hash'], a['url.domain']]), [['b6047127a8bdb494', undefined], ['df67b829dad78c93', undefined], ['6ca452aca1d991cd', undefined]])
+  assert.deepEqual(['one.example', 'two.example', 'three.example'].filter(h => JSON.stringify(first).includes(h)), [])
+  // Another search that rules out the first company, from another of its pages with its host in capitals.
+  const other = trajectSpans({ ...(row as object), id: 't2', decisions: [{ url: 'https://ONE.example/contact', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, { ...(trace as object), id: 't2' } as never).slice(1)
+  assert.equal(attrsOf(other)[0]['dazl.host_hash'], 'b6047127a8bdb494')
+})
