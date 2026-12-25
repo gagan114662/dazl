@@ -38,6 +38,7 @@ const PAID: Record<string, { file: string; kind: SpendKind[] }> = {
   'https://api.fetch.tinyfish.ai': { file: 'lib/search/tinyfish.ts', kind: ['tinyfish.fetch'] },
   'https://api.apollo.io': { file: 'lib/enrich/apollo.ts', kind: ['apollo.org', 'apollo.people'] },
   'https://api.peopledatalabs.com': { file: 'lib/enrich/pdl.ts', kind: ['pdl.people'] },
+  'https://api.prospeo.io/enrich-person': { file: 'lib/people/prospeo.ts', kind: ['prospeo.person'] },
   'env:SCAN_RENDER_URL': { file: 'lib/scan/fetch-page.ts', kind: ['render'] },
 }
 // A second, exact endpoint/module pair with its own scan-cap-backed reservation adapter.

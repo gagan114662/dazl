@@ -3,7 +3,7 @@
 // header a person reads can be rendered, in a test, from a real lead-list row (#1571). Markup unchanged from the Leads page.
 import InfoTip from '../ui/info-tip.tsx'
 import { Pill } from '../ui/bits.tsx'
-import { PROVIDER_EMAIL_SOURCE } from '@/lib/people/provider-email'
+import { PROVIDER_EMAIL_SOURCE } from '../../../lib/people/provider-email.ts'
 
 export function ContactStatusLine({ status }: { status: { confirmed: boolean; text: string } | null }) {
   if (!status) return null

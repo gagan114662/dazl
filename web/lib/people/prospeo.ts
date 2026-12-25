@@ -1,7 +1,10 @@
 // Prospeo's person lookup (https://prospeo.io/api-docs/enrich-person): one named person at one company website -> their work email.
 // Only an address Prospeo itself reports as VERIFIED and revealed is returned. Prospeo charges 1 credit for an email it finds, nothing
 // for no match, and nothing for the same person again within 90 days (free_enrichment). No key, name or address is ever logged.
-export type ProspeoStop = 'auth' | 'no_credits' | 'rate_limited'
+import { SpendRefused } from '../llm/spend-guard.ts'
+import { reserveScanSpend, unitCostUsd } from '../scan/spend-cap.ts'
+
+export type ProspeoStop = 'auth' | 'no_credits' | 'rate_limited' | 'spend_refused'
 export type ProspeoResult =
   | { status: 'found'; email: string; charged: boolean }
   | { status: 'none' }
@@ -19,8 +22,24 @@ function samePerson(a: string, b: string): boolean {
   return x.length > 1 && y.length > 1 && x.at(-1) === y.at(-1) && (x[0].startsWith(y[0]) || y[0].startsWith(x[0]))
 }
 
+// Reserved on the search's own spend cap first (lib/scan/spend-cap.ts): a refusal sends nothing.
 // A rate limit is waited out once (Retry-After, at most 5 s), then it stops the pass.
 export async function prospeoWorkEmail(who: { name: string; website: string }, key: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal, retried = false): Promise<ProspeoResult> {
+  let hold: Awaited<ReturnType<typeof reserveScanSpend>>
+  try { hold = await reserveScanSpend('prospeo.person', () => unitCostUsd('prospeo.person', 1)) } catch (e) {
+    if (e instanceof SpendRefused) return { status: 'stop', why: 'spend_refused' }
+    throw e
+  }
+  const answer = await send(who, key, fetchImpl, signal)
+  if (answer.status === 'uncertain') hold?.uncertain()
+  else await hold?.settle('charged' in answer && answer.charged ? hold.usd : 0)
+  if (answer.status !== 'limited') return answer
+  if (retried || !(answer.wait >= 0 && answer.wait <= RETRY_MAX_MS)) return { status: 'stop', why: 'rate_limited' }
+  await new Promise(done => setTimeout(done, answer.wait))
+  return signal?.aborted ? { status: 'stop', why: 'rate_limited' } : prospeoWorkEmail(who, key, fetchImpl, signal, true)
+}
+
+async function send(who: { name: string; website: string }, key: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<ProspeoResult | { status: 'limited'; wait: number }> {
   const timeout = AbortSignal.timeout(TIMEOUT_MS)
   let status: number, body: Record<string, unknown>
   try {
@@ -31,12 +50,7 @@ export async function prospeoWorkEmail(who: { name: string; website: string }, k
     })
     status = res.status
     // checked before the body: a rate limit or a refused key need not answer in JSON
-    if (status === 429) {
-      const wait = Number(res.headers.get('retry-after') ?? 1) * 1000
-      if (retried || !(wait >= 0 && wait <= RETRY_MAX_MS)) return { status: 'stop', why: 'rate_limited' }
-      await new Promise(done => setTimeout(done, wait))
-      return signal?.aborted ? { status: 'stop', why: 'rate_limited' } : prospeoWorkEmail(who, key, fetchImpl, signal, true)
-    }
+    if (status === 429) return { status: 'limited', wait: Number(res.headers.get('retry-after') ?? 1) * 1000 }
     if (status === 401 || status === 403) return { status: 'stop', why: 'auth' }
     const parsed: unknown = await res.json()
     if (!parsed || typeof parsed !== 'object') return { status: 'uncertain' }

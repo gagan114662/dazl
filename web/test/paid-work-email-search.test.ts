@@ -64,11 +64,12 @@ async function search(t: TestContext, vendors: string, budget: string | null = n
   }), 'done')
   const states = (await discoverStatesForDb(sqliteDb(db), tenant, [id], new Date(now))).get(id)
   const [lead, state] = [...states ?? []][0] ?? []
-  return { asked, state, draft: manualDraftBlockReason(db, tenant, lead!) }
+  const spend = db.prepare("SELECT status, reserve_usd, actual_usd FROM scan_spend_calls WHERE kind = 'prospeo.person'").all()
+  return { spend, asked, state, draft: manualDraftBlockReason(db, tenant, lead!) }
 }
 
 test('a search with the lookup on ends with the lead Ready and draftable', async t => {
-  assert.deepEqual(await search(t, 'prospeo'), { asked: 1, state: 'ready_email', draft: null })
+  assert.deepEqual(await search(t, 'prospeo'), { spend: [{ status: 'settled', reserve_usd: 0.05, actual_usd: 0.05 }], asked: 1, state: 'ready_email', draft: null }, 'and the lookup is on the search\'s own spend ledger')
 })
 
 test('the same search with the lookup off asks no one and the lead stays held for its contact', async t => {

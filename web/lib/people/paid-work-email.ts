@@ -16,7 +16,7 @@ import { sqliteDb } from '../db/client.ts'
 import { discoverContact, discoverNotTheBuyer, discoverSite, discoverState, emailOnCompanySite, PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE, type DiscoverStateLead } from '../discover/card.ts'
 import { discoverStatesForDb } from '../discover/state-db.ts'
 import { paidVendorOn } from '../paid-vendors.ts'
-import { prospeoWorkEmail } from './prospeo.ts'
+import { prospeoWorkEmail, type ProspeoStop } from './prospeo.ts'
 
 export const PROSPEO = 'enrich:prospeo'
 const PER_SEARCH = 40, MONTHLY = 75, WINDOW_S = 30 * 86_400, BUDGET_MS = 60_000, AT_ONCE = 2
@@ -25,7 +25,7 @@ type Env = Record<string, string | undefined>
 // A missing setting is the default; anything that is not a whole number of 0 or more fails closed to 0.
 const cap = (raw: string | undefined, fallback: number): number => raw === undefined || raw.trim() === '' ? fallback : /^\d{1,7}$/.test(raw.trim()) ? Number(raw.trim()) : 0
 
-export interface PaidEmailSummary { asked: number; found: number; stopped: 'auth' | 'no_credits' | 'rate_limited' | 'monthly_cap' | null }
+export interface PaidEmailSummary { asked: number; found: number; stopped: ProspeoStop | 'monthly_cap' | null }
 export interface PaidEmailDeps {
   env?: Env
   fetchImpl?: typeof fetch
@@ -64,7 +64,7 @@ export async function findPaidWorkEmails(db: Database.Database, tenantId: string
 
   // Count and claim in one write transaction, so two searches finishing together cannot both take the last credit. An unsettled claim
   // counts as spent: the call may have been charged.
-  const claim = db.transaction((entry: AuditEntry): { id: string } | 'capped' | 'done' | 'enough' => {
+  const claim = (entry: AuditEntry) => db.transaction((): { id: string } | 'capped' | 'done' | 'enough' => {
     // a retried search keeps its claims, so the per-search cap holds across its attempts
     const asked = db.prepare('SELECT COUNT(*) AS n FROM connector_claims WHERE tenant_id = ? AND connector = ? AND scan_job_id = ?').get(tenantId, PROSPEO, jobId) as { n: number }
     if (asked.n >= perSearch) return 'enough'
@@ -72,13 +72,13 @@ export async function findPaidWorkEmails(db: Database.Database, tenantId: string
     if (used.n >= monthly) return 'capped'
     const got = auditTryReserve(db, entry)
     return 'id' in got ? got : 'done'
-  })
+  }).immediate()
 
   async function worker(): Promise<void> {
     for (let t = queue.shift(); t; t = queue.shift()) {
       if (summary.stopped || deadline.aborted || deps.alive?.() === false) return
       const entry: AuditEntry = { tenantId, connector: PROSPEO, jobId, lookup: `work_email lead:${t.id}`, status: 'reserved', results: 0 }
-      const got = claim.immediate(entry)
+      const got = claim(entry)
       if (got === 'capped') { summary.stopped = 'monthly_cap'; audit(db, { ...entry, lookup: 'work_email', status: 'monthly_cap' }); return }
       if (got === 'enough') return
       if (got === 'done') continue // this search already asked about this lead

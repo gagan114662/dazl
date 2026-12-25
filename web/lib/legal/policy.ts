@@ -130,6 +130,7 @@ export const API_HOSTS: Record<string, { name: string; role: HostRole; off?: key
 // Hosts the code names but NEVER calls, each with the reason. test/legal-policy.test.ts fails on any https://host
 // literal in lib/ or app/ that is in neither this list nor API_HOSTS - so every new host is classified explicitly.
 export const NON_REQUEST_HOSTS: Record<string, string> = {
+  'prospeo.io': 'the source named on an address the lookup found, and a documentation link in a comment',
   'mail.google.com': 'Gmail inbox link opened by the user. Dazl sends no request or account details to this host.',
   'outlook.office.com': 'part of the Microsoft permission names (SMTP.Send, IMAP.AccessAsUser.All) dazl asks for at sign-in; mail goes over SMTP and IMAP, never to this host',
   'dazl.ai': 'own domain (user-agent string, links)',
