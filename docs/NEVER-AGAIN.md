@@ -81,7 +81,7 @@ Times are US Eastern unless marked Z.
 - **Mistake:** a PR body with a closing keyword auto-closed an issue at merge, before any live check (#569).
 - **Date:** 2026-11-02.
 - **Rule:** write `Refs #N`, never `Closes` / `Fixes` / `Resolves #N`.
-- **Enforced by (automated, required):** the `no-closing-keywords` job in `.github/workflows/acceptance-gate.yml`
+- **Enforced by (automated):** the `no-closing-keywords` job in `.github/workflows/acceptance-gate.yml`
   fails on any closing keyword in the PR body or commit messages, and `.github/workflows/live-check-gate.yml` reopens
   any issue a keyword closes anyway. Since 2026-12-25 GitHub also requires a
   pull request and green checks on `main`, this job included, with no bypass.
