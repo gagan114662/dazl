@@ -25,7 +25,7 @@ import { chatgptTestUser, soleMember } from '../llm/chatgpt-test.ts'
 import { clayWorkEmails, type ClayOptions, type ClayStop } from './clay.ts'
 
 export const CLAY = 'enrich:clay'
-export const PER_SEARCH = 40, PER_DAY = 200
+export const PER_SEARCH = 40, PER_DAY = 80
 const DAY_S = 86_400
 
 type Env = Record<string, string | undefined>
