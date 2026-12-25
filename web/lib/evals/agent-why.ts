@@ -27,12 +27,13 @@ const taskOf = (a: Record<string, unknown>, project: string): string | null => t
 // An error message can hold a name, a path or a key, and this page is pasted into issues: only these labels are ever printed.
 const CAUSES: [string, RegExp][] = [
   ['usage limit reached', /usage limit|quota|out of credits/i], ['rate limited', /rate.?limit|too many requests|\b429\b|overloaded/i],
-  ['sign-in or key refused', /unauthori[sz]ed|\b401\b|sign.?in|log.?in|api key|invalid key|credential|token/i],
+  ['sign-in or key refused', /unauthori[sz]ed|\b401\b|\bsign.?in\b|\blog.?in\b|api key|invalid key|credential|(?:invalid|expired|missing|revoked|refused) token|token (?:is |has )?(?:invalid|expired|missing|revoked|refused)/i],
   ['not allowed', /forbidden|\b403\b|permission|not permitted|denied/i], ['timed out', /time.?d?.?out|deadline/i],
   ['network failed', /network|socket|ECONN|ENOTFOUND|\bdns\b|connection/i], ['disk full', /ENOSPC|no space|disk full/i],
   ['out of memory', /out of memory|\bOOM\b|heap/i], ['working copy could not be prepared', /working copy|worktree|checkout|clone/i], ['conflict with main', /conflict/i],
 ]
-export const causeOf = (message: unknown): string => typeof message !== 'string' || !message ? 'no message recorded' : CAUSES.find(([, re]) => re.test(message))?.[0] ?? 'another cause (read the task)'
+const NO_CAUSE = 'no message recorded', OTHER_CAUSE = 'another cause (read the task)'
+export const causeOf = (message: unknown): string => typeof message !== 'string' || !message ? NO_CAUSE : CAUSES.find(([, re]) => re.test(message))?.[0] ?? OTHER_CAUSE
 
 /** What each task of the project did, from its events. */
 export function tasksOf(events: readonly SpanRow[], project: string): Map<string, Task> {
@@ -91,6 +92,8 @@ export function agentReport(d: Agents): string {
 
   // From GitHub and the live site alone, so it holds however old the task is and whatever the agents recorded.
   const late = d.waiting ? pulls.filter(p => p.mergedAt !== null && d.waiting!.has(p.mergeCommit ?? '') && (d.now - p.mergedAt) / MIN > QUIET_MIN) : []
+  // GitHub's list of closed PRs is the newest hundred: work that waits but matches none of them must not read as none
+  const unplaced = d.waiting?.size && !pulls.some(p => p.mergedAt !== null && d.waiting!.has(p.mergeCommit ?? '')) ? d.waiting.size : 0
   const quiet = pulls.filter(p => p.open && (d.now - p.updatedAt) / MIN > QUIET_MIN)
   const open = quiet.filter(p => owner.has(p.number) && still(owner.get(p.number)!)), nobody = quiet.filter(p => !owner.has(p.number))
   // The red rows say a version failed. A later version that passed leaves no red row, so the page says "after a failed check".
@@ -109,9 +112,10 @@ export function agentReport(d: Agents): string {
   lines.push(`Tasks active: ${known ? current.length : 'unknown'}`, '', 'Work that stopped before it reached the live site (nearest to done first):')
   const row = (can: boolean, what: string, ids: readonly string[]) => lines.push(`  ${(can ? String(ids.length) : '?').padStart(3)}  ${what}${can && ids.length ? `: ${listed(ids)}` : ''}`)
   row(github && d.waiting !== null, `merged over ${QUIET_MIN} min ago, not live`, late.map(name))
+  if (github && unplaced) lines.push(`       and ${unplaced} commits on main are not live, from a PR that was not found`)
   row(github && known, `PR open, nobody on it for ${QUIET_MIN} min`, waitingOpen.map(name))
   row(github && known, `PR open after a failed check, nobody on it for ${QUIET_MIN} min`, redOpen.map(name))
-  row(github && known, `PR open with no task on record, quiet for ${QUIET_MIN} min`, nobody.map(name))
+  row(github && known, `PR open with no task in the last ${LONG_DAYS} days, quiet for ${QUIET_MIN} min`, nobody.map(name))
   row(known, `started, no PR and no ending, quiet for ${QUIET_MIN} min`, stalled.map(t => t.id))
   row(github && known, 'PR closed without merging (its work may have shipped in another PR)', dropped.map(name))
   if (!github) lines.push('  GitHub could not be read in full, so what became of the PRs is unknown.')
@@ -127,7 +131,7 @@ export function agentReport(d: Agents): string {
   table('Tools that returned an error (calls):', [...d.errors])
   if (stops.size) lines.push('', `Tasks stopped or redirected while they ran: ${stops.size}`)
 
-  const topCause = [...causes].filter(([, v]) => v.size > 1).sort((a, b) => b[1].size - a[1].size)[0]
+  const topCause = [...causes].filter(([k, v]) => v.size > 1 && k !== NO_CAUSE && k !== OTHER_CAUSE).sort((a, b) => b[1].size - a[1].size)[0]
   const topCheck = [...red.byCheck].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1])[0]
   // One thing at a time, and finish before starting. Only Instinct reviews, merges and deploys (docs/PROCESS.md), so those steps are handed over.
   const step = waitingOpen.length ? `Get ${name(waitingOpen[0])} ready and hand it to Instinct for review, or say why it should not ship. Start nothing new before that.`
@@ -139,6 +143,7 @@ export function agentReport(d: Agents): string {
     : null
   const next = !github || !d.waiting ? 'What is open or live could not be read. Fix that read first, then run this again.'
     : late.length ? `Ask Instinct to deploy what is merged, then check it on the live site: ${listed(late.map(name))}.`
+    : unplaced ? `Ask Instinct whether the ${unplaced} commits on main that are not live should be deployed.`
     : age === null ? 'Check that agents still write to TrajectDB, then run this again. Take no other step from this page.'
     : age > QUIET_MIN ? `Check that the agents run and still write to TrajectDB: the newest record is ${ago(age)} old.${step ? ` If they do: ${step}` : ''}`
     : step ?? 'No lost work is recorded. Take the next step from `npm run why`.'

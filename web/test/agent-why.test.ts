@@ -51,6 +51,12 @@ test('an open PR with no task on record is asked about once it is quiet, never c
   assert.match(next(report({ pulls: new Map([pr(12, { open: true, updatedAt: NOW - 3 * MIN })]) })), /No lost work/)
 })
 
+test('work on main that is not live and matches no PR is said, not counted as none', () => {
+  const text = report({ waiting: new Set(['zzz']), pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'aaa' })]) })
+  assert.match(text, /and 1 commits on main are not live, from a PR that was not found/)
+  assert.match(next(text), /Ask Instinct whether the 1 commits/)
+})
+
 test('no step ever tells an agent to merge or deploy by itself', () => {
   const events = [opened('DAZL-1', 10, 200), ev('DAZL-4', 'dispatched', 300)], seen = quiet('DAZL-1', 'DAZL-4')
   for (const text of [report({ events, seen, pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'a' })]), waiting: new Set(['a']) }), report({ events, seen, pulls: new Map([pr(10, { open: true })]) }), report({ events, seen })])
@@ -83,6 +89,10 @@ test('a failure prints a fixed label only, whatever its message holds', () => {
   assert.doesNotMatch(text, /ghp_|sk-ant|acme|jane|smith|Users|private words/i)
   assert.equal(causeOf('You have hit your usage limit (pro plan). Try again in ~6389 min.'), 'usage limit reached')
   assert.equal(causeOf(undefined), 'no message recorded')
+  for (const other of ['logging failed', 'prompt is too long: 9 tokens', 'no such file token.json']) assert.match(causeOf(other), /^another cause/)
+  assert.equal(causeOf('expired token'), 'sign-in or key refused')
+  // two unlike failures are not one cause to fix
+  assert.doesNotMatch(next(report({ recent: ['schema mismatch', 'patch did not apply'].map((error, i) => ev(`DAZL-${i}`, 'failed', 9, { error })) })), /stopped 2 tasks/)
   const twice = ['DAZL-7', 'DAZL-7', 'DAZL-8'].map(id => ev(id, 'failed', 90, { error: 'usage limit' }))
   assert.match(next(report({ recent: twice })), /"usage limit reached", which stopped 2 tasks/)
 })
@@ -95,7 +105,7 @@ test('what could not be read is unknown and never leads to new work', () => {
   assert.match(next(report({ events, waiting: null })), /could not be read/)
   const silent = report({ pulls, seen: new Map([['SCR-1', NOW]]) })
   assert.match(silent, /Tasks active: unknown/)
-  assert.match(line(silent, 'no task on record')!, /^\? /)
+  assert.match(line(silent, 'no task in the last')!, /^\? /)
   assert.match(next(silent), /still write to TrajectDB.*Take no other step/)
   assert.match(next(report({ events: [opened('DAZL-1', 12, 400)], pulls, seen: new Map([['DAZL-1', NOW - 300 * MIN]]) })), /Check that the agents run.*5 h old\. If they do: Get DAZL-1/)
 })
