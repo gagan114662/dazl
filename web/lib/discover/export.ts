@@ -1,5 +1,6 @@
 import type { Db } from '../db/client.ts'
 import { discoverContact, isDiscoverLead } from './card.ts'
+import { PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
 
 // The spreadsheet's person and contact columns for a discovery lead: what its card shows (discoverContact), read from the
 // same stored rows. Quest on staging 8132d324 (#1571): the card showed a published address and a named person, and every
@@ -39,6 +40,7 @@ export async function discoverExportFields(db: Db, tenantId: string, rows: Row[]
       f.best_person_link = c.person.linkedin ?? c.person.source ?? ''
       // the stored source is the page that names the person when the run gave one, else the lead's proof page: say only that it is the recorded source
       f.best_person_found_via = c.person.source ? `recorded source: ${c.person.source}` : ''
+      if (c.email?.source === PROVIDER_EMAIL_SOURCE) f.best_person_found_via = [f.best_person_found_via, `email ${PROVIDER_EMAIL_SAID}`].filter(Boolean).join('; ')
     }
     out.set(r.lead_id, f)
   }

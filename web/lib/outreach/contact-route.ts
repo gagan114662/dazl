@@ -11,6 +11,7 @@
 // Pure: reads the lead's stored fields and enrichment rows only. Nothing here fetches, resolves DNS or guesses.
 import { classifyPurpose, pickCrawledEmail, publishedContact, PUBLISHED_EMAIL_RE } from './published-email.ts'
 import { identityOf } from '../scan/opportunity.ts'
+import { PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
 import { readContextLabel, type ContactContext } from './contact-context.ts'
 
 export interface RouteRow { connector: string; kind: string; value: string; label?: string | null; source_url?: string | null; retrieved_at?: number | null }
@@ -139,7 +140,8 @@ export function contactRoute(l: RouteLead, person: RoutePerson | null, now: numb
   // the user's own confirmation) - the SAME identity facts the card's identity line uses (scan/opportunity.ts
   // identityOf). A crawled email/phone row alone says nothing about which site it came from: an unconfirmed site is
   // named as unconfirmed, and with no recorded site identity the page's relation to the company is not recorded.
-  const siteId = channel === 'none' || fromLead ? null : identityOf({ id: l.id, contact: l.contact }, rows)
+  const provider = selected?.source === PROVIDER_EMAIL_SOURCE // no page printed it, whatever is known about the company's site
+  const siteId = channel === 'none' || fromLead || provider ? null : identityOf({ id: l.id, contact: l.contact }, rows)
   const ownSite = !!siteId && (siteId.state === 'fact' || siteId.state === 'user_confirmed')
   const where = fromLead ? `the cited page${hostOf(url) ? ` (${hostOf(url)})` : ''}`
     : ownSite ? `the company website${hostOf(url) ? ` (${hostOf(url)})` : ''}`
@@ -148,7 +150,7 @@ export function contactRoute(l: RouteLead, person: RoutePerson | null, now: numb
   const pState: ProvenanceState = channel === 'none' ? 'none' : fromLead ? 'cited_page' : ownSite ? 'company_site' : siteId ? 'unconfirmed_site' : 'unrecorded_site'
   const provenance: ContactRoute['provenance'] = channel === 'none'
     ? { state: 'none', url: null, lastReadAt: null, ageDays: null, stale: false, text: 'Published contact: none stored.' }
-    : { state: pState, url, lastReadAt, ageDays, stale, text: `Published: ${what.toLowerCase()} printed on ${where}, ${read}; when it was first published is unknown.` }
+    : { state: pState, url, lastReadAt, ageDays, stale, text: provider ? `Contact: address ${PROVIDER_EMAIL_SAID}${lastReadAt ? ` (looked up ${dayOf(lastReadAt)})` : ''}.` : `Published: ${what.toLowerCase()} printed on ${where}, ${read}; when it was first published is unknown.` }
 
   const deliverability: ContactRoute['deliverability'] = email ? deliverabilityOf(email, rows, now)
     : { state: 'not_checked', checkedAt: null, text: phone ? 'Deliverability: no email address; a phone number is not email readiness.' : 'Deliverability: nothing to check.' }
@@ -168,7 +170,7 @@ export function contactRoute(l: RouteLead, person: RoutePerson | null, now: numb
     const purpose = selected && contact?.email !== email ? classifyPurpose(email, readContextLabel(row?.label, url ?? ''))
       : contact && { purpose: contact.purpose, hint: contact.purposeHint }
     if (purpose?.purpose === 'non-sales') personRoute = { state: 'restricted_inbox', roleRelevant: false, text: `Person route: ${local}@ is a restricted inbox (${purpose.hint ?? 'not for sales'}), not a sales route${who ? ` and not ${person!.name}'s address` : ''}.` }
-    else if (person && nameBound(local, person.name)) personRoute = { state: 'person_named_address', roleRelevant: person.roleRelevant, text: `Person route: the published address carries ${person.name}'s name.${roleNote}` }
+    else if (person && nameBound(local, person.name)) personRoute = { state: 'person_named_address', roleRelevant: person.roleRelevant, text: `Person route: the ${provider ? '' : 'published '}address carries ${person.name}'s name.${roleNote}` }
     else if (GENERIC_LOCAL.test(local.split('+')[0].replace(/[._-]/g, ''))) personRoute = { state: 'shared_inbox', roleRelevant: null, text: `Person route: ${local}@ is a shared company inbox${who ? `, not ${who}'s own address` : '; no named person'}.` }
     else personRoute = { state: 'owner_unknown', roleRelevant: null, text: `Person route: whose mailbox ${local}@ is was not established${who ? `; not shown to be ${person!.name}'s` : ''}.` }
   }

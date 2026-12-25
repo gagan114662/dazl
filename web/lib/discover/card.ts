@@ -2,6 +2,7 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
+import { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
 import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
@@ -88,8 +89,7 @@ export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on 
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
 // Owner decision 2026-12-25: a paid lookup (lib/people/paid-work-email.ts, off by default) may supply the named person's own address when
 // no page prints it. It counts as their work email under every rule below, and it is always said to come from the provider, never from a page.
-export const PROVIDER_EMAIL_LABEL = 'work email from Prospeo, mailbox verified'
-export const PROVIDER_EMAIL_SOURCE = 'https://prospeo.io/'
+export { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SOURCE }
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
 export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {

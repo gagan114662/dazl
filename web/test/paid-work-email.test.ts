@@ -9,6 +9,10 @@ import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { discoverContact, discoverSources, PROVIDER_EMAIL_LABEL, ROLE_NOT_CONFIRMED } from '../lib/discover/card.ts'
 import { discoverStatesForDb } from '../lib/discover/state-db.ts'
 import { findPaidWorkEmails, PROSPEO } from '../lib/people/paid-work-email.ts'
+import { accountBrief } from '../lib/brief/account-brief.ts'
+import { discoverExportFields } from '../lib/discover/export.ts'
+import { lookupMessage } from '../lib/discover/missing-field.ts'
+import { contactRoute } from '../lib/outreach/contact-route.ts'
 import { prospeoWorkEmail } from '../lib/people/prospeo.ts'
 import { createJob } from '../lib/scan/store.ts'
 
@@ -39,15 +43,17 @@ function setup(t: TestContext) {
   return { db, job, lead, states, emails }
 }
 
+// what lib/people/published-mail-routing.ts records for a domain with a mail server
+const routed = (db: Database.Database, id: string, host: string) => addEnrichment(db, T, id, { connector: 'scan:deliverability', kind: 'deliverability', value: `@${host}|mx_found`, label: null, confidence: null, source_url: 'https://prospeo.io/', source_date: '2026-12-25', retrieved_at: NOW })
 const found = (email: string, extra: object = {}) => ({ error: false, free_enrichment: false, person: { email: { status: 'VERIFIED', revealed: true, email } }, ...extra })
 // answers by company website; records every request
-function vendor(answers: Record<string, { status?: number; body: unknown }>) {
+function vendor(answers: Record<string, { status?: number; body: unknown; after?: string }>) {
   const asked: { url: string; key: string | null; body: { only_verified_email: boolean; enrich_mobile: boolean; data: { full_name: string; company_website: string } } }[] = []
   const fetchImpl = (async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body))
     asked.push({ url, key: new Headers(init.headers).get('X-KEY'), body })
-    const a = answers[body.data.company_website] ?? { status: 400, body: { error: true, error_code: 'NO_MATCH' } }
-    return new Response(JSON.stringify(a.body), { status: a.status ?? 200 })
+    const a: { status?: number; body: unknown; after?: string } = answers[body.data.company_website] ?? { status: 400, body: { error: true, error_code: 'NO_MATCH' } }
+    return new Response(JSON.stringify(a.body), { status: a.status ?? 200, ...(a.after ? { headers: { 'retry-after': a.after } } : {}) })
   }) as unknown as typeof fetch
   return { fetchImpl, asked }
 }
@@ -58,7 +64,9 @@ test('a named buyer held only for contact becomes Ready on a verified address at
   assert.equal((await states())[id], 'no_contact', 'before: held for its contact')
   const v = vendor({ 'northwind.example': { body: found('Dana.Ruiz@northwind.example') } })
   assert.deepEqual(await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl }), { asked: 1, found: 1, stopped: null })
-  assert.equal((await states())[id], 'ready_email', 'after: Ready')
+  assert.equal((await states())[id], 'no_contact', "Prospeo's word alone is not a mail check")
+  routed(db, id, 'northwind.example')
+  assert.equal((await states())[id], 'ready_email', 'after the mail-server check: Ready')
   assert.deepEqual(emails(), [{ lead_id: id, value: 'dana.ruiz@northwind.example' }])
   assert.deepEqual(v.asked, [{ url: 'https://api.prospeo.io/enrich-person', key: 'test-key', body: { only_verified_email: true, enrich_mobile: false, data: { full_name: 'Dana Ruiz', company_website: 'northwind.example' } } }])
   const rows = db.prepare('SELECT * FROM lead_enrichments WHERE lead_id = ?').all(id) as never[]
@@ -122,9 +130,10 @@ test('both caps hold, across searches and workspaces, and a bad cap means none',
   for (let i = 0; i < 6; i++) lead(`c${i}.example`, { fit: i === 5 ? 5 : 3 })
   const v = vendor(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`c${i}.example`, { body: found(`dana.ruiz@c${i}.example`) }])))
   for (const bad of ['-1', 'many', '1.5']) assert.equal((await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: bad }, fetchImpl: v.fetchImpl })).asked, 0, bad)
-  const first = await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_PER_SEARCH: '1' }, fetchImpl: v.fetchImpl })
-  assert.equal(first.asked, 1)
+  const one = { env: { ...ENV, DAZL_WORK_EMAIL_PER_SEARCH: '1' }, fetchImpl: v.fetchImpl }
+  assert.equal((await findPaidWorkEmails(db, T, job, one)).asked, 1)
   assert.equal(v.asked[0].body.data.company_website, 'c5.example', 'the best fit is asked about first')
+  assert.equal((await findPaidWorkEmails(db, T, job, one)).asked, 0, 'a retried search does not get a second allowance')
   // another workspace's credit counts against the same monthly cap
   db.prepare("INSERT INTO connector_audit (id, tenant_id, connector, lookup, status, results) VALUES ('x', 'other', ?, 'work_email', 'ok', 1)").run(PROSPEO)
   const second = await findPaidWorkEmails(db, T, job, { env: { ...ENV, DAZL_WORK_EMAIL_MONTHLY: '4' }, fetchImpl: v.fetchImpl })
@@ -141,7 +150,7 @@ test('the same search never asks twice, and an unreadable answer is held as poss
 })
 
 test('a refused key, spent credits or a rate limit stops the pass and is not counted as spend', async t => {
-  for (const [why, answer] of [['auth', { status: 400, body: { error: true, error_code: 'INVALID_API_KEY' } }], ['no_credits', { status: 400, body: { error: true, error_code: 'INSUFFICIENT_CREDITS' } }], ['rate_limited', { status: 429, body: {} }]] as const) {
+  for (const [why, answer] of [['auth', { status: 400, body: { error: true, error_code: 'INVALID_API_KEY' } }], ['no_credits', { status: 400, body: { error: true, error_code: 'INSUFFICIENT_CREDITS' } }], ['rate_limited', { status: 429, body: {}, after: '60' }]] as const) {
     const { db, job, lead } = setup(t)
     for (let i = 0; i < 9; i++) lead(`c${i}.example`)
     const v = vendor(Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`c${i}.example`, answer])))
@@ -151,11 +160,56 @@ test('a refused key, spent credits or a rate limit stops the pass and is not cou
   }
 })
 
+test('no surface says a provider address was published: the brief, the card route and the lookup message', async () => {
+  const row = (kind: string, value: string, label: string | null, source_url: string) => ({ connector: 'discover', kind, value, label, source_url, confidence: null, source_date: '2026-12-25', retrieved_at: NOW })
+  const site = 'northwind.example', address = `dana.ruiz@${site}`
+  const enrichments = [row('person', 'Dana Ruiz, Practice Owner', 'named on a public page', `https://${site}/team`), row('email', address, PROVIDER_EMAIL_LABEL, 'https://prospeo.io/'),
+    // the company's own site is settled: the strongest case for the old "printed on the company website" wording
+    { ...row('domain', site, 'own domain', `https://${site}/`), connector: 'sitecrawl' }]
+  const lead = { id: 'a'.repeat(24), company: 'Northwind Dental', company_domain: site, name: 'Dana Ruiz', contact: null, source_kind: 'discover', source_url: `https://${site}/`, signal: 'Runs a dental practice', enrichments }
+  const route = contactRoute(lead as never, { name: 'Dana Ruiz', title: null, roleRelevant: true }, NOW * 1000, { address, source: 'https://prospeo.io/' })
+  const said = [JSON.stringify(accountBrief(lead as never, enrichments as never)), route.provenance.text, route.personRoute.text]
+  for (const text of said) { assert.doesNotMatch(text, /printed on|published address|Published:/i); }
+  assert.match(said[0], /Work email found by Prospeo, not published by the company: dana\.ruiz@/)
+  assert.match(route.provenance.text, /found by Prospeo, not published by the company/)
+  assert.match(lookupMessage('email', 'already_present', address), /^Work email found/)
+})
+
+test('an answer about another person is refused even when the address could be theirs, and its credit counts', async t => {
+  const { db, job, lead, emails } = setup(t)
+  const hosts = { 'david.example': 'David Ruiz', 'married.example': 'Dana Smith', 'short.example': 'Daniella Ruiz', 'same.example': 'Dana M. Ruiz' }
+  for (const h of Object.keys(hosts)) lead(h, h === 'short.example' ? { person: 'Dani Ruiz, Practice Owner' } : {})
+  const v = vendor(Object.fromEntries(Object.entries(hosts).map(([h, full_name]) => [h, { body: { error: false, person: { full_name, email: { status: 'VERIFIED', revealed: true, email: `druiz@${h}` } } } }])))
+  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: v.fetchImpl })
+  assert.deepEqual(emails().map(e => e.value).sort(), ['druiz@same.example', 'druiz@short.example'])
+  assert.equal((db.prepare('SELECT SUM(results) AS n FROM connector_audit WHERE connector = ?').get(PROSPEO) as { n: number }).n, 4)
+})
+
 test('an address the company prints is preferred to the provider one', () => {
   const row = (value: string, label: string, source_url: string) => ({ connector: 'discover', kind: 'email', value, label, source_url })
   const c = discoverContact({ source_kind: 'discover', name: 'Dana Ruiz', company_domain: 'northwind.example', enrichments: [
     row('druiz@northwind.example', PROVIDER_EMAIL_LABEL, 'https://prospeo.io/'), row('dana@northwind.example', 'email verified on source page', 'https://northwind.example/team')] })
   assert.equal(c?.email?.address, 'dana@northwind.example')
+})
+
+test('a short rate limit is waited out once; an answer of another shape is uncertain, never a miss', async () => {
+  const answers = [new Response('', { status: 429, headers: { 'retry-after': '0' } }), Response.json(found('dana.ruiz@northwind.example'))]
+  const who = { name: 'Dana Ruiz', website: 'northwind.example' }
+  assert.equal((await prospeoWorkEmail(who, 'k', (async () => answers.shift()!) as unknown as typeof fetch)).status, 'found')
+  let calls = 0
+  const limited = (after: string) => (async () => { calls++; return new Response('', { status: 429, headers: { 'retry-after': after } }) }) as unknown as typeof fetch
+  assert.deepEqual([await prospeoWorkEmail(who, 'k', limited('0')), calls], [{ status: 'stop', why: 'rate_limited' }, 2])
+  assert.deepEqual([await prospeoWorkEmail(who, 'k', limited('60')), calls], [{ status: 'stop', why: 'rate_limited' }, 3], 'a long wait is not taken')
+  assert.equal((await prospeoWorkEmail(who, 'k', (async () => Response.json({ error: false, response: {} })) as unknown as typeof fetch)).status, 'uncertain')
+})
+
+test('the spreadsheet says the address was not published', async t => {
+  const { db, job, lead } = setup(t)
+  const id = lead('northwind.example')
+  await findPaidWorkEmails(db, T, job, { env: ENV, fetchImpl: vendor({ 'northwind.example': { body: found('dana.ruiz@northwind.example') } }).fetchImpl })
+  const row = (await discoverExportFields(sqliteDb(db), T, [{ lead_id: id, source_kind: 'discover' }])).get(id)
+  assert.equal(row?.contact, 'dana.ruiz@northwind.example')
+  assert.match(row?.best_person_found_via ?? '', /email found by Prospeo, not published by the company$/)
 })
 
 test('a network failure is uncertain, never a miss', async () => {

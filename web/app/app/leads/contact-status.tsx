@@ -3,6 +3,7 @@
 // header a person reads can be rendered, in a test, from a real lead-list row (#1571). Markup unchanged from the Leads page.
 import InfoTip from '../ui/info-tip.tsx'
 import { Pill } from '../ui/bits.tsx'
+import { PROVIDER_EMAIL_SOURCE } from '@/lib/people/provider-email'
 
 export function ContactStatusLine({ status }: { status: { confirmed: boolean; text: string } | null }) {
   if (!status) return null
@@ -14,5 +15,5 @@ export function ContactStatusLine({ status }: { status: { confirmed: boolean; te
 }
 
 export function EmailSourceLink({ url }: { url: string }) {
-  return <a className="underline" href={url} target="_blank" rel="noopener noreferrer nofollow">Email source</a>
+  return <a className="underline" href={url} target="_blank" rel="noopener noreferrer nofollow">{url === PROVIDER_EMAIL_SOURCE ? 'Email found by Prospeo' : 'Email source'}</a>
 }

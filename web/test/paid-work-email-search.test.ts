@@ -2,6 +2,7 @@
 // website pass and the lead is Ready when the search ends; with the vendor off, the same search calls nobody and the lead stays held.
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { Resolver } from 'node:dns/promises'
 import test, { type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../lib/connectors/store.ts'
@@ -25,8 +26,9 @@ const found: DiscoverResult = {
   stop: 'end_turn', model: 'claude-opus-5-5', note: null,
 }
 
-async function search(t: TestContext, vendors: string) {
+async function search(t: TestContext, vendors: string, budget: string | null = null, mail = true) {
   t.mock.method(Date, 'now', () => now)
+  t.mock.method(Resolver.prototype, 'resolveMx', async () => mail ? [{ exchange: 'aspmx.l.google.com', priority: 1 }] : [])
   const set = { SITECRAWL_ENABLED: '1', DAZL_PAID_VENDORS: vendors, PROSPEO_API_KEY: 'test-key' }
   const had = Object.fromEntries(Object.keys(set).map(k => [k, process.env[k]]))
   Object.assign(process.env, set)
@@ -37,6 +39,7 @@ async function search(t: TestContext, vendors: string) {
   const master = randomBytes(32)
   saveKey(db, tenant, 'anthropic', 'sk-ant-fixture', master)
   const id = createQueryJob(db, tenant, { query: 'Dentists in Austin, TX', seller: 'Dental supplies' })
+  if (budget) db.prepare('UPDATE scan_jobs SET run_budget = ? WHERE id = ?').run(budget, id)
   const job = claimKeyedJob(db, id)
   assert.ok(job)
   let asked = 0
@@ -72,4 +75,13 @@ test('the same search with the lookup off asks no one and the lead stays held fo
   const r = await search(t, '')
   assert.deepEqual([r.asked, r.state], [0, 'no_contact'])
   assert.notEqual(r.draft, null)
+})
+
+test('a search that switched paid enrichment off, or carries its own money cap, never asks', async t => {
+  for (const budget of ['{"credit_enrichment":false}', '{"max_usd":3}']) assert.equal((await search(t, 'prospeo', budget)).asked, 0, budget)
+})
+
+test('a found address at a domain that takes no mail is not Ready', async t => {
+  const r = await search(t, 'prospeo', null, false)
+  assert.deepEqual([r.asked, r.state], [1, 'no_contact'])
 })

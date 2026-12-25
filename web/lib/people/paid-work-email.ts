@@ -4,9 +4,12 @@
 // Off unless the operator names 'prospeo' in DAZL_PAID_VENDORS and sets PROSPEO_API_KEY. Two caps bound the spend: lookups per search
 // (DAZL_WORK_EMAIL_PER_SEARCH) and credits per rolling 30 days across every workspace (DAZL_WORK_EMAIL_MONTHLY).
 //
+// The search's own finish step calls it (lib/scan/runner.ts runDiscoverLane), which needs the free website pass switched on.
+//
 // It loosens no rule. A lead is asked about only when its proof, date, fit and buyer role already pass (state no_contact or
 // ready_linkedin), and an answer is kept only when it is at the company's own domain and the card's own rule (discoverContact) reads it
-// as this person's address. The row says the address came from Prospeo; it is never shown as published by the company.
+// as this person's address. The row says the address came from Prospeo; it is never shown as published by the company, and
+// Prospeo's word is not recorded as a mailbox check: dazl's own mail-server check (published-mail-routing.ts) runs next and decides Ready.
 import type Database from 'better-sqlite3'
 import { addEnrichment, audit, auditReleaseUnsent, auditSettleClaim, auditTryReserve, type AuditEntry } from '../connectors/store.ts'
 import { sqliteDb } from '../db/client.ts'
@@ -16,7 +19,7 @@ import { paidVendorOn } from '../paid-vendors.ts'
 import { prospeoWorkEmail } from './prospeo.ts'
 
 export const PROSPEO = 'enrich:prospeo'
-const PER_SEARCH = 40, MONTHLY = 75, WINDOW_S = 30 * 86_400, BUDGET_MS = 60_000, AT_ONCE = 3
+const PER_SEARCH = 40, MONTHLY = 75, WINDOW_S = 30 * 86_400, BUDGET_MS = 60_000, AT_ONCE = 2
 
 type Env = Record<string, string | undefined>
 // A missing setting is the default; anything that is not a whole number of 0 or more fails closed to 0.
@@ -55,12 +58,16 @@ export async function findPaidWorkEmails(db: Database.Database, tenantId: string
   if (!paidVendorOn('prospeo', env) || !key) return summary
   const now = deps.now ?? Math.floor(Date.now() / 1000)
   const monthly = cap(env.DAZL_WORK_EMAIL_MONTHLY, MONTHLY)
-  const queue = (await targets(db, tenantId, jobId, new Date(now * 1000))).filter(t => deps.allowed?.(t.id, t.name, null) !== false).slice(0, cap(env.DAZL_WORK_EMAIL_PER_SEARCH, PER_SEARCH))
+  const queue = (await targets(db, tenantId, jobId, new Date(now * 1000))).filter(t => deps.allowed?.(t.id, t.name, null) !== false)
+  const perSearch = cap(env.DAZL_WORK_EMAIL_PER_SEARCH, PER_SEARCH)
   const deadline = AbortSignal.timeout(BUDGET_MS)
 
   // Count and claim in one write transaction, so two searches finishing together cannot both take the last credit. An unsettled claim
   // counts as spent: the call may have been charged.
-  const claim = db.transaction((entry: AuditEntry): { id: string } | 'capped' | 'done' => {
+  const claim = db.transaction((entry: AuditEntry): { id: string } | 'capped' | 'done' | 'enough' => {
+    // a retried search keeps its claims, so the per-search cap holds across its attempts
+    const asked = db.prepare('SELECT COUNT(*) AS n FROM connector_claims WHERE tenant_id = ? AND connector = ? AND scan_job_id = ?').get(tenantId, PROSPEO, jobId) as { n: number }
+    if (asked.n >= perSearch) return 'enough'
     const used = db.prepare("SELECT COUNT(*) AS n FROM connector_audit WHERE connector = ? AND created_at > ? AND (results > 0 OR status IN ('reserved', 'uncertain'))").get(PROSPEO, now - WINDOW_S) as { n: number }
     if (used.n >= monthly) return 'capped'
     const got = auditTryReserve(db, entry)
@@ -73,21 +80,22 @@ export async function findPaidWorkEmails(db: Database.Database, tenantId: string
       const entry: AuditEntry = { tenantId, connector: PROSPEO, jobId, lookup: `work_email lead:${t.id}`, status: 'reserved', results: 0 }
       const got = claim.immediate(entry)
       if (got === 'capped') { summary.stopped = 'monthly_cap'; audit(db, { ...entry, lookup: 'work_email', status: 'monthly_cap' }); return }
+      if (got === 'enough') return
       if (got === 'done') continue // this search already asked about this lead
       summary.asked++
       const answer = await prospeoWorkEmail({ name: t.name, website: t.site }, key!, deps.fetchImpl, deadline)
       if (answer.status === 'stop') { summary.stopped = answer.why; auditReleaseUnsent(db, entry, got.id, answer.why); return }
+      if (answer.status === 'someone_else') { auditSettleClaim(db, entry, got.id, 'contact rejected: another person', answer.charged ? 1 : 0); continue }
       if (answer.status !== 'found') { auditSettleClaim(db, entry, got.id, answer.status === 'none' ? 'empty' : 'uncertain', 0); continue }
       const date = new Date(now * 1000).toISOString().slice(0, 10)
       const row = { connector: 'discover', kind: 'email', value: answer.email, label: PROVIDER_EMAIL_LABEL, confidence: null, source_url: PROVIDER_EMAIL_SOURCE, source_date: date, retrieved_at: now }
-      const verified = { connector: 'scan:deliverability', kind: 'deliverability', value: `${answer.email}|accepted`, label: null, confidence: null, source_url: PROVIDER_EMAIL_SOURCE, source_date: date, retrieved_at: now }
-      const read = discoverContact({ ...t.lead, enrichments: [...(t.lead.enrichments ?? []), row, verified] })
+      const read = discoverContact({ ...t.lead, enrichments: [...(t.lead.enrichments ?? []), row] })
       const theirs = emailOnCompanySite(answer.email, null, t.site) && read?.email?.address === answer.email && !read.companyInbox
         && deps.allowed?.(t.id, t.name, answer.email) !== false && deps.alive?.() !== false
       db.transaction(() => {
         // results is the credits used: the monthly cap counts it, kept or not
         auditSettleClaim(db, entry, got.id, theirs ? 'ok' : 'contact rejected: not this person at this company', answer.charged ? 1 : 0)
-        if (theirs) { addEnrichment(db, tenantId, t.id, row); addEnrichment(db, tenantId, t.id, verified) }
+        if (theirs) addEnrichment(db, tenantId, t.id, row)
       }).immediate()
       if (theirs) summary.found++
     }
