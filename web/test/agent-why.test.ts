@@ -71,6 +71,16 @@ test('a task that started and went quiet with no ending is stalled, even days ag
   assert.match(next(text), /Ask DAZL-4 what blocks it/)
 })
 
+test('a task the host closed after it failed has ended; a failed turn it can resume has not', () => {
+  const events = [ev('DAZL-7', 'dispatched', 300), ev('DAZL-7', 'failed', 250, { status: 'dropped', reason: 'failed', error: 'private words' }),
+    ev('DAZL-8', 'dispatched', 300), ev('DAZL-8', 'failed', 250, { error: 'usage limit' })]
+  assert.equal(tasksOf(events, 'DAZL').get('DAZL-7')?.ended, true)
+  assert.equal(tasksOf(events, 'DAZL').get('DAZL-8')?.ended, false)
+  const text = report({ events, seen: quiet('DAZL-7', 'DAZL-8') })
+  assert.equal(line(text, 'no ending'), '1  started, no PR and no ending, quiet for 60 min: DAZL-8')
+  assert.match(next(text), /Ask DAZL-8 what blocks it/)
+})
+
 test('every PR of a task is judged, and one PR of two tasks is judged once', () => {
   const events = [opened('DAZL-1', 10, 200), opened('DAZL-1', 11, 190), opened('DAZL-2', 11, 100)]
   const text = report({ events, pulls: new Map([pr(10, { open: true }), pr(11, { open: true })]), seen: quiet('DAZL-1', 'DAZL-2') })
@@ -137,8 +147,10 @@ async function run(args: string[], o: { github?: number; endless?: boolean; env?
       const { query } = JSON.parse(body) as { query: string }
       asked.push(query)
       const last = (now - 90 * MIN) * 1e6
-      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? [{ trace_id: 't', name: 'pr_opened', start_time: last, attributes: { run: 'DAZL-1', input: '{"prNumber":10}' } }]
-        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
+      // like the store, only rows of the names the query asks for come back; DAZL-2 is a task the host closed after it failed
+      const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
+      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ trace_id: 't', name: e.name, start_time: last, attributes: { run: e.run, input: e.input } }))
+        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -158,6 +170,7 @@ test('npm run why -- --agents prints the page and only reads', async () => {
   assert.match(r.out, /Agents: DAZL, last 48 h/)
   assert.match(r.out, /4 {2}tool Bash/)
   assert.match(r.out, /Next: Ask Instinct to deploy what is merged.*DAZL-1 \(#10\)/)
+  assert.match(r.out, /\n {4}0 {2}started, no PR and no ending/)
   assert.ok(r.asked.length === 4 && r.asked.every(q => q.startsWith('SELECT ') && q.includes("LIKE 'DAZL-%'")))
   assert.ok(r.tokens.length > 0 && r.tokens.every(t => t === undefined), 'the token goes to GitHub only')
   assert.match((await run(['--agents'], { endless: true })).out, /GitHub could not be read in full/)

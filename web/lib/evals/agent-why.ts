@@ -47,7 +47,8 @@ export function tasksOf(events: readonly SpanRow[], project: string): Map<string
     // a task that is started again after it ended is running again
     if (row.name === 'dispatched') { task.started = true; task.ended = false }
     else if (row.name === 'merged') task.ended = true
-    else if (row.name === 'status' && (input.status === 'done' || input.status === 'dropped')) task.ended = true
+    // the host closes a task that failed for good with a 'failed' row carrying the status, not a 'status' row; a failed turn it can resume carries none
+    else if ((row.name === 'status' || row.name === 'failed') && (input.status === 'done' || input.status === 'dropped')) task.ended = true
     else if (row.name === 'pr_opened' && Number.isInteger(input.prNumber)) task.prs.add(input.prNumber as number)
   }
   return out

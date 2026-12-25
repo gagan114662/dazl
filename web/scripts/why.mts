@@ -75,7 +75,7 @@ async function agents(): Promise<string> {
   const now = Date.now(), from = (h: number) => `agent_name = 'infinitary-agents' AND attributes.run LIKE '${project}-%' AND start_time > ${now - h * 3_600_000}000000`
   const long = from(LONG_DAYS * 24), recent = from(hours)
   // one at a time: each reads much of the store
-  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status') ORDER BY start_time DESC`)
+  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed') ORDER BY start_time DESC`)
   const failures = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%')) ORDER BY start_time DESC`)
   const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${recent} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
