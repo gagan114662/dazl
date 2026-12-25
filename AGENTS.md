@@ -18,6 +18,19 @@ Scores per search: `ready_count`, `accepted_count`, `named_person_rate`, `reacha
 
 Report to the owner only: a before/after score table, the biggest remaining loss, and the next fix. No PR, commit or test counts.
 
+## Shipping without waiting
+
+Finished work must not sit. The owner is not a step in this list.
+
+1. **Review starts within 15 minutes** of a PR's checks turning green. The reviewer (Instinct) is never the builder. No PR merges with a red, missing or unread check, or with an open blocker.
+2. **Approved means merged, deployed and checked live, in one go.** The usual batch limits in `docs/PROCESS.md` apply. Post the live result on the issue, then close it.
+3. **Finish before starting.** While a PR is waiting for review, a merge, a deploy or a live check, that comes before any new task. At most two builders work at once.
+4. **One issue, one PR.** A second PR for the same issue means the scope was wrong: say what was missed, and split or stop. Issues marked "do not start yet" stay unstarted.
+5. **A worse live result is undone the same day.** Redeploy the last good release first, then find the cause.
+6. **A stuck step is named, not waited on.** After 30 minutes with no progress, post what is blocking and who can clear it, and take the next ready item.
+
+Ask the owner only about: spending or spending limits, billing, sign-in or security changes, the privacy policy or terms, deleting customer data, opening sign-ups or the waiting list, and what counts as Ready. Ask once, with a recommendation, and keep working on something else meanwhile. An unanswered question is not a yes.
+
 ## Standing rules
 
 
