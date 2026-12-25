@@ -2,7 +2,7 @@
 
 Every Claude Code session on this repo loads these skills. The reviewer agents they use are in `../agents/`.
 
-**Default flow: `full-stop`.** Prove, review with the `council`, file, babysit CI, then stop with the PR open and
+**Default flow: `full-stop`.** Prove, review with `sol-loop`, file, babysit CI, then stop with the PR open and
 unmerged for the lead agent, who is the only one who merges and deploys (`AGENTS.md`).
 
 | Skill | Say | What it does in dazl |
@@ -30,8 +30,8 @@ Codex-only `agents/openai.yaml` interface files were not vendored.
 
 ## Changes from upstream
 
-- **No merging.** `full-send` no longer merges; it runs `full-stop`. `full-stop` holds the workflow itself, uses the
-  `council` for review, and stops at a "Ready for the lead agent" gate. `babysit-pr`, `modernize` and `takeover` never
+- **No merging.** `full-send` no longer merges; it runs `full-stop`. `full-stop` holds the workflow itself, uses
+  `sol-loop` for the builder's review, and stops at a "Ready for the lead agent" gate. `babysit-pr`, `modernize` and `takeover` never
   merge.
 - **Review by Claude models, not other providers.** `council` seats the three reviewer agents instead of one model
   per provider; `sol-loop` uses the strongest reviewer agent that is not the author's model instead of GPT Sol.

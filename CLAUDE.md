@@ -9,7 +9,7 @@ decisions. Agents that did not write a change review it; the lead agent merges
 and deploys (`AGENTS.md`, "Shipping without waiting"). Instinct is no longer part of dazl.
 
 Before reporting a PR as ready, run full-stop (one reviewer + babysit CI). The lead agent then starts the
-full council (opus/sonnet/haiku reviewers) on the final head.
+review that counts on the final head: the council (opus/sonnet/haiku reviewers), or one reviewer where `AGENTS.md` allows it.
 
 - **Default flow: `full-stop`** (`.claude/skills/full-stop`): prove, review with `sol-loop`, file, babysit CI, then
   stop with the PR open and unmerged for the lead agent. `full-send` never merges in this repo; it runs the same flow.

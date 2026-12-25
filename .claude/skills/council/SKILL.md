@@ -45,6 +45,8 @@ Read the surrounding code and callers, not just the diff.
 
 A full review by all three seats is one round. Then, for each finding:
 
+- **Who fixes:** when the lead agent runs the council, findings go back to the builder. If the lead agent edits the change, it
+  counts as its own change, and a crewmate reviews and merges it.
 - **Agree:** make the smallest fix. Prefer deleting or narrowing code over adding locks, caches, helpers or options.
   Add one focused test that fails without the fix when the intent needs it.
 - **Disagree:** say why, with evidence (`path:line`, a test, command output).

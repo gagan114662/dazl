@@ -56,7 +56,7 @@ Read surrounding code. Find bugs, broken callers, mismatch with intent, missing 
 Skip style unless it hides a bug. Hold to the smallest change.
 ```
 
-The agent replies with `VERDICT`, `SCORE` and stable finding ids (see its agent file).
+The agent replies with `VERDICT`, `SCORE` and stable finding ids (see its agent file). Record the head SHA beside the verdict.
 
 ## 3. Answer findings
 

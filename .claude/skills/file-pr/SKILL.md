@@ -26,7 +26,7 @@ GOOD
 
 In dazl, also keep the open-PR limit (at most two of yours at a time), and make the description say what
 `docs/PROCESS.md` asks of every branch: what changed, the exact claims, what is NOT verified, and how to test it (the
-commands and their output). Add the council result from the `council` skill.
+commands and their output). Add the review result, with the head SHA it approved.
 
 Open the description with a simple explanation of the problem based on the
 user's original prompt, then briefly explain the solution. Do not lead with an
