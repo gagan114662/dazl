@@ -38,12 +38,28 @@ usually `main`, rather than assuming the local branch is current. Record the
 merge base so the original PR and subsequent base-branch changes can be
 compared separately.
 
-When checking several recorded commit IDs from the PR and prior reviews, use
-`bash .claude/skills/modernize/scripts/commit-metadata FULL_COMMIT_ID [FULL_COMMIT_ID ...]`
-from the repository root instead of one `git cat-file` call per commit. It emits
-local object ID, type and size in input order. Investigate any missing or non-commit
-object before relying on that ID. A local object is not proof of approval or of
-the PR's current head; still verify both from GitHub.
+When checking several recorded commit IDs from the PR and prior reviews, batch
+local Git metadata reads. Run the helper from a verified clean checkout of the
+upstream default branch, never from the PR or a fork. Keep the command's working
+directory in the repository whose objects you need to inspect:
+
+```sh
+bash "$TRUSTED_CHECKOUT/.claude/skills/modernize/scripts/commit-metadata" FULL_COMMIT_ID [FULL_COMMIT_ID ...]
+```
+
+If only the PR checkout is available, set `TRUSTED_BASE` to the verified full ID
+of the fetched upstream default branch commit, then load the complete helper from
+that commit before running it:
+
+```sh
+helper=$(GIT_ALLOW_PROTOCOL= git --no-replace-objects show "$TRUSTED_BASE:.claude/skills/modernize/scripts/commit-metadata") &&
+  bash -s -- FULL_COMMIT_ID [FULL_COMMIT_ID ...] <<< "$helper"
+```
+
+If the trusted version has no helper, use individual local Git reads instead.
+The helper emits object ID, type and size in input order. Investigate any missing
+or non-commit object before relying on that ID. A local object is not proof of
+approval or of the PR's current head; still verify both from GitHub.
 
 ## Check what changed around it
 

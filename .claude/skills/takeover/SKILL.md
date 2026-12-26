@@ -14,7 +14,11 @@ another agent already built it.
 
 Read the source PR, branch, or thread, including review findings and the user's
 later corrections. Resolve the handoff to the actual code and current head,
-and account for uncommitted work. Treat the handoff as context, not proof.
+and account for uncommitted work.
+
+When checking several recorded commit IDs, follow [Modernize's trusted-copy
+instructions](../modernize/SKILL.md#establish-the-prs-intent). Never execute the
+metadata helper from the branch or fork being taken over. Treat the handoff as context, not proof.
 
 For a replacement PR, import the original commits onto a new branch and add
 your fixes separately. Honor an explicitly requested in-place or stacked
