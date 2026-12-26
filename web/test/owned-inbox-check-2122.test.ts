@@ -7,9 +7,9 @@ import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import Database from 'better-sqlite3'
 import { syncMailboxReplies } from '../lib/email/imap-monitor.ts'
-import { acceptReadConsent } from '../lib/outreach/replies.ts'
-import { setTestAddresses } from '../lib/outreach/sequences.ts'
-import { isSuppressed, recipientAllowed, saveSettings, unsubscribeByToken } from '../lib/outreach/service.ts'
+import { acceptReadConsent, revokeReadConsent } from '../lib/outreach/replies.ts'
+import { setTestAddresses, testAddresses } from '../lib/outreach/sequences.ts'
+import { isSuppressed, recipientAllowed, saveSettings, SENDING_STALE_S, unsubscribeByToken } from '../lib/outreach/service.ts'
 import { WORKSPACE_DDL } from '../lib/workspaces.ts'
 import { ownedInboxCheck } from '../scripts/owned-inbox-check.mts'
 import { ADDRESS, connect, imapServer, lookup, MAILBOX, master, NOW, reply, setup } from './helpers/imap-mailbox.ts'
@@ -35,7 +35,7 @@ async function workspace(t: TestContext, inbox: string) {
   await connect(db)
   acceptReadConsent(db, 'A')
   saveSettings(db, 'A', { sender_name: 'Mailbox check', postal_address: ADDRESS })
-  setTestAddresses(db, 'A', [originalInbox, recipient])
+  setTestAddresses(db, 'A', [inbox])
   return db
 }
 
@@ -79,8 +79,7 @@ test('#2122 the owned-inbox draft uses the tracked send, IMAP and unsubscribe pa
   t.diagnostic('One labeled draft, one SMTP envelope, one linked IMAP reply, and one real unsubscribe; no sequence.')
 })
 
-// The owner approved a swap, not a second eligible inbox or any change to an ordinary draft.
-test('#2122 a command-only recipient replacement cannot send an ordinary draft or change the caller’s pin', async t => {
+test('#2122 the operator can use only the sole shared test address and cannot send an ordinary draft', async t => {
   const db = await workspace(t, originalInbox)
   assert.deepEqual([recipientAllowed(db, 'A', originalInbox), recipientAllowed(db, 'A', recipient)], [true, false])
   await assert.rejects(ownedInboxCheck(db, { ...check, workspace: 'B' }), /test_tenant_recipient/)
@@ -95,11 +94,24 @@ test('#2122 a command-only recipient replacement cannot send an ordinary draft o
   const dir = mkdtempSync(join(tmpdir(), 'owned-inbox-check-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'mailbox.sqlite')
+  const previous = testAddresses(db, 'A')
+  setTestAddresses(db, 'A', [originalInbox, recipient])
   await db.backup(path)
   const command = (...args: string[]) => spawnSync(process.execPath, [
     '--experimental-strip-types', '--no-warnings', '--import', new URL('./helpers/net-fence.ts', import.meta.url).href,
     fileURLToPath(new URL('../scripts/owned-inbox-check.mts', import.meta.url)), ...args, '--workspace', 'A',
   ], { encoding: 'utf8', env: { ...process.env, DATABASE_URL: '', DB_PATH: path, OUTREACH_TEST_INBOX: recipient, OUTREACH_TEST_SENDER: check.sender }, timeout: 30_000 })
+  const both = command('prepare')
+  assert.equal(both.status, 1)
+  assert.equal(both.stderr.trim(), 'test_tenant_recipient')
+
+  const swap = new Database(path)
+  try {
+    assert.equal(swap.prepare('SELECT count(*) FROM outreach_messages').pluck().get(), 1)
+    setTestAddresses(swap, 'A', [recipient])
+    assert.deepEqual([recipientAllowed(swap, 'A', originalInbox), recipientAllowed(swap, 'A', recipient)], [false, false])
+  } finally { swap.close() }
+
   const prepared = command('prepare')
   assert.equal(prepared.status, 0, prepared.stderr)
   const { draft, status } = JSON.parse(prepared.stdout) as { draft: string; status: string }
@@ -111,13 +123,67 @@ test('#2122 a command-only recipient replacement cannot send an ordinary draft o
   assert.equal(refused.status, 1, refused.stderr)
   assert.equal(refused.stderr.trim(), 'not_a_mailbox_check_draft')
 
-  const after = new Database(path, { readonly: true })
+  const after = new Database(path)
   try {
     assert.deepEqual(after.prepare('SELECT id, to_email, status, test FROM outreach_messages ORDER BY test').all(), [
       { id: original, to_email: recipient, status: 'draft', test: 0 },
       { id: draft, to_email: recipient, status: 'draft', test: 1 },
     ])
+    assert.deepEqual([recipientAllowed(after, 'A', originalInbox), recipientAllowed(after, 'A', recipient)], [false, false])
+    setTestAddresses(after, 'A', previous)
     assert.deepEqual([recipientAllowed(after, 'A', originalInbox), recipientAllowed(after, 'A', recipient)], [true, false])
   } finally { after.close() }
-  t.diagnostic('Two operator invocations returned one draft; refusing an ordinary draft left it unchanged and the alternate recipient ineligible outside the command.')
+  t.diagnostic('Two allowlist entries blocked the command. With only the alternate saved, the app had no eligible recipient, and the command reused one draft and refused the ordinary draft. Restoring the allowlist restored only the app’s usual recipient.')
 })
+
+test('#2122 interrupted sends hold the mailbox check without mutating another workspace', async t => {
+  const db = await workspace(t, recipient)
+  const draft = await ownedInboxCheck(db, check)
+  const insert = db.prepare(`INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, claimed_at)
+    VALUES (?, ?, 'earlier-lead', ?, 'Earlier send', 'An earlier send that was interrupted.', 'sending', ?)`)
+  for (const tenant of ['A', 'B']) insert.run(`interrupted-${tenant}`, tenant, recipient, NOW - SENDING_STALE_S - 1)
+  const read = db.prepare('SELECT * FROM outreach_messages WHERE id = ?')
+  const other = read.get('interrupted-B')
+  let connections = 0
+  await assert.rejects(ownedInboxCheck(db, { ...check, draft: draft.id }, { master, now: NOW, smtp: {
+    lookup,
+    connect: () => {
+      connections++
+      return { close: () => {}, sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<accepted@mailhost.example>' }) }
+    },
+  } }), /already_uncertain/)
+  assert.equal(connections, 0)
+  assert.deepEqual(db.prepare('SELECT status, error FROM outreach_messages WHERE id = ?').get('interrupted-A'), {
+    status: 'uncertain', error: 'send_interrupted',
+  })
+  assert.deepEqual(read.get('interrupted-B'), other)
+  t.diagnostic('The current workspace’s interrupted send became uncertain and blocked delivery. The other workspace’s row did not change.')
+})
+
+for (const { name, change, reason } of [
+  { name: 'the shared allowlist grows', change: (db: Database.Database) => setTestAddresses(db, 'A', [originalInbox, recipient]), reason: 'test_tenant_recipient' },
+  { name: 'IMAP consent is revoked', change: (db: Database.Database) => revokeReadConsent(db, 'A'), reason: 'reading_not_enabled' },
+]) {
+  test(`#2122 the relay is not opened when ${name} during lookup`, async t => {
+    const db = await workspace(t, recipient)
+    const draft = await ownedInboxCheck(db, check)
+    let lookedUp = false, connections = 0
+    await assert.rejects(ownedInboxCheck(db, { ...check, draft: draft.id }, { master, now: NOW, smtp: {
+      lookup: async () => {
+        lookedUp = true
+        change(db)
+        return lookup()
+      },
+      connect: () => {
+        connections++
+        return { close: () => {}, sendMail: async m => ({ accepted: [m.envelope.to], messageId: '<accepted@mailhost.example>' }) }
+      },
+    } }), { code: reason })
+    assert.equal(lookedUp, true)
+    assert.equal(connections, 0)
+    assert.deepEqual(db.prepare('SELECT status, error, claimed_at, smtp_message_id FROM outreach_messages WHERE id = ?').get(draft.id), {
+      status: 'approved', error: reason, claimed_at: null, smtp_message_id: null,
+    })
+    t.diagnostic(`The lookup completed after ${name}; the command refused with ${reason} before opening SMTP.`)
+  })
+}

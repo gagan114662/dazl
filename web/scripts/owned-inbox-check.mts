@@ -24,14 +24,18 @@ export async function ownedInboxCheck(db: Database.Database, check: InboxCheck, 
   const sender = norm(check.sender), recipient = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
   if (!recipient || isInboxFixtureAddress(recipient)) throw new OutreachError('test_tenant_recipient')
   if (!EMAIL_RE.test(sender) || sender === recipient) throw new OutreachError('two_distinct_inboxes_required')
+  const exclusiveRecipient = () => testRecipientApproved(db, workspace, recipient, { exclusive: true })
+  const readsReplies = (connectionId: string) => {
+    const imap = imapReadingMailbox(db, workspace)
+    return imap?.id === connectionId && norm(imap.email) === sender
+  }
   const ready = db.transaction(() => {
     if (!db.prepare("SELECT 1 FROM organizations WHERE id = ? AND kind = 'personal'").get(workspace) ||
-        !testRecipientApproved(db, workspace, recipient)) throw new OutreachError('test_tenant_recipient')
+        !exclusiveRecipient()) throw new OutreachError('test_tenant_recipient')
     if (isSuppressed(db, workspace, recipient)) throw new OutreachError('suppressed')
     const via = sendingMailbox(db, workspace)
     if (via?.kind !== 'smtp' || norm(via.email) !== sender) throw new OutreachError('sender_changed')
-    const imap = imapReadingMailbox(db, workspace)
-    if (imap?.id !== via.connectionId || norm(imap.email) !== sender) throw new OutreachError('reading_not_enabled')
+    if (!readsReplies(via.connectionId)) throw new OutreachError('reading_not_enabled')
 
     const existing = db.prepare(`SELECT m.id, m.status, m.subject, m.body, m.words_rev FROM outreach_messages m
       JOIN leads l ON l.id = m.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = m.tenant_id
@@ -55,11 +59,16 @@ export async function ownedInboxCheck(db: Database.Database, check: InboxCheck, 
     if (existing.subject !== SUBJECT || existing.body !== BODY) throw new OutreachError('draft_changed')
     if (existing.status !== 'draft' && existing.status !== 'approved') throw new OutreachError('not_a_draft')
     if (existing.status === 'draft') approve(db, workspace, existing.id)
-    return { id: existing.id, status: 'approved', reviewedWords: existing.words_rev, expectSmtpConnection: via.connectionId }
+    return { id: existing.id, status: 'approved', reviewedWords: existing.words_rev, connectionId: via.connectionId }
   }).immediate()
-  if (!draft) return ready
-  const status = await sendMessage(db, workspace, ready.id, { ...deps, expectSender: sender,
-    expectSmtpConnection: ready.expectSmtpConnection, reviewedWords: ready.reviewedWords })
+  const { connectionId } = ready
+  if (connectionId === undefined) return ready
+  const status = await sendMessage(db, workspace, ready.id, { ...deps, expectSender: sender, reviewedWords: ready.reviewedWords,
+    mailboxCheck: {
+      connectionId,
+      recheck: () => !exclusiveRecipient() ? 'test_tenant_recipient' : !readsReplies(connectionId) ? 'reading_not_enabled' : null,
+    },
+  })
   return { id: ready.id, status }
 }
 

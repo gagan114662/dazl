@@ -56,10 +56,10 @@ export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_
 export const SENDING_STALE_S = 10 * 60
 
 // Only the explicitly configured address on the designated tenant's own allowlist may be used.
-export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean => {
+export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string, options?: { exclusive?: boolean }): boolean => {
   const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
   return !!inbox && norm(email) === inbox && isDesignatedTestTenant(tenantId)
-    && isAllowlistedTestRecipient(db, tenantId, inbox)
+    && isAllowlistedTestRecipient(db, tenantId, inbox, options?.exclusive ?? false)
 }
 // Synthetic recipients of the test-only inbox fixture (lib/outreach/inbox-fixture.ts, #369). The .invalid TLD cannot
 // resolve, and no draft, send, follow-up or sequence step may ever be addressed to one: recipientAllowed refuses them
@@ -91,10 +91,13 @@ export const recipientAllowed = (db: Database.Database, tenantId: string, email:
   recipientAllowedWith(tenantId, email, address => testRecipientApproved(db, tenantId, address))
 // Mirrors sequences.ts testAddresses (that module owns the allowlist; read directly here to
 // avoid a service -> sequences import cycle). Table may not exist on older databases.
-const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string): boolean => {
+const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string, exclusive: boolean): boolean => {
   if (!tableExists(db, 'sequence_settings')) return false
   const r = db.prepare('SELECT test_addresses FROM sequence_settings WHERE tenant_id = ?').get(tenantId) as { test_addresses: string } | undefined
-  try { return (JSON.parse(r?.test_addresses ?? '[]') as string[]).map(norm).includes(norm(email)) } catch { return false }
+  try {
+    const addresses = (JSON.parse(r?.test_addresses ?? '[]') as string[]).map(norm)
+    return (!exclusive || addresses.length === 1) && addresses.includes(email)
+  } catch { return false }
 }
 
 export class OutreachError extends Error {
@@ -297,7 +300,12 @@ export function otherPlayContactHold(db: Database.Database, tenantId: string, m:
 // not paused, current consent, operator flag, its reserved slot); a manual send passes none and is unchanged.
 // smtp: the SMTP handoff's DNS lookup and transport (lib/email/smtp-connect.ts), replaced only by tests; production resolves and
 // connects for real.
-export interface Deps extends OAuthDeps { reviewedWords?: number; baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; expectSmtpConnection?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
+export interface Deps extends OAuthDeps {
+  reviewedWords?: number; baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null
+  smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'>
+  // The operator check uses its own mailbox authority without taking the automated send path.
+  mailboxCheck?: { connectionId: string; recheck: () => string | null }
+}
 const nowS = (d: Deps) => d.now ?? Math.floor(Date.now() / 1000)
 const baseUrl = (d: Deps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')
 
@@ -1059,8 +1067,9 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
 
 // A claim that never finished may or may not have reached Gmail. It is never resent
 // automatically: the user decides (resolveUncertain).
-export function reapSending(db: Database.Database, d: Deps = {}): void {
-  db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_interrupted' WHERE status = 'sending' AND claimed_at < ?").run(nowS(d) - SENDING_STALE_S)
+export function reapSending(db: Database.Database, d: Deps = {}, tenantId: string | null = null): void {
+  db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_interrupted' WHERE status = 'sending' AND claimed_at < ? AND (? IS NULL OR tenant_id = ?)")
+    .run(nowS(d) - SENDING_STALE_S, tenantId, tenantId)
 }
 
 export function resolveUncertain(db: Database.Database, tenantId: string, id: string, as: 'sent' | 'retry', d: Deps = {}): void {
@@ -1100,7 +1109,7 @@ export function sentLast24h(db: Database.Database, tenantId: string, d: Deps = {
 // calls cannot both send. Suppression, approval hash, sender identity, account health and
 // the daily cap are all re-checked after the claim and before anything leaves.
 export async function sendMessage(db: Database.Database, tenantId: string, id: string, d: Deps = {}): Promise<'sent' | 'uncertain'> {
-  reapSending(db, d)
+  reapSending(db, d, d.mailboxCheck ? tenantId : null)
   const pre = getMsg(db, tenantId, id)
   if (!pre) throw new OutreachError('not_found')
   if (pre.status === 'sent') return 'sent' // idempotent retry
@@ -1283,7 +1292,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   // that mailbox after every await.
   const via = sendingMailbox(db, tenantId)
   if (!via) release('gmail_not_connected')
-  if (d.expectSmtpConnection !== undefined && (via?.kind !== 'smtp' || via.connectionId !== d.expectSmtpConnection)) release('sender_changed')
+  if (d.mailboxCheck && (via?.kind !== 'smtp' || via.connectionId !== d.mailboxCheck.connectionId)) release('sender_changed')
   // Written before anything can leave, so an email whose outcome stays unknown still names the mailbox a reply would go to.
   db.prepare("UPDATE outreach_messages SET sent_from = ? WHERE id = ? AND status = 'sending'").run(via!.email, id)
   // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
@@ -1353,6 +1362,8 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       const why = smtpSenderStillCurrent(db, tenantId, smtp)
       if (why) return why
       if (d.expectSender !== undefined && d.expectSender.toLowerCase() !== smtp.email.toLowerCase()) return 'sender_changed'
+      const checkHold = d.mailboxCheck?.recheck()
+      if (checkHold) return checkHold
       // The first email of an approved set leaves only while this mailbox was read recently, as at approval: the set's
       // follow-ups go out on the strength of replies being read.
       if (tableExists(db, 'sequences') && db.prepare("SELECT 1 FROM sequences WHERE tenant_id = ? AND message_id = ? AND status = 'approved'").get(tenantId, id)) {
