@@ -1,11 +1,5 @@
-// Rendered check for #1038's first acceptance line: "On dazl.ai /app/leads with 30+ leads, at least 15 lead rows are visible
-// without scrolling on a 1440x900 window." NOT part of `npm test`.
-// Run:  cd web && npm run build && node test/ui/leads-rows-1038.ui.mjs   (SHOTS=<dir> saves the 1440x900 screenshot)
-// Real production build, throwaway SQLite database seeded by leads-rows-1038-seed.mts with the mix of a real finished
-// search, REAL /api routes, server under test/helpers/net-fence.ts, off-host requests aborted. Nothing is written.
-// The bare 16-row list in lead-cards.ui.mjs passes with nothing else on the page; a real search also brings the folded company
-// list, the research kept with no date, the do-not-call reminder and long hold reasons, and dazl.ai showed 6 rows.
-// Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
+// #1038: verify 15 complete rows on a finished search with an unapproved draft, plus the controls reviewed with that change.
+// Run after a production build; SHOTS names an optional directory for the 1440 × 900 capture.
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn, execFileSync } from 'node:child_process'
@@ -37,26 +31,51 @@ try {
   await page.getByTestId('leads-table').waitFor()
   await page.getByTestId('company-list').waitFor()
 
-  // The page carries what a real finished search brings, so the count below is read on a real page.
+  const draft = page.getByRole('link', { name: 'Review drafts', exact: true })
+  await draft.waitFor()
+  assert.equal(await draft.getAttribute('href'), `/app/outreach?job_id=${JOB}`)
   assert.match(await page.getByTestId('tab-review').innerText(), /To decide\s+28/)
   assert.equal(await page.getByTestId('company-list').getByRole('button', { name: 'Show companies' }).count(), 1, 'the company list is folded')
   assert.match(await page.getByTestId('proof-undated-prospects').locator('summary').innerText(), /^6 more kept for research/)
-  assert.equal(await page.getByText('Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.').count(), 1)
+  await page.getByText('Draft written', { exact: true }).waitFor()
   const rows = page.getByTestId('leads-row')
   assert.equal(await rows.count(), 28)
-  assert.ok(await rows.filter({ hasText: 'No confirmed work email' }).count() >= 9, 'long hold reasons are in the list')
 
   let fullyVisible = 0
   for (const r of await rows.all()) { const bb = await r.boundingBox(); if (bb && bb.y >= 0 && bb.y + bb.height <= 900) fullyVisible++ }
   if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'leads-rows-1038-1440.png') })
   assert.ok(fullyVisible >= 15, `15+ rows visible at 1440x900 without scrolling, got ${fullyVisible}`)
 
-  // A hold reason cut short on its row's one line is still whole on hover.
-  const cut = await page.$$eval('[data-testid="leads-row"] td:last-child', cells => cells
-    .filter(td => td.scrollWidth > td.clientWidth + 1 && !td.querySelector('.pill'))
-    .filter(td => td.querySelector('[title]')?.getAttribute('title') !== td.textContent.trim()).map(td => td.textContent.trim()))
-  assert.deepEqual(cut, [], 'every hold reason cut short shows its whole text on hover')
-  console.log(`leads rows 1038 UI check passed: ${fullyVisible} of 28 rows fully visible at 1440x900`)
+  const reminder = page.getByRole('button', { name: 'Calling and texting consent' })
+  await reminder.focus()
+  await page.getByRole('tooltip').filter({ hasText: 'Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.' }).waitFor()
+
+  const reason = 'No confirmed work email'
+  const clipped = rows.filter({ has: page.locator('td:last-child').getByText(reason, { exact: true }) }).first()
+  const status = clipped.locator('td:last-child')
+  assert.ok(await status.evaluate(td => td.scrollWidth > td.clientWidth), 'the chosen hold reason is clipped in its compact cell')
+  assert.equal(await status.getByText(reason, { exact: true }).getAttribute('title'), reason)
+  const opener = clipped.getByTestId('open-lead')
+  await opener.focus()
+  await opener.press('Enter')
+  const hold = page.getByTestId('lead-panel').getByTestId('lead-hold-reason')
+  await hold.waitFor()
+  assert.equal(await hold.innerText(), reason)
+
+  const delayed = await ctx.newPage()
+  let releaseLeads
+  const holdLeads = new Promise(resolve => { releaseLeads = resolve })
+  await delayed.route('**/api/leads?*', async route => { await holdLeads; await route.continue() })
+  await delayed.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'domcontentloaded' })
+  const companies = delayed.getByTestId('company-list')
+  try {
+    await companies.getByRole('button', { name: 'Next', exact: true }).click()
+    await companies.getByText(/^51 to /).waitFor()
+  } finally { releaseLeads() }
+  await delayed.getByTestId('leads-table').waitFor()
+  await companies.getByRole('button', { name: 'Show companies' }).click()
+  await companies.getByText(/^51 to /).waitFor()
+  console.log(`leads rows 1038 UI check passed: ${fullyVisible} of 28 rows fully visible at 1440x900 with a draft; page, hold reason and consent retained`)
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

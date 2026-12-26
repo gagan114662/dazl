@@ -146,7 +146,7 @@
   color: #65615d;
   line-height: 20px;
 }
-.leads-screen .result-counts span { white-space: nowrap; }
+.leads-screen .result-counts > span { white-space: nowrap; }
 .leads-screen .result-counts strong {
   color: #586348;
   font-variant-numeric: tabular-nums;
@@ -220,7 +220,6 @@
   .leads-screen .result-search button { width: 44px; height: 44px; }
   .leads-screen .result-search input { min-height: 44px; font-size: 16px; }
 }
-.leads-screen .result-consent { padding: 8px 12px; font-size: 13px; color: #65615d; background: white; }
 .leads-screen .result-contact { font-size: 13px; font-variant-numeric: tabular-nums; color: #252422; }
 .app-ui.app-shell .leads-screen [data-testid="scan-progress"] {
   padding: 14px 16px;

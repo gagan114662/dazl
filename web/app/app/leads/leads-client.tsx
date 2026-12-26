@@ -28,7 +28,7 @@ import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notic
 import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
 import { actionFailure } from '../action-failure'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
@@ -1441,6 +1441,11 @@ export default function LeadsClient() {
     </div>
   }
 
+  const draftNotice = jobId && leads.length > 0 && scanDrafts ? barCopy(scanDrafts) : null
+  const companyList = jobId && <div key={'companies-' + jobId} className={leads.length ? 'mt-4' : undefined}>
+    <CompanyListPanel jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />
+  </div>
+
   if (!jobId && invalidSearchLink) return (
     <div className="p-4 sm:p-8 max-w-3xl">
       <h1 className="text-2xl font-semibold mb-2">Search not found</h1>
@@ -1457,8 +1462,12 @@ export default function LeadsClient() {
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
           <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Open a lead to check the source and choose how to reach out.' : 'Start a new search or return to a previous one.'}<InfoTip>Each lead includes a reason for the match and a source. Check the fit before contacting anyone.</InfoTip></p>
         </div>
-        {showResultActions && <div className="flex gap-2 items-center">
-          <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
+        {(showResultActions || draftNotice) && <div className="flex flex-wrap gap-2 items-center">
+          {draftNotice && <div className="flex flex-wrap items-center gap-2" data-testid="approved-bar" role="status">
+            <span className="max-w-xs text-xs text-[var(--ink-2)]">{draftNotice}</span>
+            <a className="btn-primary btn-sm" href={`/app/outreach?job_id=${jobId}`}>{scanDrafts?.drafts ? 'Review drafts' : 'Open in Outreach'}</a>
+          </div>}
+          {showResultActions && <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>}
         </div>}
       </div>
       {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
@@ -1752,7 +1761,8 @@ export default function LeadsClient() {
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
       {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
-      {jobId && !leads.length && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} />}
+      {/* The keyed panel moves around the results without losing its page when the first lead arrives. */}
+      {[!leads.length && companyList, <Fragment key="lead-results">
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1824,12 +1834,6 @@ export default function LeadsClient() {
             <span role="status">{olderJobs === 'failed' ? 'Couldn’t load older searches. Try again.' : ''}</span>
           </div>}
         </section>
-      )}
-      {jobId && leads.length > 0 && scanDrafts && barCopy(scanDrafts) && (
-        <div className="card p-4 mb-4 flex items-center justify-between gap-3 text-sm" data-testid="approved-bar" role="status">
-          <span>{barCopy(scanDrafts)}</span>
-          <a className="btn-primary text-xs px-3 py-1.5 shrink-0" href={`/app/outreach?job_id=${jobId}`}>{scanDrafts.drafts > 0 ? 'Review drafts' : 'Open in Outreach'}</a>
-        </div>
       )}
       {heldCandidates.length > 0 && (
         <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
@@ -1921,10 +1925,11 @@ export default function LeadsClient() {
           {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
         </details>:null
       })()}
-      {jobId && leads.length > 0 && <div className="mt-4"><CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} folded /></div>}
+      </Fragment>, leads.length > 0 && companyList]}
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
         {panelHeader}
+        <LeadHeatBadge lead={panelLead} holdOnly />
         {researchIds.has(panelLead.id)
           ? researchDetails(panelLead)
           : <>{leadCard(panelLead)}</>}

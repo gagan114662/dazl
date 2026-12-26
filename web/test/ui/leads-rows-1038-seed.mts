@@ -66,6 +66,8 @@ for (const [count, kinds, research, review] of MIX) for (let k = 0; k < count; k
   if (has.has('cl')) row('discover', 'claim_lacks', 'family, own, practice', 'Words missing from the cited evidence')
   if (has.has('nd')) row('sitecrawl', 'domain_unresolved', 'No company website confirmed', 'domain-unresolved-v1:not_confirmed')
 }
+db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status) VALUES (?, 'A', ?, ?, ?, ?, 'draft')")
+  .run('b'.repeat(24), 'c'.repeat(23) + '1', 'buyer@fixture.example', 'A question about your practice', 'Would you be open to a short conversation about your practice?')
 const list = { id: 'f'.repeat(24), release: '2026-12-16.0', total: 192, kept: 192, with_website: 149, with_email: 101, places: ['Lakeside, Ontario, Canada'], kinds: ['dental_clinic'] }
 db.prepare("UPDATE scan_jobs SET status = 'done', finished_at = ?, verified = 36, needs_review = 2, dropped = 2, drop_reasons = ?, live_progress = ? WHERE id = ?")
   .run(now - 60, JSON.stringify({ ruled_out_by_research: 2 }), JSON.stringify({ list }), job)

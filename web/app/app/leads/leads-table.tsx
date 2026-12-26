@@ -6,6 +6,7 @@
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../ui/icons'
+import InfoTip from '../ui/info-tip'
 import { allProspects, contactFilters, filterProspects, type ListFilters } from './leads-table-filter.ts'
 import { useSearchView } from './search-view'
 import { discoverHeat, discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
@@ -105,7 +106,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
           <p className="result-counts" data-testid="result-counts" role="status" aria-atomic="true">
             <span><strong>{totals.companies}</strong> {totals.companies === 1 ? 'company' : 'companies'}</span>
             <span><strong>{totals.emails}</strong> sourced {totals.emails === 1 ? 'email' : 'emails'}</span>
-            <span><strong>{totals.lines}</strong> {totals.lines === 1 ? 'main line' : 'main lines'}</span>
+            <span><strong>{totals.lines}</strong> {totals.lines === 1 ? 'main line' : 'main lines'}{totals.lines > 0 && <InfoTip label="Calling and texting consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</InfoTip>}</span>
           </p>
           <span className="result-shown" role="status" aria-atomic="true">
             {active && <>Showing {rows.length} of {leads.length} <button type="button" onClick={() => { change(allProspects); search.current?.focus() }}>Clear filters</button></>}
@@ -208,7 +209,6 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
         {active ? 'No matching leads. Try a different name, email or phone, or clear the filters.' : 'No leads in this view.'}
       </p>}
       </div>
-      {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
     </>
   )
 }
