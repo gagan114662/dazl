@@ -12,7 +12,7 @@ export interface Agents {
   events: readonly SpanRow[]
   /** failures, stops and red check rows of the last `hours` */
   recent: readonly SpanRow[]
-  /** every tool call that returned an error in the last `hours`, from every session: a session's own rows carry its id, not the task's */
+  /** every tool call that returned an error in the last `hours`; toolErrors() names the task of each */
   errors: readonly ToolError[]
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
@@ -22,7 +22,8 @@ export interface Agents {
   waiting: ReadonlySet<string> | null
   now: number; hours: number; project: string
 }
-export interface ToolError { name: string; run: string; at: number; output: string }
+/** task: null when the call belongs to no task of the project on record */
+export interface ToolError { name: string; task: string | null; at: number; output: string }
 interface Task { id: string; started: boolean; ended: boolean; prs: Set<number>; currentPrs: Set<number> }
 
 export const QUIET_MIN = 60, LONG_DAYS = 30
@@ -63,21 +64,31 @@ export const MISTAKES: readonly Mistake[] = [
 ]
 // The app or the owner stopped the call: nobody's mistake.
 const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToolUse:\w+ hook error: Infinitary stopped|Request interrupted)/
-// Errors that no line above names are told apart by the line that says what went wrong, without its numbers, ids and paths. That line is
+// Errors that no line above names are told apart by the line that says what went wrong, without its numbers, ids and paths but with
+// its error code: HTTP 429 and HTTP 500 are two causes. That line is
 // compared, never printed. A shell command that only ended with a status (grep found nothing) says no such thing and is left out.
 const SAYS_ERROR = /error|cannot|can't|not found|no such|denied|refused|failed|unknown|invalid/i
 const shapeOf = (e: ToolError): string | null => {
   const said = /^Exit code \d+/.test(e.output) ? e.output.split('\n').slice(1).filter(l => SAYS_ERROR.test(l)).at(-1) : e.output.split('\n')[0]
-  return said ? `${e.name} ${said.trim().replace(/[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, '#').slice(0, 120)}` : null
+  return said ? `${e.name} ${said.trim().replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
 }
-const safeRun = (run: string) => /^[\w-]{1,40}$/.test(run) ? run : 'a task without an id'
+/** A session's calls carry the session's id. They share a trace with the events of the task it worked for, so that names the task: a
+ *  restarted task is one task, and another project's calls have none here. */
+export function toolErrors(rows: readonly SpanRow[], events: readonly SpanRow[], project: string): ToolError[] {
+  const tasks = new Map<string, string>()
+  for (const row of events) { const id = taskOf(attributesOf(row), project); if (id && row.trace_id) tasks.set(row.trace_id, id) }
+  return rows.map(row => {
+    const a = attributesOf(row)
+    return { name: String(row.name), task: taskOf(a, project) ?? tasks.get(row.trace_id) ?? null, at: Math.floor(timeOf(row.start_time) / 1e6), output: typeof a.output === 'string' ? a.output : '' }
+  })
+}
 
 interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean }
 /** Mistakes made in at least two tasks, or at all once their fix should have worked. The ones that came back are first, then by tasks. */
 export function repeatedMistakes(errors: readonly ToolError[], now: number): Repeated[] {
   const groups = new Map<string, { mistake?: Mistake; rows: ToolError[] }>()
   for (const e of errors) {
-    if (STOPPED.test(e.output)) continue
+    if (e.task === null || STOPPED.test(e.output)) continue
     const mistake = MISTAKES.find(m => m.seen(e)), key = mistake?.what ?? shapeOf(e)
     if (!key) continue
     if (!groups.has(key)) groups.set(key, { mistake, rows: [] })
@@ -86,11 +97,11 @@ export function repeatedMistakes(errors: readonly ToolError[], now: number): Rep
   const out: Repeated[] = []
   for (const { mistake, rows } of groups.values()) {
     const zero = mistake?.zeroFrom ? Date.parse(mistake.zeroFrom) : null, fixed = zero !== null && now >= zero
-    const kept = fixed ? rows.filter(e => e.at >= zero) : rows, tasks = new Set(kept.map(e => e.run)).size
+    const kept = fixed ? rows.filter(e => e.at >= zero) : rows, tasks = new Set(kept.map(e => e.task)).size
     if (!kept.length || (!fixed && tasks < 2)) continue
     const newest = kept.reduce((a, b) => b.at > a.at ? b : a)
     out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake,
-      text: mistake?.what ?? `an error nobody has named yet (${PUBLIC_TOOLS.has(newest.name) ? newest.name : OTHER_TOOL}, last in ${safeRun(newest.run)})` })
+      text: mistake?.what ?? `an error nobody has named yet (${PUBLIC_TOOLS.has(newest.name) ? newest.name : OTHER_TOOL}, last in ${newest.task})` })
   }
   const rank = (r: Repeated) => r.back ? 0 : r.waiting ? 2 : 1
   return out.sort((a, b) => rank(a) - rank(b) || b.tasks - a.tasks || b.calls - a.calls || a.text.localeCompare(b.text))
@@ -211,7 +222,9 @@ export function agentReport(d: Agents): string {
   }
   table('Why tasks failed (tasks per cause):', [...causes].map(([k, v]) => [k, v.size]))
   table('Checks that failed most (different PR versions each failed on):', [...red.byCheck])
-  table('Tools that returned an error (calls):', publicToolCounts(d.errors.reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
+  table('Tools that returned an error (calls):', publicToolCounts(d.errors.filter(e => e.task !== null).reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
+  const unlinked = d.errors.filter(e => e.task === null).length
+  if (unlinked) lines.push(`  ${unlinked} more failed call(s) match no ${d.project} task on record, so they are not counted.`)
   const mistakes = repeatedMistakes(d.errors, d.now)
   if (mistakes.length) {
     lines.push('', 'Mistakes agents repeat (calls, tasks, last seen):')

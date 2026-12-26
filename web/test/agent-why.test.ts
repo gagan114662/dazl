@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { agentReport, causeOf, MISTAKES, pullsOf, redChecks, repeatedMistakes, seenOf, tasksOf, type Agents, type PullRequest, type ToolError } from '../lib/evals/agent-why.ts'
+import { agentReport, causeOf, MISTAKES, pullsOf, redChecks, repeatedMistakes, seenOf, tasksOf, toolErrors, type Agents, type PullRequest, type ToolError } from '../lib/evals/agent-why.ts'
 import type { SpanRow } from '../lib/evals/why.ts'
 
 const NOW = Date.parse('2026-12-25T20:00:00Z'), MIN = 60_000, HOUR = 60
@@ -22,7 +22,7 @@ const mistake = (text: string) => text.split('\n').at(-2)!
 const next = (text: string) => text.split('\n').at(-1)!
 const line = (text: string, what: string) => text.split('\n').find(l => l.includes(what))?.trim()
 
-const failed = (run: string, name: string, output: string, minutesAgo: number): ToolError => ({ run, name, output, at: NOW - minutesAgo * MIN })
+const failed = (task: string, name: string, output: string, minutesAgo: number): ToolError => ({ task, name, output, at: NOW - minutesAgo * MIN })
 const NO_TOOL = '<tool_use_error>Error: No such tool available: infinitary-task-axi</tool_use_error>'
 const after = (day: string, hours: number) => Date.parse(day) + hours * 3_600_000
 
@@ -43,12 +43,28 @@ test('the real errors of December 25 and 26 are recognised by name', () => {
 })
 
 test('a fix on its way is not asked for twice; a mistake seen after its day came back and is first, even once', () => {
-  const day = MISTAKES[0].zeroFrom!, errors = (now: number, ...hoursAgo: number[]) => hoursAgo.map((h, i) => ({ run: `r${i}`, name: 'tool infinitary-task-axi', output: NO_TOOL, at: now - h * 3_600_000 }))
-  const other = (now: number) => ['x', 'y', 'z'].map(run => ({ run, name: 'tool Bash', output: 'Exit code 2\nno such option', at: now - 3_600_000 }))
+  const day = MISTAKES[0].zeroFrom!, errors = (now: number, ...hoursAgo: number[]) => hoursAgo.map((h, i) => ({ task: `DAZL-${i}`, name: 'tool infinitary-task-axi', output: NO_TOOL, at: now - h * 3_600_000 }))
+  const other = (now: number) => ['x', 'y', 'z'].map(task => ({ task, name: 'tool Bash', output: 'Exit code 2\nno such option', at: now - 3_600_000 }))
   const before = after(day, -1), then = after(day, 10)
   assert.deepEqual(repeatedMistakes([...errors(before, 2, 3), ...other(before)], before).map(m => [m.waiting, m.back, m.tasks]), [[false, false, 3], [true, false, 2]])
   assert.deepEqual(repeatedMistakes([...errors(then, 2, 20, 30), ...other(then)], then).map(m => [m.back, m.calls]), [[true, 1], [false, 3]], 'calls from before the day do not count')
   assert.deepEqual(repeatedMistakes(errors(then, 20, 30), then), [], 'a fix that worked leaves the page')
+})
+
+test('calls count for the task that shares their trace: a restarted task is one, another project and an unknown session are none', () => {
+  const row = (trace_id: string, run: string): SpanRow => ({ trace_id, name: 'tool infinitary-task-axi', start_time: at(5), attributes: { run, output: NO_TOOL } })
+  const events: SpanRow[] = [{ ...ev('DAZL-1', 'dispatched', 90), trace_id: 'one' }, { ...ev('DAZL-1', 'dispatched', 60), trace_id: 'again' }, { ...ev('DAZL-2', 'dispatched', 60), trace_id: 'two' }, { ...ev('SCR-9', 'dispatched', 60), trace_id: 'scr' }]
+  const errors = (...rows: SpanRow[]) => toolErrors(rows, events, 'DAZL')
+  assert.deepEqual(errors(row('one', 'aa'), row('scr', 'bb'), row('gone', 'cc')).map(e => e.task), ['DAZL-1', null, null])
+  assert.deepEqual(repeatedMistakes(errors(row('one', 'aa'), row('again', 'bb'), row('scr', 'cc'), row('gone', 'dd')), NOW), [], 'one task, however often it was started')
+  assert.deepEqual(repeatedMistakes(errors(row('one', 'aa'), row('two', 'bb')), NOW).map(m => m.tasks), [2])
+  assert.match(report({ errors: errors(row('scr', 'cc'), row('gone', 'dd')) }), /2 more failed call\(s\) match no DAZL task on record/)
+})
+
+test('two error codes are two causes', () => {
+  const http = (task: string, code: number) => failed(task, 'tool Bash', `Exit code 1\nError: HTTP ${code} after ${code * 7} ms`, 5)
+  assert.deepEqual(repeatedMistakes([http('a', 429), http('b', 500)], NOW), [])
+  assert.deepEqual(repeatedMistakes([http('a', 429), http('b', 429)], NOW).map(m => m.tasks), [2])
 })
 
 test('a call the app or the owner stopped, and an error of one task, are not repeated mistakes', () => {
@@ -244,8 +260,8 @@ async function run(args: string[], o: { github?: number; endless?: boolean; miss
       const last = (now - 90 * MIN) * 1e6
       // like the store, only rows of the names the query asks for come back; DAZL-2 is a task the host closed after it failed
       const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
-      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ name: e.name, start_time: last, run: e.run, input: e.input }))
-        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : query.includes("'ERROR'") ? Array.from({ length: 4 }, (_, i) => ({ name: 'tool Bash', start_time: last, run: `5ade5d7${i % 2}`, output: 'Exit code 1\nnone of the git remotes configured for this repository point to a known GitHub host. fixture-private-output' })) : [] }))
+      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ trace_id: e.run === 'DAZL-1' ? 't1' : 't2', name: e.name, start_time: last, run: e.run, input: e.input }))
+        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : query.includes("'ERROR'") ? Array.from({ length: 4 }, (_, i) => ({ name: 'tool Bash', start_time: last, run: `5ade5d7${i}`, trace_id: `t${1 + i % 2}`, output: 'Exit code 1\nnone of the git remotes configured for this repository point to a known GitHub host. fixture-private-output' })) : [] }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -304,7 +320,7 @@ test('npm run why -- --agents prints the page and only reads', async () => {
   assert.match(r.out, /Next: Ask the lead agent.*deployment.*DAZL-1 \(#10\)/)
   assert.match(r.out, /\n {4}0 {2}started, no PR and no ending/)
   assert.ok(r.asked.length === 4 && r.asked.every(q => q.startsWith('SELECT ') && (q.includes("LIKE 'DAZL-%'") || q.includes("status = 'ERROR'"))))
-  assert.ok(r.asked.slice(0, 2).every(q => q.startsWith('SELECT name, start_time, attributes.run AS run, attributes.input AS input FROM spans')))
+  assert.ok(r.asked.slice(0, 2).every(q => q.startsWith('SELECT name, start_time, attributes.run AS run, attributes.input AS input, trace_id FROM spans')))
   assert.ok(r.tokens.length > 0 && r.tokens.every(t => t === undefined), 'the token goes to GitHub only')
   assert.match((await run(['--agents'], { endless: true })).out, /GitHub could not be read in full/)
   assert.equal((await run(['--agents'], { env: { DAZL_AGENT_PROJECT: "X' OR 1" } })).code, 2)
