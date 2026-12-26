@@ -44,7 +44,12 @@ export function createVerificationFixture(db: Database.Database, tenantId: strin
   const inbox = approvedFixtureInbox(db, tenantId)
   if (!inbox) throw new FixtureError('test_tenant_only')
   const existing = fixtureIds(db, tenantId)
-  if (existing?.leadId) return { ...existing, created: false } as { jobId: string; leadId: string; created: boolean }
+  if (existing?.leadId) {
+    // The lead has no contact by design; the synthetic sequence records which inbox this fixture was built for.
+    const recipients = db.prepare('SELECT to_email FROM sequences WHERE tenant_id = ? AND lead_id = ?').pluck().all(tenantId, existing.leadId)
+    if (recipients.length === 0 || recipients.some(to => to !== inbox)) throw new FixtureError('stale_fixture')
+    return { ...existing, created: false }
+  }
 
   const jobId = randomBytes(12).toString('hex')
   const leadId = randomBytes(12).toString('hex')
