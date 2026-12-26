@@ -1,0 +1,23 @@
+--- a/agent_steps.py
++++ b/agent_steps.py
+@@ -83 +83 @@
+-def send(spans, key):
++def send(spans, key, *, receipt=False):
+@@ -88 +88,3 @@
+-        urllib.request.urlopen(req, timeout=60).read()
++        body_received = urllib.request.urlopen(req, timeout=60).read()
++        if receipt:
++            return body_received
+@@ -100 +102,2 @@
+-    files = sorted(glob.glob(f'{HOME}/.config/infinitary/work/tasks/*/sessions/**/*.jsonl', recursive=True), key=os.path.getmtime, reverse=True)
++    task_root = HOME + '/.config/infinitary/work/tasks'
++    files = sorted(glob.glob(task_root + '/*/sessions/**/*.jsonl', recursive=True), key=os.path.getmtime, reverse=True)
+@@ -115,0 +119,8 @@
++    from pathlib import Path
++    from exporter import error_type, span
++    from export_codex_session_steps import export_linux
++
++    codex = export_linux(task_root, Path(STATE).with_name("codex-steps.json"),
++                         span=span, error_type=error_type, key=key,
++                         send_spans=lambda batch, key: send(batch, key, receipt=True))
++    print(json.dumps({"codex_acknowledged": codex.acknowledged, "codex_files_failed": codex.files_failed}))
