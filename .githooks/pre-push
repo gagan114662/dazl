@@ -3,24 +3,24 @@
 # of 74 failed web-ci runs (Dec 18 to 25) and take under a minute here. Installed by npm (web/package.json, "prepare").
 # The half that prepares each statement on Postgres needs DAZL_TEST_PG_URL; without it only CI runs that half.
 set -euo pipefail
-# A machine that queues heavy jobs (~/bin/heavy, one at a time) runs this check in that queue too.
-heavy() { if [ -x "$HOME/bin/heavy" ]; then "$HOME/bin/heavy" "$@"; else "$@"; fi; }
 zero=0000000000000000000000000000000000000000
 head=$(git rev-parse HEAD)
 check=0
 # git names each ref being pushed on stdin: <local ref> <local sha> <remote ref> <remote sha>.
 while read -r local_ref local_sha _ _; do
   [ "$local_sha" = "$zero" ] && continue # a deletion pushes no code
+  # A tag is named by its own object's sha, never HEAD's, so compare the commit it points at; a tag of no commit pushes no code.
+  commit=$(git rev-parse -q --verify "$local_sha^{commit}") || continue
   # Skipped only when it is certain that nothing in web/ or .github/ changed. No origin/main to compare with means check it.
-  if base=$(git merge-base "$local_sha" origin/main 2>/dev/null) && git diff --quiet "$base" "$local_sha" -- web .github; then continue; fi
+  if base=$(git merge-base "$commit" origin/main 2>/dev/null) && git diff --quiet "$base" "$commit" -- web .github; then continue; fi
   # The check reads the files on disk, which hold only the checked-out commit; another one is left to CI, and said so.
-  if [ "$local_sha" != "$head" ]; then echo "pre-push: $local_ref is not checked out, so CI checks its lists"; continue; fi
+  if [ "$commit" != "$head" ]; then echo "pre-push: $local_ref is not checked out, so its lists are checked when CI runs the full suite"; continue; fi
   check=1
 done
 [ "$check" = 1 ] || exit 0
 # The files on disk must be what is being pushed: a list fixed but not committed, or a new file not added, would differ in CI.
-[ -z "$(git status --porcelain -- web .github)" ] || { echo "pre-push: commit or stash your changes in web/ and .github/ first"; exit 1; }
+[ -z "$(git status --porcelain --untracked-files=normal -- web .github)" ] || { echo "pre-push: commit, stash or ignore the changed and untracked files in web/ and .github/ first"; exit 1; }
 [ -d web/node_modules ] || { echo "pre-push: run 'npm ci' in web/ first"; exit 1; }
 [ -n "${DAZL_TEST_PG_URL:-}" ] || echo "pre-push: DAZL_TEST_PG_URL is not set, so CI alone runs the Postgres half"
 echo "pre-push: lists a change must keep up to date"
-heavy npm --prefix web run -s check:push
+npm --prefix web run -s check:push

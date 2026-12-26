@@ -2,8 +2,6 @@
 # Gate 1 (Gagan, 2026-11-16): lint, typecheck and compile before every commit.
 # npm ci in web/ turns the hooks on (web/package.json "prepare"), unless a hooks path is already set; by hand: git config core.hooksPath .githooks
 set -euo pipefail
-# A machine that queues heavy jobs (~/bin/heavy, one at a time) runs the typecheck in that queue too.
-heavy() { if [ -x "$HOME/bin/heavy" ]; then "$HOME/bin/heavy" "$@"; else "$@"; fi; }
 files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^web/.*\.(ts|tsx|mts|mjs|js)$' || true)
 [ -z "$files" ] && exit 0
 cd web
@@ -12,4 +10,4 @@ echo "pre-commit: eslint on staged files"
 # shellcheck disable=SC2086
 npx eslint --max-warnings=0 $(echo "$files" | sed 's#^web/##')
 echo "pre-commit: typecheck + compile (tsc via check:unused)"
-heavy npm run -s check:unused
+npm run -s check:unused
