@@ -68,9 +68,8 @@ test('route create action bills no provider and stores draft templates', async (
   assert.equal(steps[0].body, draftBody) // step 1 = the approved-message draft verbatim
   // A missing name must produce the same neutral greeting as the store's empty default.
   for (const step of steps.slice(1)) assert.match(step.body, /^Hi there,\n/)
-  const leadRow = { company: 'Acme Roofing', name: null, signal: 'Acme Roofing is hiring five roofers', source_url: 'https://news.example/a' }
-  assert.equal(steps[1].body, sequenceStepText(2, leadRow, 'Acme', undefined))
-  assert.equal(steps[2].body, sequenceStepText(3, leadRow, 'Acme', undefined))
+  assert.equal(steps[1].body, sequenceStepText(2, null, 'lead@acme.example'))
+  assert.equal(steps[2].body, sequenceStepText(3, null, 'lead@acme.example'))
   // Sensitivity control: the old optional rewrite path really triggers the spy twice.
   // This calls only the in-memory stub above, never a real provider or fetch.
   await draftSequenceSteps(db, 'A', body.id, 'Acme')

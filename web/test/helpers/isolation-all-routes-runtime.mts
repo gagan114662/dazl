@@ -156,7 +156,7 @@ async function build() {
   db.prepare("INSERT INTO hiring_feed_crawl (lead_id, tenant_id, job_id, company_key, status, started_at) VALUES (?, 'A', ?, 'asecret5z1.invalid', 'failed', ?)").run(review, job, now - 3600)
   // One sequence in draft (to approve / edit / stop), and one more draft message to create a sequence from.
   const seqDraft = createDraft(db, 'A', seqLead, 'Acme')
-  const sequence = createSequence(db, 'A', seqDraft, { businessName: 'Acme' })
+  const sequence = createSequence(db, 'A', seqDraft)
   const seqDraft2 = createDraft(db, 'A', seqLead2, 'Acme')
   const booking = 'bk_asecret5z1'
   db.prepare("INSERT INTO calcom_bookings (tenant_id, booking_uid, attendee_email, attendee_name, lead_id) VALUES ('A', ?, 'pat@asecret5z1.invalid', 'Pat', NULL)").run(booking)

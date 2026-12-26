@@ -1,4 +1,4 @@
-import { composeFollowupCopy } from './draft-copy.ts'
+import { addressOfPerson, composeFollowupCopy } from './draft-copy.ts'
 import { checkedFollowup, followupPrompt } from './draft-llm.ts'
 import { subscriptionLink, subscriptionProvider } from '../llm/subscription-provider.ts'
 import { ownerGuarded } from '../llm/owner-guard.ts'
@@ -22,7 +22,7 @@ import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
 import { readKey } from '../llm/key-store.ts'
 import { providers } from '../llm/provider.ts'
 import { pickVendor } from '../scan/runner.ts'
-import { getMemory, memoryPromptBlock } from '../memory.ts'
+import { memoryPromptBlock } from '../memory.ts'
 import { memoryForLead } from './play-memory.ts'
 import { norm } from './store.ts'
 import { sendingMailbox, sendingMailboxIsRead, smtpCredentials, smtpFollowupWait, unreadNotes, type FollowupWait } from './mailbox.ts'
@@ -165,11 +165,11 @@ export const isTestRecipient = (db: Database.Database, tenantId: string, email: 
   !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId && testAddresses(db, tenantId).includes(norm(email))
 
 // ---------- templates and LLM drafting for steps 2/3 (no-reply nudges) ----------
-export function sequenceStepText(step: 2 | 3, lead: { company: string; name: string | null; signal: string; source_url: string }, _businessName: string, bookingUrl?: string | null): string {
-  return composeFollowupCopy(lead.name, false, step === 3, bookingUrl)
+export function sequenceStepText(step: 2 | 3, name: string | null, toEmail: string, bookingUrl?: string | null): string {
+  return composeFollowupCopy(addressOfPerson(toEmail, name) ? name : null, false, step === 3, bookingUrl)
 }
 
-async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3, lead: { company: string; name: string; signal: string; source_url: string; lead_id?: string }, businessName: string, bookingUrl: string | null | undefined, d: Deps): Promise<string | null> {
+async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3, lead: { name: string | null; lead_id: string }, businessName: string, bookingUrl: string | null | undefined, d: Deps): Promise<string | null> {
   return withModelKeyOwner({ owner: 'customer', db: credentialStore(db) }, async () => {
   // The operator's subscription link, when configured, writes the step (lib/llm/subscription-provider.ts): no API key is read or sent.
   const viaLink = subscriptionLink() !== null
@@ -185,7 +185,7 @@ async function llmStepText(db: Database.Database, tenantId: string, step: 2 | 3,
   const provider = raw && ownerGuarded(db, tenantId, raw)
   if (!provider?.complete) return null
   try {
-    const text = (await provider.complete(read.key ?? '', followupPrompt(false, step === 3, businessName, lead.name, bookingUrl, memoryPromptBlock(lead.lead_id ? memoryForLead(db, tenantId, lead.lead_id) : getMemory(db, tenantId))), d.fetchImpl, 400)).trim()
+    const text = (await provider.complete(read.key ?? '', followupPrompt(false, step === 3, businessName, lead.name, bookingUrl, memoryPromptBlock(memoryForLead(db, tenantId, lead.lead_id))), d.fetchImpl, 400)).trim()
     return checkedFollowup(db, tenantId, text, lead.name, bookingUrl)
   } catch { return null }
   })
@@ -204,17 +204,16 @@ export class SequenceError extends Error {
 // Builds steps 2 and 3 for an existing draft (step 1). Steps are drafted now, shown
 // together, and nothing sends until the set is approved. LLM on the tenant's key with a
 // template fallback; either way the exact words are what gets approved.
-export function createSequence(db: Database.Database, tenantId: string, messageId: string, d: Deps & { businessName?: string } = {}): string {
+export function createSequence(db: Database.Database, tenantId: string, messageId: string): string {
   const m = db.prepare("SELECT id, lead_id, to_email, subject, body, status FROM outreach_messages WHERE id = ? AND tenant_id = ?").get(messageId, tenantId) as { id: string; lead_id: string; to_email: string; subject: string; body: string; status: string } | undefined
   if (!m) throw new SequenceError('not_found')
   // A sequence sends its later steps on a timer. A likely email is only ever sent to by a person's own click, so it gets none.
   const v = mayEmail(db, 'sequence.create', { tenantId, leadId: m.lead_id, to: m.to_email })
   if (!v.ok) throw new SequenceError(v.code)
   if (m.status !== 'draft') throw new SequenceError('not_a_draft')
-  const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { company: string; name: string; signal: string; source_url: string } | undefined
+  const lead = db.prepare('SELECT l.name FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { name: string | null } | undefined
   if (!lead) throw new SequenceError('lead_missing')
   const settings = getSettings(db, tenantId)
-  const businessName = d.businessName ?? ''
   const re = (s: string) => s.startsWith('Re:') ? s : `Re: ${s}`
   const id = randomBytes(12).toString('hex')
   db.transaction(() => {
@@ -224,7 +223,7 @@ export function createSequence(db: Database.Database, tenantId: string, messageI
   const ins = db.prepare('INSERT INTO sequence_steps (tenant_id, sequence_id, step, subject, body) VALUES (?, ?, ?, ?, ?)')
   ins.run(tenantId, id, 1, m.subject, m.body)
   // Templates are ready immediately. draftSequenceSteps can replace them before approval.
-  for (const step of [2, 3] as const) ins.run(tenantId, id, step, re(m.subject), sequenceStepText(step,lead,businessName,settings?.booking_url))
+  for (const step of [2, 3] as const) ins.run(tenantId, id, step, re(m.subject), sequenceStepText(step, lead.name, m.to_email, settings?.booking_url))
   })()
   return id
 }
@@ -263,7 +262,7 @@ export function enrollColdSequence(db: Database.Database, tenantId: string, mess
       const ins = db.prepare('INSERT INTO sequence_steps (tenant_id, sequence_id, step, subject, body, approved_hash, status, gmail_id, sent_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       ins.run(tenantId, id, 1, m.subject, m.body, hash(m.to_email, m.subject, m.body), 'sent', m.gmail_id, m.sent_at)
       for (const step of [2, 3] as const) {
-        const body = sequenceStepText(step, lead, businessName, settings?.booking_url)
+        const body = sequenceStepText(step, lead.name, m.to_email, settings?.booking_url)
         const subject = re(m.subject)
         ins.run(tenantId, id, step, subject, body, hash(m.to_email, subject, body), 'approved', null, null)
       }
@@ -292,15 +291,16 @@ export async function draftSequenceSteps(db: Database.Database, tenantId: string
       JOIN leads l ON l.id = m.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id AND j.user_id = s.tenant_id
       WHERE s.id = ? AND s.tenant_id = ? AND s.lead_id = ? AND s.to_email = ? AND s.message_id = ?
         AND s.status = 'draft' AND m.status = 'draft'`).get(sequenceId, tenantId, s.lead_id, s.to_email, s.message_id) as
-      { company: string; name: string; signal: string; source_url: string } | undefined
+      { company: string; name: string | null; signal: string; source_url: string } | undefined
   }
   const lead = read()
   if (!lead) return
+  const recipientName = addressOfPerson(s.to_email, lead.name) ? lead.name : null
   const settings = getSettings(db, tenantId)
   for (const step of [2, 3] as const) {
     const before = db.prepare('SELECT body FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND step = ?').get(tenantId,sequenceId,step) as { body: string } | undefined
     if (!before) return
-    const body = await llmStepText(db, tenantId, step, { ...lead, lead_id: s.lead_id }, businessName, settings?.booking_url, d)
+    const body = await llmStepText(db, tenantId, step, { name: recipientName, lead_id: s.lead_id }, businessName, settings?.booking_url, d)
     const current = db.transaction(() => {
       if (JSON.stringify(read()) !== JSON.stringify(lead) || getSettings(db, tenantId)?.booking_url !== settings?.booking_url) return false
       // A failed completion leaves the existing template or the user's edit intact.
@@ -637,7 +637,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
           const booking = sender?.booking_url
           return !basis || JSON.stringify(sender) !== JSON.stringify(settings) || current?.lead_id !== s.lead_id || current.message_id !== s.message_id || current.to_email !== s.to_email ||
             (s.policy !== null && (claimsHash(basis, businessName, booking) !== s.claims_hash ||
-              stepRow.body !== sequenceStepText(stepRow.step === 2 ? 2 : 3, basis, businessName, booking))) ? 'claims_changed' : null
+              stepRow.body !== sequenceStepText(stepRow.step === 2 ? 2 : 3, basis.name, s.to_email, booking))) ? 'claims_changed' : null
         },
         words: () => {
           const currentStep = db.prepare('SELECT body,subject,approved_hash FROM sequence_steps WHERE tenant_id = ? AND sequence_id = ? AND step = ?').get(tenantId,s.id,stepRow.step) as {body:string;subject:string;approved_hash:string}
