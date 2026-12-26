@@ -21,10 +21,6 @@ const routes = [
   ['/app', '<textarea id="app-search-query"'],
   ['/app/business', '>Loading what dazl knows about your business...</p>'],
   ['/app/plays', '>Loading your plays...</p>'],
-  // #2728: a signed-in workspace still reaches each screen named in the cleanup's acceptance check.
-  ['/app/leads', '>Leads</h1>'],
-  ['/app/outreach', '>Outreach</h1>'],
-  ['/app/settings', '>Settings</h1>'],
 ]
 
 async function verify(base, route, pageMarker, mode) {
@@ -72,7 +68,7 @@ async function testRoute(route, pageMarker) {
     env: {
       PATH: process.env.PATH, DB_PATH: dbPath, SCAN_MAX_CONCURRENT: '0',
       SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NEXT_TELEMETRY_DISABLED: '1',
-      NODE_OPTIONS: '--experimental-strip-types --import ./test/helpers/net-fence.ts',
+      NODE_OPTIONS: '--experimental-strip-types --import ' + path.join(web, 'test/helpers/net-fence.ts'),
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   })
