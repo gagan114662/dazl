@@ -53,12 +53,13 @@ test('#2124 #1727 a real search whose research answers in flight are all lost sa
     const scan = await scanOf(w)
     assert.equal(await runJob(scan.db, scan.job, scan.deps), 'failed')
     assert.deepEqual([scan.row().error, scan.leads().length], ['accounting_uncertain', 0])
-    // dazl's own ledger: the calls answered before settled at their cost, the lost ones stay held at their reserve
-    const calls = scan.calls()
-    assert.ok(calls.some(c => c.status === 'settled' && (c.actual_usd ?? 0) > 0), JSON.stringify(calls))
+    const calls = scan.calls(), held = calls.filter(c => c.actual_usd === null)
+    assert.ok(calls.filter(c => c.status === 'settled').length > 0)
+    assert.ok(calls.filter(c => c.status === 'settled').every(c => c.actual_usd === 0), '#2726: completed subscription answers do not reduce the cash budget')
     assert.equal(lostCompanies.size, 5, 'five distinct companies reached the concurrent outage')
-    assert.equal(calls.filter(c => c.actual_usd === null).length, 5, 'five research answers were in flight and lost')
-    assert.ok(scan.row().spent > 0, 'the per-scan ledger still counts what dazl may have paid')
+    assert.equal(held.length, 5, 'five research answers were in flight and lost')
+    assert.ok(held.every(c => c.status === 'kept' && c.reserve_usd > 0))
+    assert.equal(scan.row().spent.toFixed(6), held.reduce((sum, c) => sum + c.reserve_usd, 0).toFixed(6))
 
     // The search's own page (Leads): one plain failed-search notice with Try again, saying the person was not charged
     const page = await scan.shown()

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { bothEngines } from './helpers/engines.ts'
 import { modelCostUsd, runWithScanSpend, scanCapConfig, scanSpendCalls } from '../lib/scan/spend-cap.ts'
 import { publicDns } from './helpers/public-dns.ts'
+import { TraceRecorder } from '../lib/evals/trace.ts'
+import { withTraceSteps } from '../lib/evals/steps.ts'
 
 publicDns()
 
@@ -65,9 +67,9 @@ for (const mode of ['invalid-plan', 'abort', 'plan-budget'] as const) {
       } else {
         if (mode === 'invalid-plan') assert.equal(result.failure?.message, 'buyer_intent_unresolved')
         else assert.equal((result.failure as { reason?: string }).reason, 'scan_spend_cap')
-        assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd !== null && row.actual_usd > 0))
+        assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
         assert.equal(result.requests, calls.length)
-        assert.equal(result.usd, rows.reduce((sum, row) => sum + row.actual_usd!, 0))
+        assert.equal(result.usd, calls.length * 0.0006)
       }
     } finally { globalThis.fetch = realFetch }
   })
@@ -103,14 +105,15 @@ for (const mode of ['repair-settled', 'repair-write-failure', 'venue-refused'] a
       assert.equal(searches, 0)
       assert.equal(rows.length, venues + plans)
       assert.equal(rows.filter(row => row.status === 'reserved' && row.actual_usd === null).length, mode === 'repair-write-failure' ? 1 : 0)
-      assert.equal(rows.filter(row => row.status === 'settled' && row.actual_usd! > 0).length, mode === 'repair-settled' ? 3 : 2)
-      assert.equal(result.usd, rows.reduce((sum, row) => sum + (row.actual_usd ?? 0), 0))
+      assert.equal(rows.filter(row => row.status === 'settled' && row.actual_usd === 0).length, mode === 'repair-settled' ? 3 : mode === 'venue-refused' ? 1 : 2)
+      assert.equal(rows.filter(row => row.status === 'kept' && row.actual_usd === null).length, mode === 'venue-refused' ? 1 : 0)
+      assert.equal(result.usd, mode === 'repair-settled' ? 0.0018 : 0.0012)
       assert.equal(result.failure?.message, mode === 'repair-write-failure' ? 'accounting_uncertain' : mode === 'venue-refused' ? 'provider_rejected' : 'buyer_intent_unresolved')
     } finally { globalThis.fetch = original }
   })
 }
 for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', 'transport-uncertain'] as const) {
-  bothEngines(`Hermes model ledger: ${mode}`, async ({ db }) => {
+  bothEngines(`#2726 Hermes model ledger: ${mode}`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
     const realFetch = globalThis.fetch
     // 16a2b0b6: the plan is asked as two questions at once (buyer_company_plan and buyer_venues), and later steps may ask
@@ -148,7 +151,8 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
       return Response.json({ model: 'claude-sonnet-4-6', ...usage, response: JSON.stringify(answer(body)) })
     }
     try {
-      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async url=>url===evidence?{url,title:'Northstar Offices',text:'Northstar Offices. Dana Ruiz, Office Manager. dana.ruiz@offices.fixture.test. '+quote,page_age:null}:null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 }))
+      const trace = new TraceRecorder()
+      const result = await runWithScanSpend({ db, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: mode === 'no-room' ? 0.000001 : 1 }, () => withTraceSteps(trace, () => runHermesDiscovery({ query: 'bread seller Toronto' }, { readPage:async url=>url===evidence?{url,title:'Northstar Offices',text:'Northstar Offices. Dana Ruiz, Office Manager. dana.ruiz@offices.fixture.test. '+quote,page_age:null}:null, apiKey: 'HERMES_FIXTURE', maxUsd: mode === 'discovery-ceiling' ? 0.000001 : 1 })))
       const rows = await scanSpendCalls(db, mode, tenant)
       assert.deepEqual(problems, [], 'every model dispatch is preceded by its own durable reservation')
       assert.equal(claimed.size, modelCalls, 'each dispatch has its own ledger row, independent of equal-timestamp ordering')
@@ -165,9 +169,10 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
         assert.equal(searchCalls, 6, 'the planned and expanded discovery queries and the dated-sign look all run')
         assert.deepEqual(result.leads.map(l => l.company), ['Northstar Offices'])
         assert.equal(rows.length, modelCalls, 'one ledger row per dispatch, and no row without a dispatch')
-        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd !== null && r.actual_usd > 0))
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0))
         assert.equal(result.usage.requests, modelCalls)
-        assert.equal(result.usage.usd, rows.reduce((sum, r) => sum + (r.actual_usd ?? 0), 0))
+        assert.equal(result.usage.usd, modelCalls * 0.0006)
+        assert.deepEqual(trace.spans.filter(span => span.kind === 'model_call').map(span => span.cost_usd), Array(modelCalls).fill(0.0006))
       } else if ((mode === 'no-room' || mode === 'discovery-ceiling')) {
         assert.equal(modelCalls, 0)
         assert.equal(searchCalls, 0)

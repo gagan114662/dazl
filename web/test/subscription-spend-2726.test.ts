@@ -77,7 +77,7 @@ for (const kind of ['missing model', 'unreadable reply', 'non-object reply'] as 
     const stub = world({ companies: 1, onModel: call => call.kind === 'buyer_venues' ? undefined : Response.json({
       model: kind === 'missing model' ? undefined : CONTRACT.model,
       usage: costing(0.12),
-      response: kind === 'unreadable reply' ? 'not valid JSON' : 'null',
+      response: kind === 'unreadable reply' ? 'not valid JSON' : kind === 'non-object reply' ? 'null' : '{}',
     }) })
     const realFetch = globalThis.fetch
     globalThis.fetch = stub.fetch

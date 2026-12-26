@@ -6,6 +6,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { costing, gatewayEnv, scanOf, withEnv, world, type Scan } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
+import { until } from './helpers/until.ts'
+import { accountLimits } from '../lib/llm/spend-pool.ts'
+import { reserveScanSpend, runWithAccountSpend, unitCostUsd } from '../lib/scan/spend-cap.ts'
 
 publicDns()
 
@@ -57,7 +60,7 @@ test('a scan whose search reaches its budget finishes done, with the leads it st
 })
 
 // #1910 (production, 2026-12-19): this used to fail the scan as spend_refused with "This search hit its spending limit. Contact us
-// to raise it." and nothing kept. The search ran and paid for what it asked, so it ends finished, and says it is partial and why.
+// to raise it." and nothing kept. The search ran, so it ends finished and says why it is partial.
 test('a scan whose search reaches its budget before any company is confirmed finishes done and partial, with the limit named in plain words', async () => {
   const real = globalThis.fetch
   // The answer that names the companies uses the budget up: no company's research is ever asked for.
@@ -89,15 +92,26 @@ test('a scan whose search reaches its budget before any company is confirmed fin
 
 // The account's own windows (lib/llm/spend-pool.ts: a day and a month, DAZL_OWNER_DAY_MAX_USD and DAZL_OWNER_MONTH_MAX_USD) count every
 // question's worst case. One of them refusing a question in the middle of a search ends it as its budget does, and the note says so.
-for (const [window, limits] of [['day', { DAZL_OWNER_DAY_MAX_USD: '0.2', DAZL_OWNER_MONTH_MAX_USD: '50' }], ['month', { DAZL_OWNER_DAY_MAX_USD: '50', DAZL_OWNER_MONTH_MAX_USD: '0.2' }]] as const) {
+for (const [window, limits] of [['day', { DAZL_OWNER_DAY_MAX_USD: '0.45', DAZL_OWNER_MONTH_MAX_USD: '50' }], ['month', { DAZL_OWNER_DAY_MAX_USD: '50', DAZL_OWNER_MONTH_MAX_USD: '0.45' }]] as const) {
   test(`the account's ${window} window refusing the next question ends the scan the same way: done, with its leads, and that limit named`, async () => {
-    // The account may spend US$0.20 in that window. Two companies at five cents each leave no room for the worst case of the third's first question.
+    // #2726: a past paid lookup leaves enough account room for the plan and one in-flight research turn, not two.
     const real = globalThis.fetch
-    const w = world({ companies: 6, usage: call => call.kind === 'buyer_research_turn' ? costing(0.05) : costing(0.003) })
+    let scan!: Scan
+    const w = world({ companies: 6, onModel: async call => {
+      if (call.company === 'Buyer 1 Offices') {
+        await until(() => scan.calls().some(r => r.reason === 'owner_pool_limit'), 'the next in-flight reservation is refused')
+      }
+    } })
     globalThis.fetch = w.fetch
     try {
-      await withEnv({ ...SETTINGS, ...limits }, async () => {
-        const scan = await scanOf(w)
+      await withEnv({ ...SETTINGS, ...limits, DAZL_SEARCH_RESEARCH_PARALLEL: '2' }, async () => {
+        scan = await scanOf(w)
+        const tenantId = scan.job.user_id
+        await runWithAccountSpend({ db: scan.db, tenantId, limits: accountLimits(tenantId) }, async () => {
+          const hold = await reserveScanSpend('clay.lookup', () => unitCostUsd('clay.lookup', 1))
+          assert.ok(hold)
+          await hold.settle(hold.usd)
+        })
         assert.equal(await runJob(scan.db, scan.job, scan.deps), 'done')
         const row = scan.row()
         assert.deepEqual([row.status, row.error, row.verified, row.needs_review], ['done', null, 2, 0])
@@ -106,6 +120,7 @@ for (const [window, limits] of [['day', { DAZL_OWNER_DAY_MAX_USD: '0.2', DAZL_OW
         assert.equal(scan.report().discover?.note, 'The search stopped at the account\'s daily or monthly AI limit after checking 2 companies. 4 more it had found were not checked.')
         assert.deepEqual(scan.report().discover?.cut_short, ['account_spend_limit'])
         assert.deepEqual(scan.calls().filter(c => c.status === 'refused').map(c => c.reason), ['owner_pool_limit'], 'one question was refused, and nothing was asked after it')
+        assert.ok(scan.calls().filter(c => c.status === 'settled').every(c => c.actual_usd === 0))
         assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_research_turn').map(c => c.company), ['Buyer 0 Offices', 'Buyer 1 Offices'])
         assert.deepEqual(w.calls.filter(c => c.kind === 'buyer_same_places'), [])
         const shown = await scan.shown()

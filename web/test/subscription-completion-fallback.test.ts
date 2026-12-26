@@ -65,7 +65,6 @@ for(const scenario of [
    assert.equal(result.stop,'end_turn')
   }
   assert.deepEqual(saved,[docs[1].title])
-  assert.equal(calls.filter(c=>c.actual_usd===0).length,1,'the rejected completion is recorded at $0')
-  assert.ok(calls.every(c=>c.status==='settled'),'no rejected or uncertain hold remains')
+  assert.ok(calls.every(c=>c.status==='settled'&&c.actual_usd===0),'local rejection never dispatched and completed answers used the subscription')
  }finally{globalThis.fetch=real;await db.close()}
 })

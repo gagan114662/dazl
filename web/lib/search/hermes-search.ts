@@ -455,8 +455,6 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const contract = await health.json()
     // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the operator's own plans: Claude first and ChatGPT when Claude is at its limit, or ChatGPT alone on an older link.
     const codex = onChatgptTest()
-    const subscription = !apiKeyAccess() && (contract.subscription_auth === true ||
-      (codex && contract.plan_handover === true && contract.claude_code === true))
     flatPlan = codex
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
     else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
@@ -472,6 +470,10 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const trial=responseKind==='buyer_research_turn'?process.env.DAZL_RESEARCH_MODEL:undefined
     const useModel=responseKind==='buyer_team_read'?TEAM_READ_MODEL:trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
     const useTokens=useModel===MODEL||responseKind==='buyer_team_read'?MAX_TOKENS:1500
+    const handover = codex && contract.plan_handover === true
+    const subscription = !apiKeyAccess() && (codex
+      ? handover && (contract.subscription_auth === true || contract.claude_code === true)
+      : contract.subscription_auth === true)
     let response:Response|null=null
     // A retry shares the original deadline, including response bodies.
     const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
@@ -484,7 +486,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       requestSignal.throwIfAborted()
       dispatched = true
       try {
-        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:contract.plan_handover===true?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:handover?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       } catch (error) {
         // The gateway was killed or restarted while this question was open (#2124). On the operator's plans (flat, or the
         // Claude subscription the gateway proves with subscription_auth) a lost answer cannot have billed an API key, so the
@@ -578,51 +580,33 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     }
     if(!response?.ok)throw new Error('model_request_failed')
     const data = await response.json()
-    if (refused(data)) refusedRuns.add(usage)
+    const rejected = refused(data)
+    if (rejected) refusedRuns.add(usage)
     const raw = data.usage
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
-    // Price the model actually served. Unknown billing holds the reservation and stops.
-    // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
-    const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
+    const codexAnswer = codex && data.model === CODEX_MODEL
+    const cost = codexAnswer ? 0 : servedCostUsd(data.model, normalized)
+    const text = data.response ?? data.text
+    const subscriptionAnswer = subscription && !codexAnswer
+    let reply: unknown, formatError: unknown
+    if (!rejected) {
+      try {
+        reply = responseKind === 'buyer_team_read' ? textReply(text) : jsonReply(text)
+        if (subscriptionAnswer && !(typeof reply === 'object' && reply !== null && !Array.isArray(reply)) &&
+          !(responseKind === 'buyer_team_read' && typeof reply === 'string' && reply.trim())) throw new Error('model_response_invalid')
+      } catch (error) { formatError = error }
+    }
+    const replyRefused = refused(reply)
+    if (replyRefused) refusedRuns.add(usage)
+    // The estimate still bounds model usage even when a readable subscription answer has no incremental charge.
+    const charge = subscriptionAnswer && cost !== null ? (rejected || replyRefused || formatError ? null : 0) : cost
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
-    const readReply = () => {
-      if (refused(data)) throw new Error('provider_rejected')
-      let reply: unknown
-      // A team read answers in lines, not JSON (team-read.ts).
-      try { reply = responseKind === 'buyer_team_read' ? textReply(data.response ?? data.text) : jsonReply(data.response ?? data.text) } catch(error) {
-        console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
-        throw error
-      }
-      if (refused(reply)) {
-        refusedRuns.add(usage)
-        throw new Error('provider_rejected')
-      }
-      return reply
+    const settlement = hold?.settle(charge)
+    if (hold && (cost === null || (subscriptionAnswer && formatError))) {
+      uncertainRuns.add(usage)
+      if (subscriptionAnswer) hold.uncertain()
     }
-    let subscriptionReply: { value: unknown } | undefined
-    if (subscription && cost !== null && data.model !== CODEX_MODEL) {
-      // Only an accepted reply from a proven subscription settles at zero.
-      // Its list price still counts against the search's model ceiling.
-      try {
-        const value = readReply()
-        const readable = typeof value === 'string'
-          ? responseKind === 'buyer_team_read' && Boolean(value.trim())
-          : value !== null && typeof value === 'object' && !Array.isArray(value)
-        if (!readable) throw new Error('model_response_invalid')
-        subscriptionReply = { value }
-      } catch (error) {
-        if (hold) uncertainRuns.add(usage)
-        const settlement = hold?.settle(null)
-        hold?.uncertain()
-        await settlement
-        settled = true
-        throw error
-      }
-    }
-    if (hold && cost === null) uncertainRuns.add(usage)
-    const settlement = hold?.settle(subscriptionReply ? 0 : cost)
-    if (subscription && cost === null) hold?.uncertain()
     await settlement
     settled = true
     if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
@@ -634,7 +618,12 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     release()
     usage.usd += cost ?? 0
     addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
-    const reply = subscriptionReply ? subscriptionReply.value : readReply()
+    if (rejected) throw new Error('provider_rejected')
+    if (formatError) {
+      console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof text==='string'?text.length:0}))
+      throw formatError
+    }
+    if (replyRefused) throw new Error('provider_rejected')
     if (turn) researchStalls.delete(usage)
     return reply
   } catch (error) {
