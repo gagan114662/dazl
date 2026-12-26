@@ -42,7 +42,7 @@ test('static-quality checks the merge GitHub would land, and accepts a PR that i
     }
     assert.deepEqual(resolve(merge, main, head), { ok: true, base: main }, 'a PR behind main is compared with the main it would land on')
     assert.deepEqual(resolve(merge, first, head), { ok: true, base: main }, 'the event may name an older main')
-    assert.deepEqual(resolve(merge, newest, head), { ok: true, base: main }, 'or a newer one than the merge was made on')
+    assert.equal(resolve(merge, newest, head).ok, false, 'a newer main than the merge was made on is refused, as web-ci refuses it')
     assert.equal(resolve(merge, main, first).ok, false, 'the merge of another commit is not this PR')
     assert.equal(resolve(three, main, head).ok, false, 'a merge of three commits is refused')
     assert.equal(resolve(merge, other, head).ok, false, 'a base from another history is refused')
