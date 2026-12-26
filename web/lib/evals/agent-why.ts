@@ -12,8 +12,10 @@ export interface Agents {
   events: readonly SpanRow[]
   /** failures, stops and red check rows of the last `hours` */
   recent: readonly SpanRow[]
-  /** every tool call that returned an error in the last `hours`; toolErrors() names the task of each */
-  errors: readonly ToolError[]
+  /** null when the diagnostic read failed; a successful read can be empty */
+  errors: readonly ToolError[] | null
+  /** tool failures outside the payload scope; null when the count could not be established */
+  outside: number | null
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
   /** null map: GitHub could not be read in full; null entry: an open PR has no usable number */
@@ -70,13 +72,14 @@ export const MISTAKES: readonly Mistake[] = [
 ]
 // The app or the owner stopped the call: nobody's mistake.
 const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToolUse:\w+ hook error: Infinitary stopped|Request interrupted)/
-// Errors that no line above names are told apart by the line that says what went wrong, without its numbers, ids and paths but with
-// its error code: HTTP 429 and HTTP 500 are two causes. That line is
-// compared, never printed. A shell command that only ended with a status (grep found nothing) says no such thing and is left out.
+// The first diagnostic distinguishes failures that end in the same log footer. Keep error codes but not numbers, ids or paths;
+// the result is compared, never printed. A shell status alone (grep found nothing) is not a diagnostic.
 const SAYS_ERROR = /error|cannot|can't|not found|no such|denied|refused|failed|unknown|invalid/i
+const NPM_BOILERPLATE = /^npm (?:error|ERR!)(?:\s*$|\s+(?:Did you mean|To see a list of scripts|npm run\b|A complete log\b))/i
 const shapeOf = (e: ToolError): string | null => {
-  const said = /^Exit code \d+/.test(e.output) ? e.output.split('\n').slice(1).filter(l => SAYS_ERROR.test(l)).at(-1) : e.output.split('\n')[0]
-  return said ? `${e.name} ${said.trim().replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
+  const lines = e.output.split(/\r?\n/).map(line => line.trim())
+  const said = /^Exit code \d+$/.test(lines[0]) ? lines.slice(1).find(l => SAYS_ERROR.test(l) && !NPM_BOILERPLATE.test(l)) : lines[0]
+  return said ? `${e.name} ${said.replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
 }
 /** A session's calls carry the session's id. They share a trace with the events of the task it worked for, so that names the task: a
  *  restarted task is one task, and another project's calls have none here. */
@@ -228,10 +231,15 @@ export function agentReport(d: Agents): string {
   }
   table('Why tasks failed (tasks per cause):', [...causes].map(([k, v]) => [k, v.size]))
   table('Checks that failed most (different PR versions each failed on):', [...red.byCheck])
-  table('Tools that returned an error (calls):', publicToolCounts(d.errors.filter(e => e.task !== null).reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
-  const unlinked = d.errors.filter(e => e.task === null).length
-  if (unlinked) lines.push(`  ${unlinked} more failed call(s) match no ${d.project} task on record, so they are not counted.`)
-  const mistakes = repeatedMistakes(d.errors, d.now)
+  const errors = d.errors ?? []
+  if (d.errors === null) lines.push('', '  Tool-call diagnostics could not be read. Their counts are unknown.')
+  table('Tools that returned an error (calls):', publicToolCounts(errors.filter(e => e.task !== null).reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
+  if (d.outside === null) lines.push(`  How many failed calls match no ${d.project} task is unknown.`)
+  else {
+    const unlinked = d.outside + errors.filter(e => e.task === null).length
+    if (unlinked) lines.push(`  ${unlinked} more failed call(s) match no ${d.project} task on record, so they are not counted.`)
+  }
+  const mistakes = repeatedMistakes(errors, d.now)
   if (mistakes.length) {
     lines.push('', 'Mistakes agents repeat (calls, tasks, last seen):')
     for (const m of mistakes.slice(0, 6)) {
@@ -265,8 +273,10 @@ export function agentReport(d: Agents): string {
     : activityMissing || ownershipActivityMissing ? 'Check the missing task activity in TrajectDB before assigning work.'
     : age > QUIET_MIN ? `Check that the agents run and still write to TrajectDB: the newest record is ${ago(age)} old.${step ? ` If they do: ${step}` : ''}`
     : step ?? 'No lost work is recorded. Take the next step from `npm run why`.'
+  const noFix = d.errors === null ? 'Tool-call mistakes are unknown; check the diagnostic read.'
+    : mistakes.some(m => m.waiting) ? 'Repeated mistakes are deferred until their fixes reach the agents.' : 'none was repeated.'
   lines.push('', 'Do both steps in this run. A run ends with a pull request, or with an open issue and who is on it now. A report is not an end.',
-    `Mistake to fix: ${fix ?? 'none was repeated.'}`, `Next: ${next}`)
+    `Mistake to fix: ${fix ?? noFix}`, `Next: ${next}`)
   return lines.join('\n')
 }
 

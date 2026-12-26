@@ -95,8 +95,18 @@ async function agents(): Promise<string> {
   // one at a time: each reads much of the store
   const events = await agentRows(`${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed')`)
   const failures = await agentRows(`${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%'))`)
-  // Not limited to the project's task names: a session's own rows carry its id. toolErrors() keeps the ones that share a trace with a task.
-  const errors = await query(`SELECT trace_id, name, start_time, attributes.run AS run, attributes.output AS output FROM spans WHERE agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000 AND status = 'ERROR' ORDER BY start_time DESC`)
+  // The trace links session rows to their task. Limit output at the store, before unrelated rows can consume the read limit.
+  const traces = [...new Set(events.map(e => e.trace_id).filter(id => /^[0-9a-f]{32}$/i.test(id)))]
+  const scope = [`attributes.run LIKE '${project}-%'`, ...(traces.length ? [`trace_id IN (${traces.map(id => `'${id}'`).join(', ')})`] : [])]
+  const errorSpans = `FROM spans WHERE agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000 AND start_time <= ${now}000000 AND status = 'ERROR' AND name LIKE 'tool %'`
+  const errors = await query<Omit<SpanRow, 'attributes'> & { run?: unknown; output?: unknown }>(`SELECT trace_id, name, start_time, attributes.run AS run, attributes.output AS output ${errorSpans} AND (${scope.join(' OR ')}) ORDER BY start_time DESC`)
+    .then(rows => toolErrors(rows.map(({ trace_id, name, start_time, run, output }) => ({ trace_id, name, start_time, attributes: { run, output } })), events, project))
+    .catch(() => null)
+  // Count across the same window without retrieving another project's output.
+  const count = errors && await query<{ calls: number | string }>(`SELECT count(*) AS calls ${errorSpans}`).catch(() => null)
+  const rawCount = count?.[0]?.calls
+  const total = typeof rawCount === 'string' && /^\d+$/.test(rawCount) ? Number(rawCount) : rawCount
+  const outside = errors && typeof total === 'number' && Number.isSafeInteger(total) && total >= errors.length ? total - errors.length : null
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
   const live = await liveCommit()
   const open = await pages('pulls?state=open', 10, a => a)
@@ -105,7 +115,7 @@ async function agents(): Promise<string> {
   const ahead = live ? await pages<{ sha?: unknown }>(`compare/${live}...main`, 20, a => (a as { commits?: unknown } | null)?.commits) : null
   return agentReport({
     events, recent: failures, seen,
-    errors: toolErrors(errors.map(({ trace_id, name, start_time, ...attributes }) => ({ trace_id, name, start_time, attributes })), events, project),
+    errors, outside,
     pulls: open && closed ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
   })
 }
