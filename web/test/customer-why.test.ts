@@ -103,11 +103,35 @@ test('failures are counted by code, and nothing a person wrote is printed', asyn
   assert.doesNotMatch(text, /secret|jane|customer-mail|job-|msg-|fixture_.*_alias/i)
 })
 
-const page = (o: Partial<Customers>) => customerReport({ days: 30, accounts: 0, unconfirmed: 0, reached: zero(), stopped: zero(), failedSearches: new Map(), heldEmails: new Map(), waitingList: false, testListLoaded: true, ...o })
+test('the report follows the waiting list in API-key and subscription modes', async t => {
+  const s = store()
+  t.after(() => s.raw.close())
+  const subscription = {
+    HERMES_GATEWAY_URL: 'https://qa-gateway.example.test/api/hermes/analyze',
+    DAZL_HERMES_GATEWAY_TOKEN: 'fixture-only',
+    DAZL_HERMES_SEARCH: '1',
+  }
+  const api = { ...subscription, DAZL_MODEL_ACCESS: 'api_key' }
+  for (const env of [api, { ...api, DAZL_EARLY_ACCESS_EMAILS: 'fixture@example.test' }]) {
+    const restricted = customerReport(await s.read(env))
+    assert.match(restricted, /Waiting list: ON for API-key searches/)
+    assert.match(restricted, /Next: Owner decision:.*early-access list/)
+    assert.doesNotMatch(restricted, /fixture@example\.test|fixture-only/)
+  }
+
+  const open = customerReport(await s.read({ ...api, DAZL_EARLY_ACCESS_EMAILS: 'fixture@example.test, * ' }))
+  assert.doesNotMatch(open, /Waiting list: ON|Next: Owner decision/)
+
+  const personal = customerReport(await s.read({ ...subscription, DAZL_EARLY_ACCESS_EMAILS: '*' }))
+  assert.match(personal, /Waiting list: ON.*listed test accounts/)
+  assert.match(personal, /Next: Owner decision:.*API keys/)
+})
+
+const page = (o: Partial<Customers>) => customerReport({ days: 30, accounts: 0, unconfirmed: 0, reached: zero(), stopped: zero(), failedSearches: new Map(), heldEmails: new Map(), waitingList: 'open', testListLoaded: true, ...o })
 const zero = () => Object.fromEntries(STEPS.map(s => [s, 0])) as Customers['reached']
 test('the page ends with one next step, and says when customers cannot search at all', () => {
   assert.match(page({ accounts: 20, stopped: { ...zero(), got_leads: 12, confirmed: 8 } }), /got at least one lead {3}\(12 got no further\) {3}<- most stop here[\s\S]*Next: Find why 12 of 20 customers never connected a mailbox/)
-  assert.match(page({ accounts: 20, stopped: { ...zero(), confirmed: 20 }, waitingList: true }), /Waiting list: ON[\s\S]*Next: Owner decision/)
+  assert.match(page({ accounts: 20, stopped: { ...zero(), confirmed: 20 }, waitingList: 'subscription' }), /Waiting list: ON[\s\S]*Next: Owner decision/)
   assert.match(page({ accounts: 3, stopped: { ...zero(), confirmed: 3 } }), /Next: Only 3 customers, too few to rank/)
   assert.match(page({}), /Next: No customer yet/)
   assert.match(page({ accounts: 6, stopped: { ...zero(), replied: 6 } }), /Next: Every customer got a reply/)

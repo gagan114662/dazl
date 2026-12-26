@@ -3,13 +3,13 @@ import { PASSWORD_TRIAL_SCANS, passwordTrialOn, trialFundable } from '@/lib/bill
 import { TRIAL_SCANS_PER_ACCOUNT } from '@/lib/scan/trial'
 import { systemMailAvailable } from '@/lib/system-mail'
 import { trialRuleLine } from '@/lib/trial-copy'
-import { subscriptionLink } from '@/lib/llm/subscription-provider'
+import { limitedToEarlyAccounts } from '@/lib/scan/waiting-list'
 import { waitingListSignUpLine } from '@/lib/scan/waiting-list-copy'
 
 // Read deployment availability at request time. This is the allowance for
 // each sign-up path, before any account-specific checks or spending limits.
 export function readPublicTrialAllowance(): string {
-  return waitingListSignUpLine(subscriptionLink() !== null, trialRuleLine({
+  return waitingListSignUpLine(limitedToEarlyAccounts(), trialRuleLine({
     funded: trialFundable(),
     emailPath: passwordTrialOn() && systemMailAvailable(),
     cap: TRIAL_SCANS_PER_ACCOUNT,

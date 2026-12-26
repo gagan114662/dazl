@@ -14,6 +14,7 @@ import { PERSON_REPLY, sqlList } from '../outreach/needs-owner.ts'
 import { EXPECTED_SCAN_ENDINGS, FAULT_SCAN_ENDINGS } from '../scan/failure-report.ts'
 import { chatgptTestUser } from '../llm/chatgpt-test.ts'
 import { subscriptionLink } from '../llm/subscription-provider.ts'
+import { limitedToEarlyAccounts } from '../scan/waiting-list.ts'
 
 type Env = Record<string, string | undefined>
 export const STEPS = ['confirmed', 'searched', 'search_finished', 'got_leads', 'mailbox', 'drafted', 'approved', 'sent', 'replied'] as const
@@ -35,7 +36,7 @@ export interface Customers {
   stopped: Record<Step, number>
   failedSearches: ReadonlyMap<string, number>
   heldEmails: ReadonlyMap<string, number>
-  waitingList: boolean
+  waitingList: 'open' | 'subscription' | 'early_access'
   /** the app's list of the operator's own accounts was loaded; without it they are counted as customers */
   testListLoaded: boolean
 }
@@ -102,8 +103,9 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     const furthest = STEPS.filter(s => s !== 'mailbox' && (s === 'confirmed' || at[s].has(id))).at(-1)!
     stopped[furthest === 'got_leads' && at.mailbox.has(id) ? 'mailbox' : furthest]++
   }
+  const waitingList = limitedToEarlyAccounts(env) ? (subscriptionLink(env) ? 'subscription' : 'early_access') : 'open'
   return {
-    days: o.days, accounts: customers.length, unconfirmed: cohort.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
+    days: o.days, accounts: customers.length, unconfirmed: cohort.length - customers.length, reached, stopped, waitingList,
     testListLoaded: (env.DAZL_CHATGPT_TEST_USERS ?? '').split(',').some(id => chatgptTestUser(id.trim(), env)),
     failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who, SEARCH_REASONS),
     heldEmails: tally(await scan.all(`SELECT tenant_id AS id,
@@ -116,7 +118,8 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
 export function customerReport(c: Customers): string {
   const lines = [`Customers who signed up in the last ${c.days} days (test accounts left out)`, `Signed up and confirmed or active: ${c.accounts} · never confirmed their address: ${c.unconfirmed}`]
   if (!c.testListLoaded) lines.push("Warning: the list of the owner's own accounts was not loaded, so they may be counted below. Run this with the app's environment.")
-  if (c.waitingList) lines.push('Waiting list: ON. New accounts cannot search; only the listed test accounts can.')
+  if (c.waitingList === 'subscription') lines.push('Waiting list: ON. Only the listed test accounts can search on the operator’s subscription.')
+  if (c.waitingList === 'early_access') lines.push('Waiting list: ON for API-key searches. Only listed accounts with a verified address can search.')
   // the step most customers got no further than, except the last one, which is the goal
   const most = Math.max(0, ...STEPS.slice(0, -1).map(s => c.stopped[s])), stuck = most ? STEPS.slice(0, -1).find(s => c.stopped[s] === most)! : null
   lines.push('')
@@ -129,7 +132,8 @@ export function customerReport(c: Customers): string {
   table('Why their searches failed (searches):', c.failedSearches)
   table('Why their emails did not go out (emails):', c.heldEmails)
   const after = stuck ? STEPS[STEPS.indexOf(stuck) + 1] : null
-  const next = c.waitingList ? 'Owner decision: new customers cannot search until searches run on API keys (#2491). No fix after sign-up reaches a customer before that.'
+  const next = c.waitingList === 'subscription' ? 'Owner decision: new customers cannot search until searches run on API keys (#2491).'
+    : c.waitingList === 'early_access' ? 'Owner decision: review the early-access list before using first-search drop-off to judge activation (#2491).'
     : c.accounts === 0 ? 'No customer yet. Invite one person and watch them go from sign-up to a sent email.'
     : c.accounts < FEW ? `Only ${c.accounts} customers, too few to rank. Ask the ones who stopped what stopped them, and fix that first.`
     : !stuck || !after ? 'Every customer got a reply. Bring in more customers.'
