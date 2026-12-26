@@ -14,6 +14,8 @@ These rules apply to changes anywhere in this repository. Read `docs/NEVER-AGAIN
 6. Compare with the last release. Keep it if the score improves and nothing else gets worse. Otherwise revert it.
 7. If two fixes do not move the score, stop and tell the owner whether it is a code problem or the data does not exist.
 
+Before starting a task, after each deploy and once a day, run `npm run why -- --agents` in `web/`. It shows where agents lost work: merged but not live, PRs nobody finished, stalled tasks, causes and checks that keep failing. Do its next step before starting anything new. When a cause or check repeats, fix it once with a test or a rule. Never weaken a check, a spending limit or the Ready rule to clear a line.
+
 Scores per search: `ready_count`, `accepted_count`, `named_person_rate`, `reachable_rate`, `minutes_to_30_leads`, `failed_steps`. A missing value is "unknown", never 0. Never store lead names, emails or page text in traces, datasets or experiments.
 
 Report to the owner only: a before/after score table, the biggest remaining loss, and the next fix. No PR, commit or test counts.
