@@ -575,6 +575,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     }
     if(!response?.ok)throw new Error('model_request_failed')
     const data = await response.json()
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('model_response_invalid')
     const rejected = refused(data)
     if (rejected) refusedRuns.add(usage)
     const raw = data.usage
@@ -593,18 +594,21 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     }
     const replyRefused = refused(reply)
     if (replyRefused) refusedRuns.add(usage)
+    const subscriptionRefused = subscriptionAnswer && (rejected || replyRefused)
     // The estimate still bounds model usage even when a readable subscription answer has no incremental charge.
-    const charge = subscriptionAnswer && cost !== null ? (rejected || replyRefused || formatError ? null : 0) : cost
+    const charge = subscriptionAnswer && cost !== null ? (subscriptionRefused || formatError ? null : 0) : cost
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
+    if (subscriptionRefused) hold?.rejected(response.status)
     const settlement = hold?.settle(charge)
-    if (hold && cost === null) {
+    const unknownCharge = hold && cost === null && !subscriptionRefused
+    if (unknownCharge) {
       uncertainRuns.add(usage)
-      if (subscriptionAnswer) hold.uncertain()
+      if (subscriptionAnswer) hold?.uncertain()
     }
     await settlement
     settled = true
-    if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
+    if (unknownCharge || spendAttemptUncertain()) throw new Error('accounting_uncertain')
     usage.requests++
     usage.input_tokens += normalized?.input_tokens ?? 0
     usage.output_tokens += normalized?.output_tokens ?? 0
@@ -630,8 +634,12 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       // Close dispatch before awaiting the ledger write, including slow PostgreSQL commits.
       const status=(error as {status?:number})?.status
       const lostReceipt = dispatched && !codexOnly && (status === undefined || status >= 500)
-      if (lostReceipt) uncertainRuns.add(usage)
-      await hold?.settle(dispatched && !codexOnly ? null : 0)
+      const settlement = hold?.settle(dispatched && !codexOnly ? null : 0)
+      if (lostReceipt) {
+        uncertainRuns.add(usage)
+        hold?.uncertain()
+      }
+      await settlement
       if (!dispatched && (timedOut || (error as Error)?.message === 'gateway_unavailable')) checkAttempt(usage)
       if(dispatched && codexOnly && !signal?.aborted && (status===undefined || status>=500)){
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:status??null,gateway_error:'flat_plan_failed',retry:false}))

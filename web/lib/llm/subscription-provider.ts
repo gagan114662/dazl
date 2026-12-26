@@ -2,7 +2,7 @@
 // operator's subscription on another host. No API key is sent and nothing here ever calls api.anthropic.com, so a call through
 // the link cannot bill an API key. It is used only when the link's address, its token and the subscription switch are all set;
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
-import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
+import { ProviderError, type CompletionUsage, type DetailedCompletion, type Provider } from './provider.ts'
 import { markSubscriptionCompletion, SpendRefused } from './spend-guard.ts'
 import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
@@ -94,20 +94,22 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     ...(typeof data.stop_reason === 'string' ? { stop: data.stop_reason } : {}),
   }
   const codexAnswer = codex && out.model === CODEX_MODEL
-  const cost = codexAnswer ? 0 : servedCostUsd(out.model, out.usage)
-  if (subscription && !codexAnswer && (!out.text.trim() || data.refusal || data.error || out.stop === 'refusal')) {
-    const settlement = hold?.settle(null)
-    hold?.uncertain()
-    await settlement
-    throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain')
+  // Price the raw receipt before filtering fields for consumers of DetailedCompletion.
+  const cost = codexAnswer ? 0 : servedCostUsd(out.model, subscription ? data.usage as CompletionUsage | undefined : out.usage)
+  if (subscription && !codexAnswer) {
+    if (data.refusal || data.error || out.stop === 'refusal') {
+      hold?.rejected(res.status)
+      await hold?.settle(null)
+      throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
+    }
+    if (!out.text.trim() || cost === null) {
+      const settlement = hold?.settle(null)
+      hold?.uncertain()
+      await settlement
+      throw new ProviderError('retry', out.text.trim() ? 'subscription_link_usage_unknown' : 'subscription_link_unreadable', 'uncertain')
+    }
+    markSubscriptionCompletion(out)
   }
-  if (subscription && cost === null) {
-    const settlement = hold?.settle(null)
-    hold?.uncertain()
-    await settlement
-    throw new ProviderError('retry', 'subscription_link_usage_unknown', 'uncertain')
-  }
-  if (subscription && !codexAnswer) markSubscriptionCompletion(out)
   await hold?.settle(subscription ? 0 : cost)
   return out
 }

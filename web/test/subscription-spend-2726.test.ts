@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
 import { ownerGuarded } from '../lib/llm/owner-guard.ts'
-import { anthropicModel } from '../lib/llm/provider.ts'
+import { anthropicModel, ProviderError } from '../lib/llm/provider.ts'
 import { poolRows } from '../lib/llm/spend-pool.ts'
 import { SpendRefused } from '../lib/llm/spend-guard.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
@@ -42,14 +42,19 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.12]] as const
   })
 }
 
-for (const kind of ['missing model', 'unreadable reply', 'non-object reply'] as const) {
+for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 'unreadable reply', 'non-object reply'] as const) {
   bothEngines(`#2726 subscription keeps the reserve for a ${kind}`, async ({ db }) => {
     const ctx = await scan(db)
-    const stub = world({ companies: 1, onModel: call => call.kind !== 'buyer_venues' ? undefined : Response.json({
-      model: kind === 'missing model' ? undefined : CONTRACT.model,
-      usage: costing(0.12),
-      response: kind === 'unreadable reply' ? 'not valid JSON' : kind === 'non-object reply' ? 'null' : '{"venues":[]}',
-    }) })
+    const stub = world({ companies: 1, onModel: call => {
+      if (call.kind !== 'buyer_venues') return
+      if (kind === 'unreadable envelope') return new Response('{broken')
+      return Response.json({
+        model: kind === 'missing model' ? undefined : CONTRACT.model,
+        usage: costing(0.12),
+        response: kind === 'unreadable reply' ? 'not valid JSON' : kind === 'non-object reply' ? 'null' :
+          kind === 'embedded refusal' ? '{"error":"refused"}' : '{"venues":[]}',
+      })
+    } })
     const realFetch = globalThis.fetch
     globalThis.fetch = stub.fetch
     try {
@@ -61,11 +66,12 @@ for (const kind of ['missing model', 'unreadable reply', 'non-object reply'] as 
         assert.equal(kept[0].actual_usd, null)
         assert.ok(kept[0].reserve_usd > 0)
         assert.ok(stub.calls.some(call => call.kind === 'buyer_venues'))
-        if (kind === 'missing model') {
-          assert.equal(search.failure?.message, 'accounting_uncertain')
+        if (kind === 'missing model' || kind === 'unreadable envelope' || kind === 'embedded refusal') {
+          const reason = kind === 'embedded refusal' ? 'provider_rejected' : 'accounting_uncertain'
+          assert.equal(search.failure?.message, reason)
           assert.ok(stub.calls.every(call => call.kind === 'buyer_company_plan' || call.kind === 'buyer_venues'))
           await assert.rejects(() => reserveScanSpend('clay.lookup', () => price),
-            (error: unknown) => error instanceof SpendRefused && error.reason === 'accounting_uncertain')
+            (error: unknown) => error instanceof SpendRefused && error.reason === reason)
         } else {
           assert.equal(search.stop, 'end_turn')
           assert.deepEqual(search.leads.map(lead => lead.company), stub.companies)
@@ -79,7 +85,7 @@ for (const kind of ['missing model', 'unreadable reply', 'non-object reply'] as 
 for (const handover of [true, false]) {
   bothEngines(`#2726 an unreadable ${handover ? 'mixed-plan' : 'Codex-only'} gateway receipt`, async ({ db }) => {
     const ctx = await scan(db)
-    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === 'buyer_venues' ? Response.json(null) : undefined })
+    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === 'buyer_venues' ? new Response('{broken') : undefined })
     const realFetch = globalThis.fetch
     globalThis.fetch = (url, init) => new URL(String(url)).pathname === '/health'
       ? Promise.resolve(Response.json({ ...CONTRACT, codex_test: true, plan_handover: handover })) : stub.fetch(url, init)
@@ -131,10 +137,25 @@ bothEngines('#2726 a drafted refusal cannot free its reservation or admit anothe
     : Response.json({ model: CONTRACT.model, response: 'Cannot respond.', usage: costing(0.01), stop_reason: 'refusal' })
   const env = { DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }
   await withEnv(env, () => runWithScanSpend(ctx, async () => {
-    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600), /subscription_link_unreadable/)
+    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600),
+      (error: unknown) => error instanceof ProviderError && error.charge === 'rejected')
     const [call] = await scanSpendCalls(db, jobId, tenant)
-    assert.equal(call.status, 'kept')
-    assert.equal(call.actual_usd, null)
+    assert.deepEqual([call.status, call.actual_usd], ['kept', null])
+    assert.ok(call.reserve_usd > 0)
+    await assert.rejects(() => reserveScanSpend('clay.lookup', () => price),
+      (error: unknown) => error instanceof SpendRefused && error.reason === 'provider_rejected')
+  }))
+})
+
+bothEngines('#2726 malformed optional cache usage keeps the subscription hold', async ({ db }) => {
+  const ctx = await scan(db)
+  const fetchImpl: typeof fetch = async url => String(url).endsWith('/health')
+    ? Response.json(CONTRACT)
+    : Response.json({ model: CONTRACT.model, response: 'Draft reply', usage: { ...costing(0.01), cache_creation_input_tokens: '50000' } })
+  await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }, () => runWithScanSpend(ctx, async () => {
+    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600), /subscription_link_usage_unknown/)
+    const [call] = await scanSpendCalls(db, jobId, tenant)
+    assert.deepEqual([call.status, call.actual_usd], ['kept', null])
     assert.ok(call.reserve_usd > 0)
     await assert.rejects(() => reserveScanSpend('clay.lookup', () => price),
       (error: unknown) => error instanceof SpendRefused && error.reason === 'accounting_uncertain')
