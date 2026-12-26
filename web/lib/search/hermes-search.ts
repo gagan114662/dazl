@@ -521,7 +521,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         attempt--
         continue
       }
-      if (research && codex && await reapedCodexTurn(response)) {
+      if (research && codexOnly && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0
         const stalls = eligible || !turn ? 0 : (researchStalls.get(usage) ?? 0) + 1
         const outage = stalls >= RESEARCH_STALLS
@@ -555,6 +555,8 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       }
       const gatewayError=await completionRefusal(response)
       if(gatewayError){
+        // The plans route can return either code after Claude ran, without a charge receipt.
+        if (handover) throw new Error(gatewayError)
         const outage = research && gatewayError === 'completion_unavailable'
         if (outage) interrupt(response.status, gatewayError)
         const retry=!outage&&retryAllowed&&attempt===0

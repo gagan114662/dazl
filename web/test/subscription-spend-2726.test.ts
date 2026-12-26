@@ -33,10 +33,13 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.12]] as const
     try {
       await withEnv({ DAZL_MODEL_ACCESS: mode }, () => runWithScanSpend(ctx, async () => {
         const search = await runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.16, readPage: stub.readPage })
-        assert.equal(search.usage.usd.toFixed(2), '0.12')
+        assert.ok(Math.abs(search.usage.usd - 0.12) < 0.00001)
         assert.equal(stub.calls.length, 1)
         const calls = (await scanSpendCalls(db, jobId, tenant)).filter(call => call.status === 'settled' && call.kind === 'llm.anthropic')
-        assert.deepEqual(calls.map(call => call.actual_usd?.toFixed(2)), [expected.toFixed(2)])
+        assert.equal(calls.length, 1)
+        const actual = calls[0].actual_usd
+        if (mode === 'subscription') assert.equal(actual, 0)
+        else assert.ok(actual !== null && Math.abs(actual - expected) < 0.00001)
       }))
     } finally { globalThis.fetch = realFetch }
   })
@@ -75,17 +78,23 @@ for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 
         } else {
           assert.equal(search.stop, 'end_turn')
           assert.deepEqual(search.leads.map(lead => lead.company), stub.companies)
-          assert.equal(search.usage.usd.toFixed(3), (0.12 + (stub.calls.length - 1) * 0.003).toFixed(3))
+          assert.ok(Math.abs(search.usage.usd - (0.12 + (stub.calls.length - 1) * 0.003)) < 0.00001)
         }
       }))
     } finally { globalThis.fetch = realFetch }
   })
 }
 
-for (const handover of [true, false]) {
-  bothEngines(`#2726 an unreadable ${handover ? 'mixed-plan' : 'Codex-only'} gateway receipt`, async ({ db }) => {
+for (const [failure, handover, step, answer] of [
+  ['unreadable mixed-plan receipt', true, 'buyer_venues', () => new Response('{broken')],
+  ['unreadable Codex-only receipt', false, 'buyer_venues', () => new Response('{broken')],
+  ['mixed-plan completion_unavailable', true, 'buyer_research_turn', () => Response.json({ error: 'completion_unavailable' }, { status: 502 })],
+  ['mixed-plan codex_turn_timeout', true, 'buyer_research_turn', () => Response.json({ error: 'codex_turn_timeout' }, { status: 504 })],
+  ['mixed-plan invalid_completion', true, 'buyer_research_turn', () => Response.json({ error: 'invalid_completion' }, { status: 400 })],
+] as const) {
+  bothEngines(`#2726 accounts for a ${failure}`, async ({ db }) => {
     const ctx = await scan(db)
-    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === 'buyer_venues' ? new Response('{broken') : undefined })
+    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === step ? answer() : undefined })
     const realFetch = globalThis.fetch
     globalThis.fetch = (url, init) => new URL(String(url)).pathname === '/health'
       ? Promise.resolve(Response.json({ ...CONTRACT, codex_test: true, plan_handover: handover })) : stub.fetch(url, init)
@@ -94,16 +103,16 @@ for (const handover of [true, false]) {
         withChatgptTest(tenant, () => runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 1, readPage: stub.readPage }))))
       const calls = await scanSpendCalls(db, jobId, tenant)
       const kept = calls.filter(call => call.status === 'kept')
-      assert.ok(stub.calls.some(call => call.kind === 'buyer_venues'))
       if (handover) {
-        assert.equal(search.failure?.message, 'accounting_uncertain')
         assert.deepEqual(kept.map(call => call.actual_usd), [null])
         assert.ok(kept[0].reserve_usd > 0)
+        assert.equal(search.failure?.message, 'accounting_uncertain')
       } else {
         assert.notEqual(search.failure?.message, 'accounting_uncertain')
         assert.equal(kept.length, 0)
         assert.ok(calls.length && calls.every(call => call.status === 'settled' && call.actual_usd === 0))
       }
+      assert.equal(stub.calls.filter(call => call.kind === step).length, 1)
     } finally { globalThis.fetch = realFetch }
   })
 }
@@ -124,8 +133,12 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const
       assert.equal(result.text, reply)
       assert.deepEqual(result.usage, costing(0.01))
       const windows = await poolRows(db, tenant)
-      const cost = expected.toFixed(2)
-      assert.deepEqual(windows.map(row => [Number(row.reserved_usd).toFixed(2), Number(row.reported_usd).toFixed(2)]), [[cost, cost], [cost, cost]])
+      assert.equal(windows.length, 2)
+      for (const row of windows) {
+        const amounts = [Number(row.reserved_usd), Number(row.reported_usd)]
+        if (mode === 'subscription') assert.deepEqual(amounts, [0, 0])
+        else assert.ok(amounts.every(amount => Math.abs(amount - expected) < 0.00001))
+      }
     })
   })
 }

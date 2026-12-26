@@ -166,8 +166,8 @@ export async function reserveAllUsd(guards: SpendGuard[], usd: number, nativePen
   }
   return r
 }
-// After a paid call: move this reservation by delta on every guard it was made on; reportedUsd is the vendor's own
-// figure, when it gave one. Everything is checked before anything changes: the guards must be exactly the reservation's
+// Move this reservation by delta on every guard it was made on; reportedUsd is the known model charge,
+// including zero for verified subscription answers. Everything is checked before anything changes: the guards must be exactly the reservation's
 // (any order), the amounts finite (reportedUsd null or >= 0), and a retry must carry the first attempt's amounts. A
 // refused settle has no effect. Each guard moves at most once; a failure partway is retried by calling again.
 export async function settleAll(guards: SpendGuard[], deltaUsd: number, reportedUsd: number | null, r: Reservation): Promise<void> {
@@ -234,9 +234,9 @@ export const anthropicCountTokens: TokenCounter = async (apiKey, model, prompt, 
 // research: when given, a research call is allowed: it reserves `reserveUsd` (a worst case: search results come back as
 // billed input, so no prompt-based bound exists), then settles to the cost the vendor reported, or keeps the reserve when
 // it reported none. Without it, research is refused as before (a run with its own max_usd).
-// settle: when true, a completion is settled to what the vendor reported after the call (completionCost): the reservation
-// moves to the actual cost, an overrun past the limit is recorded and refuses every later reservation, no usage keeps the
-// full reservation and refuses later calls through these guards, and an unknown cost (unpriced served model, invalid
+// settle: when true, a completion settles to zero for a verified subscription answer, or to completionCost for a key-funded answer.
+// An overrun past the limit is recorded and refuses later reservations; no usage keeps the full reservation and refuses
+// later calls through these guards, and an unknown cost (unpriced served model, invalid
 // counts) counts the rest of the limit as spent (for a pool: its shortest window). complete() then goes through completeDetailed so its usage is seen too.
 // If that accounting cannot be saved (retried once), the call's result is withheld and SpendAccountingFailed is thrown.
 // Without it, completions keep their worst-case reservation (the scan runner today).

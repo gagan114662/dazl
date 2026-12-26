@@ -240,7 +240,7 @@ async function noteRefusal(ctx: ScanSpendCtx, kind: SpendKind, usd: number, reas
 }
 // #846/#847: a paid model call made for an account outside any scan (ownerGuarded paths: replies, drafts, sequences, SEO,
 // qualification, the website read) reserves its worst case on the account's day/month windows at the transport, before
-// the request, and settles to the vendor-reported cost after it. Set by lib/llm/owner-guard.ts for every account without
+// the request, and settles to the known charge after it, including zero for a verified subscription answer. Set by lib/llm/owner-guard.ts for every account without
 // its own operator entry (those keep their PooledGuard).
 // limits null: the account's own PooledGuard (an operator-named account, lib/llm/owner-guard.ts) already reserved the
 // call, so the transport adds nothing.
@@ -330,16 +330,15 @@ export interface SpendHold {
   id: string
   kind: SpendKind
   usd: number
-  // After the call: the vendor-reported cost (moves the reservation to it), or null to keep the full worst case (the
-  // call failed, or reported nothing usable). Once only; never throws (a settle that cannot be saved keeps the worst
-  // case, which only over-counts).
+  // Move the reservation to the known charge, including zero for a verified subscription answer, or keep the full
+  // hold with null. Once only; a settlement that cannot be saved never releases the reservation.
   settle(actualUsd: number | null): Promise<void>
   // The request may have been billed and its outcome is unknown: the row stays 'reserved' and this attempt makes no further paid request.
   uncertain(): void
   // #1157: uncertain(), plus a durable mark on a FREE row (awaited). The TinyFish paths use it; see the implementation.
   uncertainDurable(): Promise<void>
-  // The vendor refused the request (documented rejection status); call after settle(). The attempt stops paying and the scan ends with its own status
-  // (a BYOK enrichment vendor: only that vendor stops, see VENDOR_SCOPED_REJECTION).
+  // Close dispatch before awaiting settlement so no new call can start during the write. The scan ends with its refusal status;
+  // a BYOK enrichment refusal may instead stop only that vendor (see VENDOR_SCOPED_REJECTION).
   // `limit`: the provider proved this refusal was its rate limit and ran nothing (lib/llm/gateway-busy.ts provenProviderLimit).
   rejected(status: number, limit?: { retryAt: number | null } | null): void
 }
@@ -496,8 +495,7 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
         // and a parallel reservation of the same scan can never wait on each other in a cycle (a Postgres deadlock).
         // scan_spend_calls above is this hold's own row: no other transaction locks it.
         const moved = r.changes === 1 && actual !== null
-        // reported_usd stays the MODEL calls' vendor-reported cost (lib/growth/funnel.ts reads it as model spend): a non-model step moves
-        // reserved_usd, which the caps check, to its settled cost only (#1167)
+        // The growth funnel reads reported_usd as model charges only. Non-model steps move only reserved_usd, which the caps check (#1167).
         if (moved && pooled) yield* settlePoolWindows(t, ctx.tenantId, pooled, actual - usd, isModel(kind) ? actual : 0, at, now())
         if (r.changes === 1) {
           // A REAL reserved->settled/kept transition proves this hold's attempt was alive when its vendor call ended: refresh
