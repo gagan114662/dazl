@@ -58,6 +58,20 @@ test('a record without its steps or its reasons reads unknown, never 0 or none',
   assert.match(page([root(1, NEW, 200, { 'dazl.cost_complete': false })]), /cost unknown/)
 })
 
+test('#2727 the newest trace counts only failed page reads by reason', () => {
+  const read = (name: string, ok: boolean, reason?: string, trace = 1): SpanRow => ({
+    trace_id: id(trace), name, attributes: { 'dazl.ok': ok, 'dazl.reason': reason },
+  })
+  const rows = [
+    ...LOSSES, read('page.read', false, 'blocked'), read('page.public_reader', false, 'blocked'),
+    read('page.read', false, 'timeout'), read('page.public_reader', false),
+    read('page.read', true, 'blocked'), read('web.search', false, 'blocked'), read('page.read', false, 'blocked', 2),
+  ]
+  assert.match(page([root(1, NEW, 200)], rows), /Failed page reads \(newest run\): 2 blocked, 1 timeout, 1 unknown\./)
+  assert.match(page([root(1, NEW, 200)], [read('page.read', true)]), /Failed page reads \(newest run\): 0\./)
+  assert.match(page([root(1, NEW, 200)], LOSSES), /Failed page reads \(newest run\): unknown\./)
+})
+
 test('a release that is not live, or a live commit that cannot be read, is said', () => {
   assert.match(page([root(1, NEW, 200)], LOSSES, 'c'.repeat(40)), /NOT LIVE: the site serves cccccccc/)
   assert.match(page([root(1, NEW, 200)], LOSSES, null), /could not read what is live/)

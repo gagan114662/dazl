@@ -1,5 +1,30 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readThroughPublicReader } from '../lib/search/public-reader.ts'
+
+test('#2727 records bounded public reader failure reasons and preserves the null result', async () => {
+  const before = globalThis.fetch
+  const reasons: string[] = []
+  const url = 'https://board.example/list'
+  try {
+    for (const [status, reason] of [[401, 'blocked'], [403, 'blocked'], [429, 'blocked'], [404, 'not_found'], [413, 'too_large'], [503, 'other']] as const) {
+      globalThis.fetch = async () => new Response(null, { status })
+      assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+      assert.equal(reasons.pop(), reason)
+    }
+    globalThis.fetch = async () => new Response('public text without a rendered page')
+    assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'not_html')
+    globalThis.fetch = async () => { throw new DOMException('deadline', 'TimeoutError') }
+    assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'timeout')
+    globalThis.fetch = async () => { throw new TypeError('fetch failed') }
+    assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'network')
+    assert.equal(await readThroughPublicReader('http://localhost/', { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'skipped_by_rule')
+  } finally { globalThis.fetch = before }
+})
 process.env.DAZL_PUBLIC_READER='1'
 const mod=await import('../lib/search/public-reader.ts').catch(()=>null)
 const body=(text:string)=>new Response(text,{status:200,headers:{'content-type':'text/plain'}})
