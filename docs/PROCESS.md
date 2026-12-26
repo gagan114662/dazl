@@ -20,7 +20,7 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 `scoreboard/searches.json` holds fixed searches. `web/scripts/scoreboard.mts` runs them through the real pipeline (TinyFish required; one total budget, SCOREBOARD_MAX_USD_TOTAL, default $3; budget-stopped searches reported INCOMPLETE; results gitignored)
 and counts QUALIFIED leads (verified + dated within 90 days + ICP fit >= 4/5 + email or phone), see
 `web/lib/scan/scoreboard.ts`. A change that touches lead finding must report scoreboard numbers before and after
-(the first mate runs them with the test key, within the task's spend limit). Merge rule: qualified leads go up, or hold for a pure fix.
+(the first mate runs them with the test key, within the task's spend limit and the owner's C$10 total, `docs/NEVER-AGAIN.md` #11). Merge rule: qualified leads go up, or hold for a pure fix.
 
     cd web && SCOREBOARD_ANTHROPIC_KEY=... TINYFISH_API_KEY=... SCOREBOARD_MAX_USD_TOTAL=3 node --experimental-strip-types scripts/scoreboard.mts
 
