@@ -16,8 +16,10 @@ either inbox on the command line, in logs, or in Git.
    flight for that workspace. Save the current allowlist privately, then
    replace it with **only** the second inbox. Confirm the web app and scheduler
    have no eligible recipient in that workspace: their usual pin is absent
-   from the allowlist, and the second inbox is not their pin. Do not proceed
-   if either inbox remains eligible outside the command.
+   from the allowlist, and the second inbox is not their pin. Once ordinary
+   sends are blocked, check again for sends in flight. Stop the check and
+   restore the previous allowlist if any send is still in flight or either
+   inbox remains eligible outside the command.
 2. Run
    `node --experimental-strip-types scripts/owned-inbox-check.mts prepare --workspace ID`.
    This creates one labeled draft and no sequence. Running it again returns the
