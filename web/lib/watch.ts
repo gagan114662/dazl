@@ -14,6 +14,7 @@ import { countActiveJobs, countActiveJobsStep, queryJobStep } from './scan/store
 import { readHasKey } from './llm/key-store.ts'
 import { readScanQuota } from './plans.ts'
 import { trialQaExempt } from './billing/trial-budget.ts'
+import { scheduledRunWaits } from './scan/waiting-list.ts'
 import { scheduledPlayOffer } from './scan/play-offer.ts'
 import { admitTrialRun, isFirstPlayRepeat, isFirstPlayRepeatStep, lockScanAdmission, markTrialJobStep, releaseTrialRun, trialFunder, trialPauseReason, type TrialRun } from './play-funding.ts'
 import { LeaseLost, StaleLeaseWrite } from './shared/lease.ts'
@@ -323,6 +324,7 @@ export async function runDueWatches(db: Db, o: { now?: number; fence?: Fence; en
     const keyed = await readHasKey(db, w.user_id)
     const funder = keyed ? null : await trialFunder(db, w.user_id, w.id, o.env)
     if (!keyed && !funder) { await pause('no_api_key'); continue }
+    if (await scheduledRunWaits(db, w.user_id, keyed, env)) continue
     if (!(await readScanQuota(db, w.user_id)).allowed) { await pause('quota_exceeded'); continue }
     const auto = await isFirstPlayRepeat(db, w.user_id, w.id)
     const capped = await freeCapApplies(db, w.user_id, auto, env)

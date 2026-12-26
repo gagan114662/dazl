@@ -7,6 +7,7 @@ import { getDb } from '@/lib/db/client'
 import { hasKey } from '@/lib/llm/key-store'
 import { kickRunner } from '@/lib/scan/runner'
 import { createBatch, MAX_DOMAINS, normalizeRunBudget, parseDomains, queuePendingRows } from '@/lib/scan/csv-import'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { denied } from '@/lib/workspace-access'
 
 const MAX_UPLOAD = 100_000 // ~50 domains is the cap; a bigger paste is a mistake, not a use case
@@ -22,6 +23,8 @@ export async function POST(req: NextRequest) {
   const text = typeof body?.csv === 'string' ? body.csv : ''
   if (!text.trim()) return NextResponse.json({ error: 'Upload a CSV with one company domain per line' }, { status: 400 })
   if (text.length > MAX_UPLOAD) return NextResponse.json({ error: 'That file is too large' }, { status: 400 })
+
+  if (await onWaitingList(await getDb(), user)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
 
   const db = getScanDb()
   // Pro only, and never trial-funded: the tenant's own LLM key pays for every scan.
