@@ -169,7 +169,7 @@ Dialect ids are explained under "SQLite-only SQL". `pg✗` = statements Postgres
 | `lib/scan/timing-proof.ts` | 6 |  |  |  |  |
 | `lib/scan/trial.ts` | 3 |  | strftime-now |  | yes |
 | `lib/scan/tech-fixture.ts` | 16 |  |  | sqlite-tx, immediate |  |
-| `lib/scan/verification-fixture.ts` | 24 |  | like-case | sqlite-tx |  |
+| `lib/scan/verification-fixture.ts` | 25 |  | like-case | sqlite-tx |  |
 | `lib/search/news-attribution.ts` | 2 | 1 | sqlite_master |  |  |
 | `lib/search/trace.ts` | 3 | 1 | insert-or |  | yes |
 | `lib/signals/domain-basis.ts` | 2 |  |  |  |  |
@@ -383,6 +383,7 @@ These open a SQLite store and never run on Postgres. A ported module moves its t
 - `company-events.test.ts`
 - `competitor-reddit.test.ts`
 - `completion-suffix-identity.test.ts`
+- `configured-fixtures-2729.test.ts`
 - `connection-replaced-retry.test.ts`
 - `connectors.test.ts`
 - `contact-address.test.ts`

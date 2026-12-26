@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import Database from 'better-sqlite3'
 import { migrateSequences, setTestAddresses } from '../lib/outreach/sequences.ts'
 import { fixtureAvailable, fixtureEligible } from '../lib/outreach/test-fixture.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { oldestDue } from '../lib/ops/scheduler-runs.ts'
 

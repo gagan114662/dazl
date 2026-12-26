@@ -18,6 +18,7 @@ import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm } from './store.ts'
+import { configuredTestInbox } from './test-inbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
@@ -54,12 +55,12 @@ export { LIKELY_NEEDS_CLICK }
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
 
-// Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
-// inbox qualify. This is a code gate only, not evidence of user permission.
-export const TEST_INBOX = 'instinct114114@gmail.com'
-export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean =>
-  !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId &&
-  norm(email) === TEST_INBOX && isAllowlistedTestRecipient(db,tenantId,email)
+// Only the explicitly configured address on the designated tenant's own allowlist may be used.
+export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean => {
+  const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
+  return !!inbox && norm(email) === inbox && isDesignatedTestTenant(tenantId)
+    && isAllowlistedTestRecipient(db, tenantId, inbox)
+}
 // Synthetic recipients of the test-only inbox fixture (lib/outreach/inbox-fixture.ts, #369). The .invalid TLD cannot
 // resolve, and no draft, send, follow-up or sequence step may ever be addressed to one: recipientAllowed refuses them
 // (every follow-up and sequence path checks it), and draft and send refuse them first with their own code.
@@ -81,13 +82,13 @@ export const recipientRefusalCode = (tenantId: string, email: string) =>
   isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
-const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
+const recipientAllowedWith = (tenantId: string, email: string, testApproved: (email: string) => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
   if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
-  return norm(email) === TEST_INBOX && testApproved()
+  return testApproved(norm(email))
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
-  recipientAllowedWith(tenantId, email, () => testRecipientApproved(db, tenantId, email))
+  recipientAllowedWith(tenantId, email, address => testRecipientApproved(db, tenantId, address))
 // Mirrors sequences.ts testAddresses (that module owns the allowlist; read directly here to
 // avoid a service -> sequences import cycle). Table may not exist on older databases.
 const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string): boolean => {
@@ -681,7 +682,9 @@ export function discoverRecipientRefusals(
   try {
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
-    const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
+    const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
+    const approvedTestRecipient = (email: string) => !!inbox && email === inbox
+      && (testApproved ??= testRecipientApproved(db, tenantId, inbox))
     for (const lead of leads) {
       const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)

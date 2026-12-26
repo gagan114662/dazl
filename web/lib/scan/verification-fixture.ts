@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { fixtureAvailable, FixtureError } from '../outreach/test-fixture.ts'
-import { TEST_INBOX } from '../outreach/service.ts'
+import { approvedFixtureInbox, fixtureAvailable, FixtureError } from '../outreach/test-fixture.ts'
 import { migrateWarm } from '../warm/connections.ts'
 import { migrateReplies } from '../outreach/replies.ts'
 import { migrateOutreach } from '../outreach/store.ts'
@@ -42,9 +41,15 @@ function fixtureIds(db: Database.Database, tenantId: string): { jobId: string; l
 }
 
 export function createVerificationFixture(db: Database.Database, tenantId: string, now = Math.floor(Date.now() / 1000)): { jobId: string; leadId: string; created: boolean } {
-  if (!fixtureAvailable(db, tenantId)) throw new FixtureError('test_tenant_only')
+  const inbox = approvedFixtureInbox(db, tenantId)
+  if (!inbox) throw new FixtureError('test_tenant_only')
   const existing = fixtureIds(db, tenantId)
-  if (existing?.leadId) return { ...existing, created: false } as { jobId: string; leadId: string; created: boolean }
+  if (existing?.leadId) {
+    // The lead has no contact by design; the synthetic sequence records which inbox this fixture was built for.
+    const recipients = db.prepare('SELECT to_email FROM sequences WHERE tenant_id = ? AND lead_id = ?').pluck().all(tenantId, existing.leadId)
+    if (recipients.length === 0 || recipients.some(to => to !== inbox)) throw new FixtureError('stale_fixture')
+    return { ...existing, created: false }
+  }
 
   const jobId = randomBytes(12).toString('hex')
   const leadId = randomBytes(12).toString('hex')
@@ -62,17 +67,17 @@ export function createVerificationFixture(db: Database.Database, tenantId: strin
     const ls = db.prepare('INSERT INTO lead_sources (lead_id, collector, attempt) VALUES (?, ?, 1)')
     ls.run(leadId, 'search:tinyfish'); ls.run(leadId, 'adapter:reddit')
     db.prepare("INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email, status, created_at) VALUES (?, ?, ?, ?, ?, 'replied', ?)")
-      .run(randomBytes(12).toString('hex'), tenantId, leadId, `dazl-test-${randomBytes(6).toString('hex')}`, TEST_INBOX, now - 9 * 86400)
+      .run(randomBytes(12).toString('hex'), tenantId, leadId, `dazl-test-${randomBytes(6).toString('hex')}`, inbox, now - 9 * 86400)
     // A full synthetic thread so the Inbox renders the reply -> booking-link handoff:
     // one 'sent' outreach message, one follow-up thread, one positive inbound reply.
     const omId = `dazl-test-om-${randomBytes(6).toString('hex')}`
     const threadId = `dazl-test-thread-${randomBytes(6).toString('hex')}`
     db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, status, sent_at) VALUES (?, ?, ?, ?, ?, ?, 'sent', ?)")
-      .run(omId, tenantId, leadId, TEST_INBOX, 'Test-only fixture thread (not a real email)', 'Test-only fixture message created to verify the reply to booking-link handoff. Not a real outreach email; nothing was sent.', now - 10 * 86400)
+      .run(omId, tenantId, leadId, inbox, 'Test-only fixture thread (not a real email)', 'Test-only fixture message created to verify the reply to booking-link handoff. Not a real outreach email; nothing was sent.', now - 10 * 86400)
     db.prepare('INSERT INTO followup_threads (tenant_id, thread_id, lead_id, to_email, root_message_id, last_activity_at, last_lead_reply_at, followups_sent) VALUES (?, ?, ?, ?, ?, ?, ?, 0)')
-      .run(tenantId, threadId, leadId, TEST_INBOX, omId, now - 9 * 86400, now - 9 * 86400)
+      .run(tenantId, threadId, leadId, inbox, omId, now - 9 * 86400, now - 9 * 86400)
     db.prepare("INSERT INTO inbound_messages (gmail_id, tenant_id, thread_id, lead_id, from_email, excerpt, classification, received_at) VALUES (?, ?, ?, ?, ?, ?, 'positive', ?)")
-      .run(`dazl-test-in-${randomBytes(6).toString('hex')}`, tenantId, threadId, leadId, TEST_INBOX, FIXTURE_REPLY, now - 9 * 86400)
+      .run(`dazl-test-in-${randomBytes(6).toString('hex')}`, tenantId, threadId, leadId, inbox, FIXTURE_REPLY, now - 9 * 86400)
     // Review-lane row proving the job_closed label renders: same test-only labelling,
     // review_reason set directly, never in the lead list, never eligible for outreach.
     db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, score, source_kind, review_reason, dedup_key, created_at) VALUES (?, ?, '', ?, NULL, ?, ?, 40, 'test', 'job_closed', ?, ?)")
