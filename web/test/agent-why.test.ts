@@ -82,6 +82,13 @@ test('#2732 review: npm log footers do not collapse different missing scripts', 
   assert.deepEqual(repeatedMistakes([release, npm('DAZL-2', 'test:smoke:release-checks')], NOW).map(m => m.tasks), [2])
 })
 
+test('#2732 prep review: a shared Python traceback frame does not merge different exceptions', () => {
+  const urllib = (task: string, reason: string) => failed(task, 'tool Bash', `Exit code 1\nTraceback (most recent call last):\n  File "/usr/lib/python3.12/urllib/request.py", line 1347, in do_open\n    raise URLError(err)\nurllib.error.URLError: <urlopen error ${reason}>`, 5)
+  const refused = urllib('DAZL-1', '[Errno 111] Connection refused')
+  assert.deepEqual(repeatedMistakes([refused, urllib('DAZL-2', '[Errno -2] Name or service not known')], NOW), [])
+  assert.deepEqual(repeatedMistakes([refused, urllib('DAZL-2', '[Errno 111] Connection refused')], NOW).map(m => m.tasks), [2])
+})
+
 test('a call the app or the owner stopped, and an error of one task, are not repeated mistakes', () => {
   const stopped = ["The user doesn't want to proceed with this tool use.", 'PreToolUse:Bash hook error: Infinitary stopped this turn at a safe point']
   assert.deepEqual(repeatedMistakes([...stopped.flatMap(o => ['a', 'b'].map(run => failed(run, 'tool Bash', o, 5))), ...['a', 'b'].map(run => failed(run, 'tool Bash', 'Exit code 1\nAGENTS.md', 5)), failed('a', 'tool Bash', 'Exit code 1\nfatal error: x', 5), failed('a', 'tool Bash', 'Exit code 1\nfatal error: x', 6)], NOW), [])
@@ -248,13 +255,22 @@ async function run(args: string[], o: { github?: number; endless?: boolean; miss
   const ghFailure = 'Exit code 1\nnone of the git remotes configured for this repository point to a known GitHub host. fixture-private-output'
   const localErrors = Array.from({ length: 4 }, (_, i) => ({ name: 'tool Bash', start_time: last, run: `5ade5d7${i}`, trace_id: trace(1 + i % 2), output: ghFailure }))
   const toolReads: { rows: number; outputs: number }[] = []
+  const metadataReads: { activity: boolean; outside: number; outputs: number }[] = []
+  // DAZL-2 is a task the host closed after it failed.
+  const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
+    .map(e => ({ ...e, trace_id: trace(e.run === 'DAZL-1' ? 1 : 2), start_time: last }))
   const db = o.noisyToolStore ? new (await import('better-sqlite3')).default(':memory:') : null
-  if (db) {
-    db.exec('CREATE TABLE spans (trace_id TEXT, name TEXT, start_time REAL, run TEXT, output TEXT, agent_name TEXT, status TEXT)')
-    const insert = db.prepare("INSERT INTO spans VALUES (?, 'tool Bash', ?, ?, ?, 'infinitary-agents', 'ERROR')")
+  db?.exec('CREATE TABLE spans (trace_id TEXT, name TEXT, start_time REAL, run TEXT, input TEXT, output TEXT, agent_name TEXT, status TEXT)')
+  const insertTool = db?.prepare("INSERT INTO spans VALUES (?, 'tool Bash', ?, ?, NULL, ?, 'infinitary-agents', 'ERROR')")
+  if (db && insertTool) {
+    const insertEvent = db.prepare("INSERT INTO spans VALUES (?, ?, ?, ?, ?, 'fixture-private-event', 'infinitary-agents', 'OK')")
     db.transaction(() => {
-      for (const row of localErrors) insert.run(row.trace_id, row.start_time, row.run, row.output)
-      for (let i = 0; i < 10_001; i++) insert.run(trace(3), last + MIN * 1e6, 'unrelated-session', 'fixture-private-unrelated-project')
+      for (const row of events) insertEvent.run(row.trace_id, row.name, row.start_time, row.run, row.input)
+      insertEvent.run(trace(3), 'dispatched', last, 'SCR-9', '{}')
+      insertEvent.run(trace(3), 'failed', last, 'SCR-9', '{"status":"dropped"}')
+      for (const row of localErrors) insertTool.run(row.trace_id, row.start_time, row.run, row.output)
+      for (let i = 0; i < 10_000; i++) insertTool.run(trace(3), last + MIN * 1e6, 'unrelated-session', 'fixture-private-unrelated-project')
+      insertTool.run(trace(3), last, null, 'fixture-private-without-run')
     })()
   }
   const server = createServer((req, res) => {
@@ -291,17 +307,22 @@ async function run(args: string[], o: { github?: number; endless?: boolean; miss
         res.statusCode = 503
         return void res.end('fixture-private-response')
       }
-      if (query.includes("status = 'ERROR'")) {
-        // The store exposes run and output as span attributes; SQLite evaluates their equivalent columns here.
-        const rows = db ? db.prepare(query.replace(/attributes\.(run|output)\b/g, '$1')).all() as Record<string, unknown>[]
-          : query.includes('count(*)') ? [{ calls: localErrors.length }] : localErrors
-        toolReads.push({ rows: rows.length, outputs: rows.filter(row => 'output' in row).length })
-        return void res.end(JSON.stringify({ rows }))
+      const tools = query.includes("status = 'ERROR'")
+      // SQLite evaluates the real predicates and projections using columns for TrajectDB's span attributes.
+      const rows = db ? db.prepare(query.replace(/attributes\.(run|input|output)\b/g, '$1')).all() as Record<string, unknown>[]
+        : tools ? (query.includes('count(*)') ? [{ calls: 0 }] : localErrors)
+        : query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`))
+        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : []
+      const outputs = rows.filter(row => 'output' in row).length
+      if (tools) {
+        // Model a late arrival whose event time is already inside the same window.
+        if (outputs && toolReads.length === 0) insertTool?.run(trace(2), last, 'late-linked-session', ghFailure)
+        toolReads.push({ rows: rows.length, outputs })
+      } else if (db) {
+        const activity = rows.some(row => 'task' in row)
+        metadataReads.push({ activity, outside: rows.filter(row => !String('task' in row ? row.task : 'run' in row ? row.run : '').startsWith('DAZL-')).length, outputs })
       }
-      // DAZL-2 is a task the host closed after it failed.
-      const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
-      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ trace_id: trace(e.run === 'DAZL-1' ? 1 : 2), name: e.name, start_time: last, run: e.run, input: e.input }))
-        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : [] }))
+      res.end(JSON.stringify({ rows }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -311,7 +332,7 @@ async function run(args: string[], o: { github?: number; endless?: boolean; miss
     let out = ''
     child.stdout.on('data', (c: Buffer) => { out += c })
     child.stderr.on('data', (c: Buffer) => { out += c })
-    return { code: await new Promise<number | null>(r => child.on('close', r)), out, writes, tokens, toolReads }
+    return { code: await new Promise<number | null>(r => child.on('close', r)), out, writes, tokens, toolReads, metadataReads }
   } finally { server.close(); db?.close() }
 }
 
@@ -326,13 +347,16 @@ test('trace read failures expose no response content or connection details', asy
   }
 })
 
-test('#2732 review: scope payloads before the cap and count unlinked failures without payloads', async () => {
+test('#2732 review: scope payloads and keep a late linked arrival out of the unlinked count', async () => {
   const r = await run(['--agents'], { noisyToolStore: true })
   assert.equal(r.code, 0, r.out)
   assert.deepEqual(r.toolReads, [{ rows: 4, outputs: 4 }, { rows: 1, outputs: 0 }])
   assert.match(r.out, /10001 more failed call\(s\) match no DAZL task/)
   assert.match(r.out, /4 {4}2 {2}\S+ (?:min|h) ago {2}gh run without naming the repository/)
   assert.doesNotMatch(r.out, /fixture-private|diagnostics could not be read/)
+  assert.ok(r.metadataReads.some(read => read.activity), 'activity was read')
+  assert.ok(r.metadataReads.some(read => !read.activity), 'lifecycle events were read')
+  assert.ok(r.metadataReads.every(read => read.outside === 0 && read.outputs === 0), 'lifecycle and activity reads return project metadata only')
 })
 
 test('#2732 review: a refused trace key tells the operator where to find the fix', async () => {
