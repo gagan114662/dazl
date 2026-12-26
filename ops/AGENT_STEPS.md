@@ -1,17 +1,17 @@
 # Session tool-step export
 
-Refs #2722. `codex_agent_steps.read_codex` is the Codex reader for the existing agent telemetry exporters. It reads Pi JSONL, not Codex CLI rollouts, and returns the same row envelope and next byte offset as the Claude reader. It does not open a database, send spans, or run another job.
+Refs #2722. `export_codex_session_steps.py` connects the Pi JSONL reader to the existing agent telemetry exporters. It uses their span factory, scrubber and transport; it does not install, schedule, or start a separate sender.
 
 ## Connect it to the existing jobs
 
-- **macOS:** The task-event LaunchAgent is the existing send path; it does not schedule the Claude session reader. Add a Codex session pass to its exporter, using the local session records and the existing OTLP transport. Keep the task-event watermark independent of the session cursors. A session read or send failure must not block sending task events.
-- **Linux:** Add Codex session reads to the existing session-step timer, alongside the Claude reader. Give Codex its own cursor: the Claude reader may have advanced past Pi records it did not recognize. Keep the task-event sender separate.
+- **macOS:** Call `mac_sessions(db, local_root)` with the task-event job's open read-only database and local session root. The existing LaunchAgent does not schedule the Claude session reader. Run the Codex pass after the job sends task events and saves their watermark, so a session failure cannot block those events.
+- **Linux:** Call `linux_sessions(task_root)` in the existing session-step timer alongside the Claude reader. Keep the task-event sender separate.
 
-1. Pass the session file path, the task's internal ID, and the task key the task-event sender uses as `run` (or its internal ID when there is no key). Read only files local to the job. Derive identity from the session-to-task mapping, never from message content. Use `trace_id` to join task events and tool rows: both pass `task <internal ID>` to the existing span factory, even when their `run` labels differ.
-2. Call `read_codex(path, offset, task_id=task_id, run=run, span=span, clean=clean, error_type=error_type)` with the job's existing span factory, scrubber and error classifier. Use the existing retention policy. Deduplicate and send the returned rows through the existing transport, then save the Codex cursor after a successful send.
-3. Keep the same session filename when resuming or moving a session. The span ID derives from the task, session filename and call entry so replaying a chunk does not increase the count. The adapter marks calls with no recorded result as unknown after the same one-hour wait as the Claude reader.
+1. Filter the session inventory with the job's existing retention policy. Call `export_sessions(sessions, checkpoint, span=span, clean=clean, error_type=error_type, send=send)` with the job's existing functions. The `send` callback receives the shared row envelope; unwrap each row's `span` if the existing transport takes OTLP spans directly.
+2. Give Codex a job-local checkpoint separate from the task-event watermark and Claude cursor. The checkpoint advances only after the send succeeds. It remembers delivered span IDs for active tasks, so a rejoined session does not emit a second row for a call already delivered.
+3. Join task events and tool rows by `trace_id`, not the displayed `run` label. Both pass `task <internal ID>` to the span factory. A Pi session and tool-call ID stay the same when recovery rewrites the entry ID, so the resulting span ID is stable across recovery and replay.
 
-The adapter uses the Claude output and error limits. It only forwards bounded diagnostics (such as the shell exit code), not command arguments or arbitrary result text. File and browser results can contain page text or names the shared scrubber does not know; the trace stores their text length instead. No subscription or key is needed to replay disposable sessions.
+The adapter uses the Claude output and error limits. It only forwards bounded diagnostics, not command arguments or arbitrary result text. A background shell acknowledgement, interrupted result, or call with no recorded result is unknown, not a success or failure. The built-in shell and file-read tools keep the `tool Bash` and `tool Read` labels. No subscription or key is needed to replay disposable sessions.
 
 ## Verify after install
 

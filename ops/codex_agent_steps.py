@@ -15,8 +15,10 @@ OUTPUT_LIMIT = 2000
 ERROR_LIMIT = 600
 # Custom integration labels may contain account names. Only publish built-in labels.
 TOOLS = {name.lower(): name for name in ('Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'Agent')}
-EXIT = re.compile(r'exit (\d{1,3}|by signal)(?:\n|$)')
-HTTP = re.compile(r'\bHTTP(?:Error| Error)?[ :]+([45]\d\d)\b', re.IGNORECASE)
+EXIT = re.compile(r'exit ([0-9]{1,3})$')
+BACKGROUND = re.compile(r'Still running as background job [\w-]+; you will receive the result when it exits\.')
+INTERRUPTED = re.compile(r'(?:Tool execution (?:was )?(?:aborted|interrupted|cancelled|canceled)|(?:The operation was|This operation was) aborted)[.!]?', re.IGNORECASE)
+HTTP = re.compile(r'\bHTTP(?:Error| Error)?[ :]+([45][0-9]{2})\b', re.IGNORECASE)
 
 
 class Call(NamedTuple):
@@ -32,13 +34,17 @@ def _diagnostic(call, message, error_type):
     content = message.get('content')
     body = '\n'.join(part['text'] for part in content if isinstance(part, dict)
                      and part.get('type') == 'text' and isinstance(part.get('text'), str)) if isinstance(content, list) else ''
-    failed = message.get('isError') is True
-    signals = []
-    exit_status = EXIT.match(body) if call.tool == 'Bash' else None
-    if exit_status:
-        code = exit_status[1]
-        failed |= code != '0'
-        signals.append(f'exit {code}')
+    first_line = body.partition('\n')[0].strip()
+    error_flag = message.get('isError')
+    shell = call.tool == 'Bash'
+    if shell and BACKGROUND.match(first_line):
+        return 'background job accepted', '', '', True
+    if (shell and first_line == 'exit by signal') or (error_flag is True and INTERRUPTED.fullmatch(first_line)):
+        return 'tool call interrupted', '', '', True
+    status = EXIT.fullmatch(first_line) if shell else None
+    failed = error_flag is True or (status is not None and status[1] != '0')
+    unknown = status is None and not failed and (shell or error_flag is not False)
+    signals = [f'exit {status[1]}'] if status else []
     category = ''
     if failed:
         if http := HTTP.search(body):
@@ -48,7 +54,15 @@ def _diagnostic(call, message, error_type):
             signals.append('usage limit reached')
     summary = '\n'.join(signals)
     output = '\n'.join((*signals, f'<output not copied, {len(body)} characters>'))
-    return output, (summary or 'tool returned an error') if failed else '', category
+    return output, (summary or 'tool returned an error') if failed else '', category, unknown
+
+
+def _entry(line):
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return {}
+    return entry if isinstance(entry, dict) else {}
 
 
 def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None):
@@ -61,26 +75,28 @@ def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None)
     path = Path(path)
     trace = f'task {task_id}'
     base = {'run': run, 'source': 'agent-session', 'gen_ai.provider.name': 'openai-codex'}
-    rows, pending, pos = [], {}, offset
+    rows, pending, pos = {}, {}, offset
 
-    def row(call, output, error='', category='', end=None):
+    def add(call, output, error='', category='', unknown=False, *, end=None):
+        if call.key in rows:
+            return
         attrs = {**base, 'output': clean(output, OUTPUT_LIMIT), 'error': clean(error, ERROR_LIMIT), 'error_type': category}
         result = span(SERVICE, trace, call.key, f'tool {call.tool}', call.at, attrs, attrs['error'], end)
-        if end is None:
+        if unknown:
             result['span']['status'] = {'code': 0}
-        return result
+        rows[call.key] = result
 
     with open(path, 'rb') as session:
+        header = _entry(session.readline())
+        recorded = header.get('id') if header.get('type') == 'session' else None
+        session_id = recorded if isinstance(recorded, str) and recorded else path.name
         session.seek(offset)
         for line in session:
             if not line.endswith(b'\n'):
                 break
             start, pos = pos, pos + len(line)
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict) or entry.get('type') != 'message':
+            entry = _entry(line)
+            if entry.get('type') != 'message':
                 continue
             message = entry.get('message')
             if not isinstance(message, dict):
@@ -90,26 +106,28 @@ def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None)
                 continue
             at /= 1000  # Pi message timestamps are milliseconds; the legacy span factory takes seconds.
             if message.get('role') == 'assistant' and message.get('provider') == 'openai-codex':
-                parts, entry_id = message.get('content'), entry.get('id')
-                if not isinstance(parts, list) or not isinstance(entry_id, str) or not entry_id:
+                parts = message.get('content')
+                if not isinstance(parts, list):
                     continue
-                for index, part in enumerate(parts):
+                for part in parts:
                     if not isinstance(part, dict) or part.get('type') != 'toolCall':
                         continue
                     call_id, name = part.get('id'), part.get('name')
                     if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
                         continue
-                    key = f'pi-step:{task_id}:{path.name}:{entry_id}:{index}'
-                    pending[call_id] = Call(start, key, TOOLS.get(name.lower(), 'other'), at)
+                    # A rejoined turn gets new entry IDs but preserves both the session and tool-call IDs.
+                    key = json.dumps(['pi-step', task_id, session_id, call_id], separators=(',', ':'))
+                    if key not in rows:
+                        pending.setdefault(call_id, Call(start, key, TOOLS.get(name.lower(), 'other'), at))
             elif message.get('role') == 'toolResult':
                 call_id = message.get('toolCallId')
                 if isinstance(call_id, str) and (call := pending.pop(call_id, None)):
-                    rows.append(row(call, *_diagnostic(call, message, error_type), end=at))
+                    add(call, *_diagnostic(call, message, error_type), end=at)
 
     keep = []
     for call in pending.values():
         if now - call.at < 3600:
             keep.append(call.start)
         else:
-            rows.append(row(call, '<no result recorded>'))
-    return rows, min(keep, default=pos)
+            add(call, '<no result recorded>', unknown=True)
+    return list(rows.values()), min(keep, default=pos)

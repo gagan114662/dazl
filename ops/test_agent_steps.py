@@ -1,22 +1,26 @@
 """Issue #2722: replay the Pi SessionManager record, not a Codex CLI rollout."""
 
+from hashlib import sha256
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
 from codex_agent_steps import read_codex
+from export_codex_session_steps import export_sessions, linux_sessions, mac_sessions
 
 AT = 1_798_310_000_000
+HEADER = b'{"type":"session","version":3,"id":"445a45fa-6fb9-485c-a6a8-07a62d0521e0"}\n'
 
 
 def saved(entry_id, message):
     return json.dumps({'type': 'message', 'id': entry_id, 'message': message}).encode() + b'\n'
 
 
-def assistant(*calls, provider='openai-codex'):
-    return saved('4c285fa0', {'role': 'assistant', 'timestamp': AT, 'provider': provider, 'content': [
+def assistant(*calls, provider='openai-codex', entry_id='4c285fa0'):
+    return saved(entry_id, {'role': 'assistant', 'timestamp': AT, 'provider': provider, 'content': [
         {'type': 'toolCall', 'id': call_id, 'name': name, 'arguments': {'command': 'git status --short'}}
         for call_id, name in calls
     ]})
@@ -81,6 +85,51 @@ class AgentStepsTest(unittest.TestCase):
         self.assertNotEqual(keys[1], first_key)
         self.assertEqual(self.read(offset), ([], offset))
 
+    def test_review_2739_background_receipt_is_not_a_completed_shell_result(self):
+        receipt = ('Still running as background job e242a9bc; you will receive the result when it exits.'
+                   ' Output so far:\nHTTP 401')
+        self.path.write_bytes(assistant(('call_bg|fc_1', 'bash')) + result('3cf37b43', 'call_bg|fc_1', receipt))
+        rows, offset = self.read()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['span'].get('status'), {'code': 0})
+        args = self.span.call_args.args
+        self.assertEqual(args[3], 'tool Bash')
+        self.assertEqual(args[5]['output'], 'background job accepted')
+        self.assertEqual(args[6], '')
+        self.assertEqual(offset, self.path.stat().st_size)
+
+    def test_review_2739_interruption_is_not_a_tool_failure(self):
+        self.path.write_bytes(
+            assistant(('call_signal|fc_1', 'bash'), ('call_cancel|fc_2', 'read'))
+            + result('51fce03e', 'call_signal|fc_1', 'exit by signal\nHTTP 401')
+            + result('9f7d162e', 'call_cancel|fc_2', 'Tool execution was aborted', failed=True))
+        rows, _ = self.read()
+        self.assertEqual([row['span'].get('status') for row in rows], [{'code': 0}, {'code': 0}])
+        for recorded in self.span.call_args_list:
+            self.assertEqual(recorded.args[5]['output'], 'tool call interrupted')
+            self.assertEqual(recorded.args[6], '')
+        self.assertEqual(self.span.call_args.args[3], 'tool Read')
+
+    def test_review_2739_rejoined_session_keeps_one_stable_span_per_call(self):
+        call = 'call_Qm3t|fc_0a1b'
+        original = assistant((call, 'read')) + result('48e34f0e', call, 'working tree clean')
+        self.path.write_bytes(HEADER + original)
+        _, cursor = self.read()
+        first_key = self.span.call_args.args[2]
+        # Rejoining a Pi record appends the earlier turn again with new entry IDs, not new tool IDs.
+        recovered = assistant((call, 'read'), entry_id='e99f795e-7c4c-44d5-9541-3814fe84868f')
+        recovered += result('731176e9-862d-4949-aeed-b1a406925fc7', call, 'working tree clean')
+        self.path = self.path.with_name('rejoined.jsonl')
+        self.path.write_bytes(HEADER + original + recovered)
+        self.span.reset_mock()
+        rows, _ = self.read()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(self.span.call_args.args[2], first_key)
+        self.span.reset_mock()
+        rows, _ = self.read(cursor)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(self.span.call_args.args[2], first_key)
+
     def test_2722_ignore_other_provider_and_mark_an_abandoned_call_unknown(self):
         older = assistant(('call_elsewhere', 'read'), provider='anthropic') + result('6ac2ea0b', 'call_elsewhere', 'read')
         self.path.write_bytes(older + assistant(('call_lost', 'bash')))
@@ -89,3 +138,60 @@ class AgentStepsTest(unittest.TestCase):
         self.assertEqual(rows[0]['span']['status'], {'code': 0})
         self.assertEqual(self.span.call_args.args[5]['output'], '<no result recorded>')
         self.assertEqual(offset, self.path.stat().st_size)
+
+
+def recorded_span(service, trace, key, name, at, attrs, error, end):
+    return {'span': {'spanId': sha256(key.encode()).hexdigest()[:16], 'trace': trace, 'name': name, 'run': attrs['run']}}
+
+
+class HostWiringTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.delivered = []
+
+    def export(self, sources, checkpoint, send=None):
+        return export_sessions(sources, self.root / checkpoint, span=recorded_span, clean=lambda s, n: s[:n],
+                               error_type=lambda text: '', send=send if send is not None else self.delivered.extend)
+
+    def test_review_2739_both_jobs_discover_local_sessions_and_skip_recovered_calls(self):
+        call = 'call_Qm3t|fc_0a1b'
+        initial = HEADER + assistant((call, 'read')) + result('48e34f0e', call, 'working tree clean')
+        restored = assistant((call, 'read'), entry_id='f2a6ca2f-534f-4e31-b55a-baf0f274c2c1') + result('71373400', call, 'working tree clean')
+        mac, linux = self.root / 'crewmates', self.root / 'tasks'
+        paths = [root / 'e6df149d' / 'sessions' / 'disposable.jsonl' for root in (mac, linux)]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.write_bytes(initial)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript('CREATE TABLE tasks (id TEXT, key TEXT); CREATE TABLE task_sessions (task_id TEXT, file TEXT, provider TEXT);')
+        db.execute('INSERT INTO tasks VALUES (?, ?)', ('e6df149d', 'DAZL-123'))
+        db.executemany('INSERT INTO task_sessions VALUES (?, ?, ?)', [('e6df149d', str(p), 'openai-codex') for p in paths])
+        self.assertEqual(self.export(mac_sessions(db, mac), 'mac.json'), 1)
+        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 1)
+        first, second = [row['span'] for row in self.delivered]
+        self.assertEqual((first['run'], second['run']), ('DAZL-123', 'e6df149d'))
+        self.assertEqual((first['trace'], second['trace']), ('task e6df149d', 'task e6df149d'))
+        self.assertEqual(first['spanId'], second['spanId'])
+        for path in paths:
+            path.write_bytes(initial + restored)
+        self.assertEqual(self.export(mac_sessions(db, mac), 'mac.json'), 0)
+        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 0)
+        self.assertEqual(len(self.delivered), 2)
+
+    def test_review_2739_send_failure_does_not_consume_a_checkpoint(self):
+        linux = self.root / 'tasks'
+        path = linux / 'e6df149d' / 'sessions' / 'disposable.jsonl'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(HEADER + assistant(('call_1|fc_1', 'read')) + result('48e34f0e', 'call_1|fc_1', 'working tree clean'))
+
+        def fail(_rows):
+            raise ConnectionError('transport was not available')
+
+        with self.assertRaises(ConnectionError):
+            self.export(linux_sessions(linux), 'linux.json', send=fail)
+        self.assertFalse((self.root / 'linux.json').exists())
+        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 1)
+        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 0)
