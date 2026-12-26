@@ -11,7 +11,8 @@ import Database from 'better-sqlite3'
 import { seedOffers } from './helpers/seed-offer.ts'
 import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
-import { migrateSequences, setTestAddresses } from '../lib/outreach/sequences.ts'
+import { migrateSequences, setTestAddresses, testAddresses } from '../lib/outreach/sequences.ts'
+import { configuredTestInbox } from '../lib/outreach/test-inbox.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { approve, createDraft, recipientAllowed, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
 import { TEST_INBOX } from './helpers/test-inbox.ts'
@@ -102,6 +103,45 @@ test('#2729 the test workspace requires one configured, allowlisted recipient', 
       assert.equal(recipientAllowed(db, T, BUSINESS), false)
       assert.equal(recipientAllowed(db, T, configured), true)
       assert.equal(recipientAllowed(db, OTHER, BUSINESS), true)
+    })
+  } finally {
+    if (prior === undefined) delete process.env.OUTREACH_TEST_INBOX
+    else process.env.OUTREACH_TEST_INBOX = prior
+    db.close()
+  }
+})
+
+const MALFORMED_INBOXES = [
+  'qa..owner@example.test', '.qa@example.test', 'qa.@example.test',
+  'qa@-mail.example.test', 'qa@mail-.example.test', 'qa@example.-test',
+]
+const VALID_INBOX = 'qa.owner@mail-team.example.test'
+
+test('#2729 review: configuration rejects malformed inboxes', () => {
+  assert.equal(configuredTestInbox(` ${VALID_INBOX.toUpperCase()} `), VALID_INBOX)
+  for (const email of MALFORMED_INBOXES) assert.equal(configuredTestInbox(email), null, email)
+})
+
+test('#2729 review: saving the test allowlist drops malformed inboxes', () => {
+  const db = setup()
+  try {
+    setTestAddresses(db, T, [...MALFORMED_INBOXES, ` ${VALID_INBOX.toUpperCase()} `])
+    assert.deepEqual(testAddresses(db, T), [VALID_INBOX])
+  } finally { db.close() }
+})
+
+test('#2729 review: a malformed inbox is refused even if already in the stored allowlist', () => {
+  const db = setup()
+  const prior = process.env.OUTREACH_TEST_INBOX
+  try {
+    db.prepare('INSERT INTO sequence_settings (tenant_id, test_addresses) VALUES (?, ?)').run(T, JSON.stringify([...MALFORMED_INBOXES, VALID_INBOX]))
+    designated(() => {
+      process.env.OUTREACH_TEST_INBOX = VALID_INBOX
+      assert.equal(recipientAllowed(db, T, VALID_INBOX), true)
+      for (const email of MALFORMED_INBOXES) {
+        process.env.OUTREACH_TEST_INBOX = email
+        assert.equal(recipientAllowed(db, T, email), false, email)
+      }
     })
   } finally {
     if (prior === undefined) delete process.env.OUTREACH_TEST_INBOX

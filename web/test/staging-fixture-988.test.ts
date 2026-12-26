@@ -12,14 +12,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const QA_EMAIL = 'qa-owner@example.test'
+const OTHER_EMAIL = 'someone-else@example.test'
 const NOW = 1_800_000_000
 // the suites below exercise the data rules against in-memory databases (no file identity exists); the binding itself has its own tests further down
 const apply = (db: Database.Database, env: Env, tenant: string | undefined, now: number) => applyBound(db, env, tenant, now, 'unbound-test-only')
-const STAGING: Env = { DAZL_ENV: 'staging', DB_PATH: '/var/lib/dazl-staging/app.db', OUTREACH_TEST_INBOX: QA_EMAIL }
+const STAGING = { DAZL_ENV: 'staging', DB_PATH: '/var/lib/dazl-staging/app.db', OUTREACH_TEST_INBOX: QA_EMAIL, OUTREACH_TEST_TENANT_ID: 'QA1' }
 const user = (db: Database.Database, id: string, email: string) => db.prepare('INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES (?, ?, ?, ?, ?, ?)').run(id, email, 'Owner', 'Biz', 'not-a-real-hash', 'salt')
 async function world() {
   const db = new Database(':memory:'); db.pragma('foreign_keys = ON'); migrateAllSqlite(db)
-  user(db, 'QA1', QA_EMAIL); user(db, 'OTHER', 'someone-else@example.test')
+  user(db, 'QA1', QA_EMAIL); user(db, 'OTHER', OTHER_EMAIL)
   // unrelated rows that must survive untouched: another tenant's finished run with a lead
   const sdb = sqliteDb(db)
   const job = await createQueryJob(sdb, 'OTHER', { query: 'unrelated real-shaped query' }, NOW - 5000)
@@ -44,6 +45,34 @@ test('#2729 staging selects the configured inbox and refuses missing or malforme
     }
     assert.throws(() => plan(db, { ...STAGING, OUTREACH_TEST_INBOX: 'absent@example.test' }, NOW), { reason: 'tenant_missing' })
     assert.equal(count(db, 'scan_jobs', `id = '${JOB_ID}'`), 0)
+  } finally { db.close() }
+})
+test('#2729 review: the staging plan requires an independently designated workspace and omits the inbox', async () => {
+  const db = await world()
+  try {
+    const result = plan(db, STAGING, NOW)
+    assert.equal(result.tenant, 'QA1')
+    assert.ok(!JSON.stringify(result).toLowerCase().includes(QA_EMAIL))
+    const unpinned = { ...STAGING, OUTREACH_TEST_TENANT_ID: undefined }
+    assert.throws(() => plan(db, unpinned, NOW), { reason: 'test_tenant_unavailable' })
+  } finally { db.close() }
+})
+
+test('#2729 review: changing only the inbox cannot move the staging plan to another existing workspace', async () => {
+  const db = await world()
+  try {
+    const redirected = { ...STAGING, OUTREACH_TEST_INBOX: OTHER_EMAIL }
+    assert.throws(() => plan(db, redirected, NOW), { reason: 'test_tenant_mismatch' })
+  } finally { db.close() }
+})
+
+test('#2729 review: confirming the other tenant on apply cannot override the staging workspace pin', async () => {
+  const db = await world()
+  try {
+    const before = dump(db)
+    const redirected = { ...STAGING, OUTREACH_TEST_INBOX: OTHER_EMAIL }
+    assert.throws(() => apply(db, redirected, 'OTHER', NOW), { reason: 'test_tenant_mismatch' })
+    assert.deepEqual(dump(db), before)
   } finally { db.close() }
 })
 const refused = (fn: () => unknown, reason: string) => assert.throws(fn, (e: unknown) => e instanceof FixtureRefused && e.reason === reason, reason)

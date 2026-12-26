@@ -8,8 +8,8 @@
 //   - DAZL_ENV is exactly 'staging' (lib/staging.ts); production, unset or anything else refuses;
 //   - DB_PATH is EXACTLY the staging database, /var/lib/dazl-staging/app.db (no pattern: a look-alike, relative, traversal or backup path refuses), and the file's real path (symlinks resolved) is that same path;
 //   - real staging Gmail is OFF (DAZL_STAGING_REAL_GMAIL must not be '1'): this tool never runs next to a live mail path;
-//   - the tenant is the one existing user whose email matches OUTREACH_TEST_INBOX; it is never created, and exactly one must match;
-//   - --apply additionally needs --tenant-id equal to that user's id (a plan names the id; applying a different one refuses).
+//   - OUTREACH_TEST_TENANT_ID designates the staging workspace independently of OUTREACH_TEST_INBOX, which must match exactly one existing user in that workspace;
+//   - --apply additionally needs --tenant-id equal to the designated tenant (the plan prints the id but not the inbox).
 // Writes (inside ONE transaction; any failure rolls everything back): scan_jobs +1 row, leads +4 rows. Nothing else: no user, setting, key, consent, trial, send, schedule or worker row.
 // FKs: scan_jobs.user_id -> users.id (existing tenant), leads.scan_job_id -> scan_jobs.id (the fixture job). Fixed ids make a repeat run a no-op; the job is born 'done' (never 'pending'/'running'),
 // so no runner can claim it, and no timer, provider call, send or network request is made. Contacts and evidence use reserved example.com / .test domains only.
@@ -26,7 +26,7 @@ export const JOB_ID = 'f988f988f988f988f988f9a0'   // 24 hex like production ids
 const DAY = 86_400
 const FIXTURE_ICP = { summary: `${FIXTURE_TAG} fixture profile (not a real buyer profile)`, who: [], industries: [], sizes: [], where: [], signals: [], exclude: [] }
 export interface FixtureLead { id: string; name: string; company: string; contact: string; signal: string; source_url: string; evidence_excerpt: string; event_date: string | null; date_status: 'verified' | 'unverified' | 'undated'; dedup_key: string; case: 'future' | 'recent' | 'old' | 'missing' }
-export interface Env { DAZL_ENV?: string; DB_PATH?: string; DAZL_STAGING_REAL_GMAIL?: string; OUTREACH_TEST_INBOX?: string }
+export interface Env { DAZL_ENV?: string; DB_PATH?: string; DAZL_STAGING_REAL_GMAIL?: string; OUTREACH_TEST_INBOX?: string; OUTREACH_TEST_TENANT_ID?: string }
 
 export class FixtureRefused extends Error {
   reason: string
@@ -42,7 +42,7 @@ export function fixtureLeads(now: number): FixtureLead[] {
   return [mk(1, 'future', 30, 'unverified', 'Synthetic: event dated in the future'), mk(2, 'recent', -3, 'verified', 'Synthetic: event dated three days ago'),
     mk(3, 'old', -400, 'verified', 'Synthetic: event dated more than a year ago'), mk(4, 'missing', null, 'undated', 'Synthetic: no event date')]
 }
-export interface Plan { tenant: string; email: string; job: { id: string; exists: boolean }; leads: { id: string; case: string; exists: boolean }[]; expected: { scan_jobs: number; leads: number }; mode: 'dry-run' | 'apply' }
+export interface Plan { tenant: string; job: { id: string; exists: boolean }; leads: { id: string; case: string; exists: boolean }[]; expected: { scan_jobs: number; leads: number }; mode: 'dry-run' | 'apply' }
 
 export function checkEnvironment(env: Env): void {
   if (!isStaging(env as Record<string, string | undefined>)) throw new FixtureRefused('not_staging', `DAZL_ENV must be exactly 'staging' (got ${JSON.stringify(env.DAZL_ENV ?? null)})`)
@@ -136,14 +136,16 @@ export function plan(raw: Database.Database, env: Env, now: number, mode: 'dry-r
   checkEnvironment(env)
   const email = configuredTestInbox(env.OUTREACH_TEST_INBOX)
   if (!email) throw new FixtureRefused('test_inbox_unavailable', 'set OUTREACH_TEST_INBOX to the approved staging test address')
-  const tenant = resolveTenant(raw, email)
+  const tenant = env.OUTREACH_TEST_TENANT_ID
+  if (!tenant?.trim()) throw new FixtureRefused('test_tenant_unavailable', 'set OUTREACH_TEST_TENANT_ID to the designated staging workspace')
+  if (resolveTenant(raw, email) !== tenant) throw new FixtureRefused('test_tenant_mismatch', 'the configured test inbox does not belong to the designated staging workspace')
   // a lead id used by a foreign job refuses before anything else is judged
   for (const l of fixtureLeads(now)) { const e = raw.prepare('SELECT scan_job_id FROM leads WHERE id = ?').get(l.id) as { scan_job_id: string } | undefined; if (e && e.scan_job_id !== JOB_ID) throw new FixtureRefused('lead_id_in_use', `lead id ${l.id} belongs to another job`) }
   const ex = verifyExisting(raw, tenant, now)
   const leads = fixtureLeads(now).map(l => ({ id: l.id, case: l.case, exists: ex.present.has(l.id) }))
   // The leads trigger only accepts leads for a RUNNING job, so a job that already exists is never reopened: a partial earlier state is reported, not repaired.
   if (ex.job && leads.some(l => !l.exists)) throw new FixtureRefused('partial_fixture', 'the fixture job exists but some of its leads are missing; this tool never reopens a finished job (review by hand)')
-  return { tenant, email, job: { id: JOB_ID, exists: ex.job }, leads, expected: { scan_jobs: ex.job ? 0 : 1, leads: leads.filter(l => !l.exists).length }, mode }
+  return { tenant, job: { id: JOB_ID, exists: ex.job }, leads, expected: { scan_jobs: ex.job ? 0 : 1, leads: leads.filter(l => !l.exists).length }, mode }
 }
 export function apply(raw: Database.Database, env: Env, tenantId: string | undefined, now: number, binding?: Binding | 'unbound-test-only'): Plan & { applied: { scan_jobs: number; leads: number } } {
   if (binding !== 'unbound-test-only') checkBinding(raw, binding)
@@ -181,7 +183,8 @@ export function apply(raw: Database.Database, env: Env, tenantId: string | undef
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2), doApply = args.includes('--apply'), tenantId = args.find(a => a.startsWith('--tenant-id='))?.slice(12)
-  const env: Env = { DAZL_ENV: process.env.DAZL_ENV, DB_PATH: process.env.DB_PATH, DAZL_STAGING_REAL_GMAIL: process.env.DAZL_STAGING_REAL_GMAIL, OUTREACH_TEST_INBOX: process.env.OUTREACH_TEST_INBOX }
+  const { DAZL_ENV, DB_PATH, DAZL_STAGING_REAL_GMAIL, OUTREACH_TEST_INBOX, OUTREACH_TEST_TENANT_ID } = process.env
+  const env: Env = { DAZL_ENV, DB_PATH, DAZL_STAGING_REAL_GMAIL, OUTREACH_TEST_INBOX, OUTREACH_TEST_TENANT_ID }
   let raw: Database.Database | null = null
   try {
     checkEnvironment(env)

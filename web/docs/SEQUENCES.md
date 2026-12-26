@@ -63,6 +63,9 @@ exact match with that setting, and the same address in the tenant's test inbox l
 A missing or malformed setting blocks every recipient in the designated workspace.
 Neither another address nor another tenant qualifies, even if they edit their list.
 The list alone controls short sequence timing, never permission to bypass the gate.
+The #988 staging fixture also requires that the unique user matching
+`OUTREACH_TEST_INBOX` belong to `OUTREACH_TEST_TENANT_ID`. Changing only the
+address cannot select another workspace, and the plan does not print the inbox.
 
 The grant is rechecked at draft and send time, including after token refresh.
 Removing the env or list entry blocks outstanding consumer-recipient drafts and

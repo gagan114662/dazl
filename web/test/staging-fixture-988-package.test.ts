@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const pkg = (p: string) => readFileSync(`${root}ops/staging/fixture-988/${p}`)
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
-const PAIRS: [string, string][] = [['lib/health-smoke.mjs', 'ops/health-smoke.mjs'], ['scripts/staging-fixture-988.mts', 'web/scripts/staging-fixture-988.mts'], ['scripts/staging-fixture-988-checks.mts', 'web/scripts/staging-fixture-988-checks.mts'], ['lib/staging.ts', 'web/lib/staging.ts']]
+const PAIRS: [string, string][] = [['lib/health-smoke.mjs', 'ops/health-smoke.mjs'], ['scripts/staging-fixture-988.mts', 'web/scripts/staging-fixture-988.mts'], ['scripts/staging-fixture-988-checks.mts', 'web/scripts/staging-fixture-988-checks.mts'], ['lib/staging.ts', 'web/lib/staging.ts'], ['lib/outreach/test-inbox.ts', 'web/lib/outreach/test-inbox.ts']]
 
 test('#988 package: every shipped file is byte-identical to its reviewed source (no drift), and SHA256SUMS lists exactly them', () => {
   for (const [a, b] of PAIRS) assert.equal(sha(pkg(a)), sha(readFileSync(root + b)), `${a} == ${b}`)
@@ -20,9 +20,9 @@ test('#988 package: every shipped file is byte-identical to its reviewed source 
   for (const [f, h] of sums) assert.equal(sha(pkg(f)), h, `${f} matches SHA256SUMS`)
   assert.ok(!existsSync(`${root}ops/staging/fixture-988.sh`), 'the superseded wrapper (wrong lock, assumed git checkout) is gone')
 })
-test('#988 package: lib/staging.ts is self-contained (the package ships no web/ tree, so it must import nothing)', () => {
-  assert.doesNotMatch(pkg('lib/staging.ts').toString(), /^import /m)
-  for (const f of ['scripts/staging-fixture-988.mts', 'scripts/staging-fixture-988-checks.mts']) for (const m of pkg(f).toString().matchAll(/from '(\.[^']+)'/g)) assert.match(m[1], /^\.\/staging-fixture-988\.mts$|^\.\.\/lib\/staging\.ts$/, `${f} imports only package files`)
+test('#988 package: the copied helpers are self-contained and the scripts import only packaged files', () => {
+  for (const f of ['lib/staging.ts', 'lib/outreach/test-inbox.ts']) assert.doesNotMatch(pkg(f).toString(), /^import /m, f)
+  for (const f of ['scripts/staging-fixture-988.mts', 'scripts/staging-fixture-988-checks.mts']) for (const m of pkg(f).toString().matchAll(/from '(\.[^']+)'/g)) assert.match(m[1], /^\.\/staging-fixture-988\.mts$|^\.\.\/lib\/(?:staging|outreach\/test-inbox)\.ts$/, `${f} imports only package files`)
 })
 test('#988 package: the host script is bound to the installed layout, asserts the real service, and never writes into the release', () => {
   const s = pkg('fixture-988.sh').toString()

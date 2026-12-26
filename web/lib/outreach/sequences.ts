@@ -16,6 +16,7 @@ import { grantConsent } from './ledger.ts'
 import { recheckSendAuthority } from './send-authority.ts'
 import { clearSignalContext } from './attribution.ts'
 import { composeBody, getSettings, LIKELY_NEEDS_CLICK, testRecipientApproved, unsubToken, type Deps } from './service.ts'
+import { normalizeTestAddress } from './test-inbox.ts'
 import { assertYes, handOff, HandoffRefused, mayEmail, type Who, type Yes } from './send-gate.ts'
 import { getMasterKey } from '../secrets.ts'
 import { OPTED_OUT_SQL, optedOutParams } from './opt-out-scope.ts'
@@ -146,7 +147,7 @@ const hash = (to: string, subject: string, body: string) => createHash('sha256')
 
 // ---------- test-mode allowlist (tenant-entered, server-enforced) ----------
 export function setTestAddresses(db: Database.Database, tenantId: string, raw: string[]): string[] {
-  const list = [...new Set(raw.map(norm).filter(e => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)))].slice(0, MAX_TEST_ADDRESSES)
+  const list = [...new Set(raw.map(normalizeTestAddress).filter(e => e !== null))].slice(0, MAX_TEST_ADDRESSES)
   db.prepare('INSERT INTO sequence_settings (tenant_id, test_addresses) VALUES (?, ?) ON CONFLICT(tenant_id) DO UPDATE SET test_addresses = excluded.test_addresses').run(tenantId, JSON.stringify(list))
   return list
 }
