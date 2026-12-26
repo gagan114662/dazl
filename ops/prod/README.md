@@ -147,7 +147,7 @@ it answers.
 ```bash
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # the live port, and unit=inactive for a hand-started process
 curl -s https://dazl.ai/api/health                                 # "commit": the 40-hex sha that is live now
-# release that same commit through the prod-deploy workflow (staging first, then the switch); the installer refuses a direct run without a staging pass
+# release that same commit through the prod-deploy workflow with redeploy ticked (staging first, then the switch); the installer refuses a direct run without a staging pass
 /usr/local/lib/dazl-prod/deploy-prod.sh --status                   # live port: unit=active enabled=enabled
 ps -o user= -p "$(systemctl show -p MainPID --value 'dazl-prod@<new port>.service')"   # the app user, not root
 /usr/local/lib/dazl-prod/deploy-prod.sh --stop-port <old port>     # later: stops the hand-started process (refused while Caddy points at it)

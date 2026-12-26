@@ -196,7 +196,7 @@ Times are US Eastern unless marked Z.
   change: 19 of 152 failed runs on main, from ten tests. Each is now fixed or gone.
 - **Date:** 2026-10-28 to 2026-12-22.
 - **Rule:** wait for the event, or pass the clock in. Never raise the limit to make it pass.
-- **Enforced by (partly automated):** `.github/scripts/overload-tests.mjs` runs each changed test file three times on a machine kept busy.
+- **Enforced by (partly automated):** `.github/scripts/overload-tests.mjs` runs changed test files up to three times on a busy machine, within six minutes.
   Replayed on the old failures it caught three of the ten tests, so the reviewer looks for the rest. `web/test/helpers/until.ts` waits
   for the event.
 

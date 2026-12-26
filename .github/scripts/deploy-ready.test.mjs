@@ -10,6 +10,8 @@ const act = change => decide({ ...good, ...change }).act
 test('a commit deploys only when it is green, built, new and has a check list', () => {
   assert.equal(act({}), 'go')
   assert.equal(act({ live: sha }), 'done', 'the version already live is not a failure and deploys nothing')
+  assert.equal(act({ live: sha, redeploy: true }), 'go')
+  assert.equal(act({ live: sha, redeploy: true, green: 'failure' }), 'stop', 'asking for it again skips no other check')
   assert.equal(act({ sha: sha.slice(0, 9) }), 'stop')
   assert.equal(act({ manifest: false }), 'stop')
   assert.equal(act({ green: 'failure' }), 'stop')
@@ -58,6 +60,15 @@ test('GitHub not answering for the check list is asked again; a missing or broke
   assert.deepEqual(await run([[404, '{}']]), ['stop', 0])
   assert.deepEqual(await run([[200, 'not json']]), ['stop', 0])
   assert.deepEqual(await run([[200, '[]']]), ['stop', 0])
+})
+
+test('a live commit that is not healthy, or is asked for again, goes on to the deploy', async () => {
+  const run = async (status, redeploy) => decide(await reader({ sha, repo: 'o/r', manifest: 'x.json', token: 't', redeploy }, async url =>
+    url.endsWith('/api/health') ? Response.json({ commit: sha, ok: status === 200 }, { status }) : Response.json(url.includes('/contents/') ? [{ issue: 1 }]
+      : url.includes('/statuses') ? [{ context: 'main-green', state: 'success' }] : url.includes('/assets') ? [{ name: `prod-prebuilt-${sha}.json`, state: 'uploaded' }] : { id: 1 }))()).act
+  assert.equal(await run(200), 'done')
+  assert.equal(await run(503), 'go')
+  assert.equal(await run(200, true), 'go')
 })
 
 test('the deploy job cannot start without it', () => {

@@ -7,8 +7,8 @@
 2. **PR CI** (`web-ci.yml`, pull_request): lint plus only the tests affected by the changed files
    (`.github/scripts/affected-tests.mjs`) while a pull request is a draft, hard 20-minute budget per job. A pull request that is
    not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with
-   no label step, and runs `release-gate.yml` and `release-preflight.yml` in full. It also runs each test file it changes three times on
-   a busy machine (`.github/scripts/overload-tests.mjs`). Shared plumbing changes fall back to the full suite.
+   no label step, and runs `release-gate.yml` and `release-preflight.yml` in full. It also runs the test files it changes up to
+   three times on a busy machine, within six minutes (`.github/scripts/overload-tests.mjs`; not the backup tests). Shared plumbing changes fall back to the full suite.
    The full tier (every ready pull request, a draft with `ready-to-merge` or `quest-approved`, every merge group, and every push to main)
    uses a separate job for selected backup tests (`backup-tests`, the files in `.github/ci/backup-tests.txt`) and shards per database
    (four on SQLite, six on Postgres). Shards are a share of measured seconds
