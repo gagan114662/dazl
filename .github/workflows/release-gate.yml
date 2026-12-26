@@ -85,15 +85,27 @@ jobs:
       - name: Settings and import recovery, responsive layout, and billing refusals
         if: env.FULL_CI == 'true'
         run: node test/ui/action-request-recovery.ui.mjs
-      - name: Every /app page loads (no page/console error, no missing asset)
-        if: env.FULL_CI == 'true'
-        run: npm run test:smoke
+      # Chunk recovery spends much of its time waiting on browser timers. Its smoke servers have their own ports and databases.
+      - name: App page smoke and chunk-load recovery
+        if: env.FULL_CI == 'true' && (success() || failure())
+        env:
+          RUN_PAGE_SMOKE: ${{ success() }}
+        run: |
+          status=0
+          chunk_log="$RUNNER_TEMP/release-chunks.log"
+          npm run test:smoke:chunks > "$chunk_log" 2>&1 &
+          chunk_pid=$!
+          if [ "$RUN_PAGE_SMOKE" = true ]; then
+            npm run test:smoke || status=1
+          fi
+          wait "$chunk_pid" || status=1
+          echo '::group::Chunk-load recovery'
+          cat "$chunk_log"
+          echo '::endgroup::'
+          exit "$status"
       - name: Reconnect notice and alert rehearsal
         if: env.FULL_CI == 'true' && (success() || failure())
         run: node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs
-      - name: Chunk-load recovery
-        if: env.FULL_CI == 'true' && (success() || failure())
-        run: npm run test:smoke:chunks
       - name: Sign-in gate on every /app page
         if: env.FULL_CI == 'true' && (success() || failure())
         run: npm run test:smoke:auth
