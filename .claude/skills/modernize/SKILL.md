@@ -21,7 +21,7 @@ the PR still belongs in the product.
   the active worktree is dirty or is being used for other work.
 - Modernizing authorizes merging the base branch into the PR branch and pushing it. It does not
   authorize merging the PR, closing it, changing the base branch, or expanding scope.
-- In dazl, Instinct reviews exact head SHAs: never rebase, amend, squash or force-push (with or without a lease).
+- In dazl, reviews are of exact head SHAs: never rebase, amend, squash or force-push (with or without a lease).
   Bring the base in with a merge commit and push normally, so every earlier head stays in the branch's history.
 - Do not post a PR comment unless the user asked for one. Use the
   `leaving-pr-comments` skill for every comment posted on the user's behalf.

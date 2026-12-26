@@ -56,8 +56,9 @@ Times are US Eastern unless marked Z.
   on the issue as it is when the check runs, and anything it cannot read counts as no proof. Closing as "not planned"
   or "duplicate", or a `wontfix` / `duplicate` / `not-planned` label, is exempt. Logic and tests:
   `.github/scripts/live-check-gate.mjs`, `.github/scripts/live-check-gate.test.mjs`. Limit: the builder posts as the
-  same GitHub account as the owner, so a false PASS comment would pass this gate; the reviewer's own ledger is the
-  backstop.
+  same GitHub account as the owner, so a false PASS comment would pass this gate. The backstop is a rule, not automated: the builder
+  never posts it; the first mate, or for its own change the crewmate it hands it to, runs the live check and posts the
+  line (`AGENTS.md`, step 3).
 
 ## 4. False "fixed" / "READY" claims
 
@@ -83,8 +84,9 @@ Times are US Eastern unless marked Z.
 - **Rule:** write `Refs #N`, never `Closes` / `Fixes` / `Resolves #N`.
 - **Enforced by (automated, not required):** the `no-closing-keywords` job in `.github/workflows/acceptance-gate.yml`
   fails on any closing keyword in the PR body or commit messages, and `.github/workflows/live-check-gate.yml` reopens
-  any issue a keyword closes anyway. `main` has no branch protection or ruleset (checked 2026-11-13), so no check is
-  *required*: a red check does not block a merge by itself. Making it required is a repo-settings change for the owner.
+  any issue a keyword closes anyway. Since 2026-12-25 `main` takes only pull requests with green `full-suite` and
+  `static-quality` checks, with no bypass. This job is not one of them, so a red one does not block a merge by itself. Changing
+  which checks are required is a repo-settings change for the owner.
 
 ## 7. A new route missing from the route manifests
 

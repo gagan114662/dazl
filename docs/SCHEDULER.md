@@ -118,7 +118,7 @@ It contains no tenant id, name or error text. It is not part of `/api/ready`, so
 
 | alert | check | action |
 |---|---|---|
-| `scheduler never ran` with work waiting | Is the tick's cron or timer installed and enabled? Is `AUTOPILOT_TICK_SECRET` set in the app's env file? Without it the route is a 404. | install or enable the scheduler (docs/AUTOPILOT.md). This is an owner/Instinct production change. |
+| `scheduler never ran` with work waiting | Is the tick's cron or timer installed and enabled? Is `AUTOPILOT_TICK_SECRET` set in the app's env file? Without it the route is a 404. | install or enable the scheduler (docs/AUTOPILOT.md). Its first start runs scheduled scans (paid), sends account emails (and autopilot mail once those switches are on) and starts retention deletes, so the owner approves that first; the first mate restores one that was already running. |
 | `scheduler stale` | The cron/timer journal: does the call return 200? `last_error_class` in the health response. | fix the caller or the failing step. A 404 means the secret is missing or mismatched. |
 | `latest scheduler run failed` / `lease_lost` | The app journal for the failed tick; `last_error_class` in the health response. `lease_lost`: another process took the tick lease mid-run (two schedulers, or a run slower than the 30 min lease). | Fix the failing step, or make sure only one scheduler calls the tick. The alert clears on the next successful run. |
 | `scheduler crashed` | The app journal around `running_since`: OOM, restart or deploy. | Nothing to clean up. The next tick takes over once the lease expires (at most 30 min after the crash) at a new generation, and its run reads fresh. Unfinished sends from the dead run are handled by the claim machinery: `sending` claims older than 10 min become `uncertain` and are never resent automatically (docs/STAGING.md send-safety scenarios). Resolve those before resuming. |
@@ -133,6 +133,6 @@ A recovered run resumes safely:
 
 ## Not done here
 
-- Installing the tick's own timer and the check timer on the host: Instinct, after the owner confirms the alert destination.
+- Installing the tick's own timer and the check timer on the host: the first mate, after the owner confirms the alert destination and approves the first start.
 - Per-tenant progress for watches, monitors and index checks: they are recorded only in the run's totals today.
 - Retention of `scheduler_progress` rows for deleted tenants: tied to #359's deletion lifecycle.

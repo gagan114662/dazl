@@ -23,7 +23,7 @@ PR without authorization.
 
 Preserve Git authorship and existing co-author trailers. Credit the original
 contributors in the PR description and link the original PR when there is one.
-If Instinct squash-merges the PR, preserve human author/co-author credit in the
+If the lead agent squash-merges the PR, preserve human author/co-author credit in the
 merge commit too, using verified identities rather than guessed emails. Model
 attribution is not a substitute for contributor credit.
 
@@ -39,7 +39,7 @@ experience works. State what remains unverified.
 
 When the requested finish includes a PR, use `file-pr` to file or update it,
 then `babysit-pr` rather than stopping at creation. Use `leaving-pr-comments`
-for replies. Never merge in dazl (Instinct merges); close the original PR only when authorized. Keep model names out of the
+for replies. Never merge in dazl (the lead agent merges); close the original PR only when authorized. Keep model names out of the
 credit lines, as `file-pr` says.
 
 Report what you inherited, what you changed, how you verified it, how credit
