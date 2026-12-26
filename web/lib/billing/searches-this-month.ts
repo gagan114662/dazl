@@ -1,7 +1,7 @@
 import type { Db } from '../db/client.ts'
 import { readHasKey } from '../llm/key-store.ts'
 import { COUNTED_SCAN_SQL } from '../plans.ts'
-import { recordedJobCostUsd } from '../scan/job-cost.ts'
+import { recordedJobCostUsd, VERIFIED_SUBSCRIPTION_CHARGE_SQL } from '../scan/job-cost.ts'
 import { effectiveStatus } from '../scan/enrichment.ts'
 import { monthStartSeconds } from './pro-allowance.ts'
 import { freeSearchUse, proAllowanceFor, type LedgerRow } from './trial-budget.ts'
@@ -47,14 +47,14 @@ type JobRow = {
   id: string; created_at: number | string; status: string; error: string | null; funded_by: string | null; csv_domain: string | null; watch_id: string | null
   monitor_run: unknown; counted: unknown; attempts: number | string | null; candidates: number | string | null
   enrich_started_at: number | null; enrich_finished_at: number | null
-  spend_reserved_usd: number | string | null; spend_cap_reserved_usd: number | string | null; spend_cap_usd: number | string | null
+  spend_reserved_usd: number | string | null; spend_cap_reserved_usd: number | string | null; spend_cap_usd: number | string | null; verified_subscription: number
 }
 
 export async function searchesThisMonth(db: Db, tenantId: string, nowS = Math.floor(Date.now() / 1000), env: Record<string, string | undefined> = process.env): Promise<SearchesThisMonth> {
   const since = monthStartSeconds(nowS)
   const jobs = await db.all<JobRow>(
     `SELECT j.id, j.created_at, j.status, j.error, j.funded_by, j.csv_domain, j.watch_id, j.attempts, j.candidates, j.enrich_started_at, j.enrich_finished_at,
-            j.spend_reserved_usd, j.spend_cap_reserved_usd, j.spend_cap_usd,
+            j.spend_reserved_usd, j.spend_cap_reserved_usd, j.spend_cap_usd, ${VERIFIED_SUBSCRIPTION_CHARGE_SQL} AS verified_subscription,
             EXISTS (SELECT 1 FROM monitor_runs m WHERE m.job_id = j.id) AS monitor_run,
             CASE WHEN ${COUNTED_SCAN_SQL} THEN 1 ELSE 0 END AS counted
      FROM scan_jobs j
@@ -86,7 +86,7 @@ export async function searchesThisMonth(db: Db, tenantId: string, nowS = Math.fl
     return {
       id: j.id, at: Number(j.created_at), started,
       status: effectiveStatus({ status: j.status, enrich_started_at: num(j.enrich_started_at), enrich_finished_at: num(j.enrich_finished_at) }, nowS), error: j.error,
-      use, paid_by_dazl: trial, draws_on: !trial ? null : !pro ? 'free' : started === 'you' ? 'included' : 'free_and_included', cost_usd: recordedJobCostUsd(j.spend_reserved_usd, j.spend_cap_reserved_usd),
+      use, paid_by_dazl: trial, draws_on: !trial ? null : !pro ? 'free' : started === 'you' ? 'included' : 'free_and_included', cost_usd: recordedJobCostUsd(j.spend_reserved_usd, j.spend_cap_reserved_usd, j.verified_subscription),
       unsettled_steps: held?.n ?? 0, unsettled_usd: held?.usd ?? 0, limit_usd: limits.length ? Math.min(...limits) : null,
     }
   })

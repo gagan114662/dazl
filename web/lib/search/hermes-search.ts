@@ -4,7 +4,7 @@ import {companyOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from '../discover/public-sector-policy.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
+import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain, subscriptionEstimateUsd } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
@@ -243,14 +243,16 @@ function boundedSignal(signal: AbortSignal | undefined, ms: number) {
   const timeout = AbortSignal.timeout(ms)
   return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
-const completionRefusal=async(response:Response):Promise<string|null>=>{
-  if(response.status!==400&&response.status!==502)return null
-  try{
-    const body=await response.clone().json() as {error?:unknown}
-    if(response.status===400&&body.error==='invalid_completion')return 'invalid_completion'
-    if(response.status===502&&body.error==='completion_unavailable')return 'completion_unavailable'
+const completionRefusal = async (response: Response): Promise<{ code: string; notDispatched: boolean } | null> => {
+  if (response.status !== 400 && response.status !== 502) return null
+  try {
+    const body = await response.clone().json() as { error?: unknown; not_dispatched?: unknown }
+    if (response.status === 400 && body.error === 'invalid_completion') {
+      return { code: body.error, notDispatched: body.not_dispatched === true && Object.keys(body).length === 2 }
+    }
+    if (response.status === 502 && body.error === 'completion_unavailable') return { code: body.error, notDispatched: false }
     return null
-  }catch{return null}
+  } catch { return null }
 }
 // Only this single-field response guarantees the gateway stopped the private
 // Codex turn. A proxy timeout or an envelope carrying a refusal is ambiguous.
@@ -553,10 +555,11 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         }
         continue
       }
-      const gatewayError=await completionRefusal(response)
-      if(gatewayError){
-        // The plans route can return either code after Claude ran, without a charge receipt.
-        if (handover) throw new Error(gatewayError)
+      const refusal = await completionRefusal(response)
+      if (refusal) {
+        const gatewayError = refusal.code
+        // Both codes can follow a lost Claude receipt. Only the gateway's explicit pre-dispatch proof releases the mixed-plan hold.
+        if (handover && !refusal.notDispatched) throw new Error(gatewayError)
         const outage = research && gatewayError === 'completion_unavailable'
         if (outage) interrupt(response.status, gatewayError)
         const retry=!outage&&retryAllowed&&attempt===0
@@ -583,9 +586,9 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const raw = data.usage
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
     const codexAnswer = codex && data.model === CODEX_MODEL
-    const cost = codexAnswer ? 0 : servedCostUsd(data.model, normalized)
-    const text = data.response ?? data.text
     const subscriptionAnswer = subscription && !codexAnswer
+    const cost = codexAnswer ? 0 : subscriptionAnswer ? subscriptionEstimateUsd(data.model, normalized) : servedCostUsd(data.model, normalized)
+    const text = data.response ?? data.text
     let reply: unknown, formatError: unknown
     if (!rejected) {
       try {
@@ -602,7 +605,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
     if (subscriptionRefused) hold?.rejected(response.status)
-    const settlement = hold?.settle(charge)
+    const settlement = hold?.settle(charge, subscriptionAnswer && cost !== null ? { estimateUsd: cost, discovery: true } : undefined)
     const unknownCharge = hold && cost === null && !subscriptionRefused
     if (unknownCharge) {
       uncertainRuns.add(usage)

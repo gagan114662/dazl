@@ -554,9 +554,10 @@ def claude_code_complete(payload, *, run=None, environ=None, now=None):
     if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 32000:
         raise ClaudeFailed(502)
     usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
+    counters = ('input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
     models = list(result.get('modelUsage') or {})
     return {'response': text, 'model': models[0] if models else model,
-            'usage': {'input_tokens': int(usage.get('input_tokens') or 0), 'output_tokens': int(usage.get('output_tokens') or 0)}, 'stop_reason': 'end_turn'}
+            'usage': {key: usage[key] for key in counters if key in usage}, 'stop_reason': 'end_turn'}
 
 
 PLAN_SPENT_DEFAULT_S = 1800  # a re-check interval when a plan refuses without saying when it resets
@@ -845,7 +846,7 @@ def create_app(token, complete=None, codex=None, codex_ready=None, plans=None):
                     using_codex = True
                     call = codex
                 else:
-                    return web.json_response({'error': 'invalid_completion'}, status=400)
+                    return web.json_response({'error': 'invalid_completion', 'not_dispatched': True}, status=400)
             if semaphore.locked():
                 counts['queued'] += 1
             try:

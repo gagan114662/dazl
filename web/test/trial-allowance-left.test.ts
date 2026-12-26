@@ -5,7 +5,12 @@ import test from 'node:test'
 import type { Db } from '../lib/db/client.ts'
 import { admitTrialScan, linkTrialReservation, settleTrialReservation, trialAllowanceLeft, trialDay } from '../lib/billing/trial-budget.ts'
 import { estimateRun } from '../lib/scan/price-estimate.ts'
+import { guardProvider, SpendGuard } from '../lib/llm/spend-guard.ts'
+import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
+import { runWithScanSpend, scanCapConfig } from '../lib/scan/spend-cap.ts'
+import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { CONTRACT, costing, GATEWAY, withEnv } from './helpers/search-budget-world.ts'
 
 const NOW = 1_800_000_000
 const caps = { DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0', DAZL_TRIAL_TINYFISH_FETCH_USD: '0' }
@@ -21,6 +26,7 @@ const scan = async (db: Db, u: { id: string; email: string }, o: { status: strin
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, finished_at) VALUES (?, ?, 'b', 'i', 'l', ?, ?, ?, ?, ?)", [id, u.id, o.status, o.error, NOW, o.spent, NOW])
   await linkTrialReservation(db, u.id, a.reservation, id)
   if (o.settle) await settleTrialReservation(db, id, Number((await db.get<{ a: number }>('SELECT attempts AS a FROM scan_jobs WHERE id = ?', [id]))!.a), NOW)
+  return id
 }
 const left = (db: Db, id: string, env: Record<string, string | undefined> = caps) => trialAllowanceLeft(db, id, { env, now: NOW })
 
@@ -34,6 +40,24 @@ bothEngines('allowance left: a fresh account has all of it; settled scans count 
   const b = (await left(db, u.id))!
   assert.ok(Math.abs(b.left_usd - 0.58) < 1e-9, `0.12 recorded + 0.30 reserve for the running scan: left ${b.left_usd}`)
 })
+bothEngines('#2726 a completed subscription scan does not debit the trial allowance for its model guard', async ({ db }) => {
+  const u = await mkUser(db, 'e'.repeat(32), 'trial-user@example.com')
+  const id = await scan(db, u, { status: 'running', error: null, spent: 0, settle: false })
+  const attempt = Number((await db.get<{ attempts: number }>('SELECT attempts FROM scan_jobs WHERE id = ?', [id]))!.attempts)
+  const guard = new SpendGuard(0.3)
+  const provider = guardProvider(subscriptionProvider, guard)
+  const gateway: typeof fetch = async url => new URL(String(url)).pathname === '/health' ? Response.json(CONTRACT)
+    : Response.json({ model: CONTRACT.model, response: 'Draft copy', usage: costing(0.012) })
+  await withEnv({ HERMES_GATEWAY_URL: GATEWAY, DAZL_HERMES_GATEWAY_TOKEN: 'fixture-service-token-only', DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' },
+    () => runWithScanSpend({ db, jobId: id, tenantId: u.id, attempt, cap: scanCapConfig({}), accountLimits: null },
+      () => provider.complete!('', 'Read the search request', gateway, 600)))
+  assert.ok(guard.reservedUsd > 0)
+  await db.run("UPDATE scan_jobs SET status = 'done', spend_reserved_usd = ?, funded_by = 'trial' WHERE id = ?", [guard.reservedUsd, id])
+  await settleTrialReservation(db, id, attempt, NOW)
+  assert.deepEqual(await left(db, u.id), { left_usd: 1, total_usd: 1 })
+  assert.equal((await historyJobs(db, u.id)).find(j => j.id === id)?.spend_usd, 0)
+})
+
 bothEngines('allowance left: another account\'s trial work never counts; never below 0', async ({ db }) => {
   const u = await mkUser(db, 'b'.repeat(32), 'b@gmail.com'), v = await mkUser(db, 'c'.repeat(32), 'c@gmail.com')
   await scan(db, v, { status: 'done', error: null, spent: 0.3, settle: true })

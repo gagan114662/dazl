@@ -40,7 +40,7 @@
 // every later day's global ceiling. A read that never settles at all (the process died between admission and settle)
 // is treated as ended READ_GRACE_S after it was admitted for the day ceiling, and keeps its reserve for the account.
 // It is not one of the scan attempts.
-import { recordedJobCostUsd } from '../scan/job-cost.ts'
+import { recordedJobCostUsd, VERIFIED_SUBSCRIPTION_CHARGE_SQL } from '../scan/job-cost.ts'
 import { apiKeyAccess } from '../llm/model-access.ts'
 import { isStaging } from '../staging.ts'
 import type Database from 'better-sqlite3'
@@ -394,11 +394,11 @@ export async function trialScanAllowance(db: Db, userId: string, env: Record<str
 const SETTLED_SQL = "(j.status IN ('done', 'failed') AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)"
 const HAS_SAVED_LEADS_SQL = 'EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id)'
 const LEDGER_SQL = `SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, r.given_back_at, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd, j.spend_cap_reserved_usd,
-  CASE WHEN j.error = 'accounting_uncertain' THEN ${HAS_SAVED_LEADS_SQL} END AS has_saved_leads
+  ${VERIFIED_SUBSCRIPTION_CHARGE_SQL} AS verified_subscription, CASE WHEN j.error = 'accounting_uncertain' THEN ${HAS_SAVED_LEADS_SQL} END AS has_saved_leads
   FROM trial_reservations r LEFT JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
   WHERE r.tenant_id = ? OR r.day = ? OR (r.day < ? AND ((r.kind = 'site_read' AND COALESCE(r.settled_at, r.created_at + ${READ_GRACE_S}) >= ?)
     OR (r.kind <> 'site_read' AND (NOT COALESCE(${SETTLED_SQL}, FALSE) OR r.settled_at >= ?))))`
-export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; has_saved_leads?: boolean | 0 | 1 | null; given_back_at?: number | string | null }
+export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; verified_subscription?: number; has_saved_leads?: boolean | 0 | 1 | null; given_back_at?: number | string | null }
 const isRead = (r: LedgerRow) => r.kind === 'site_read'
 // A website read has ended once its call settled (settled_at); it then counts as the cost the provider reported (or its
 // full reserve, for a failed or unreported call). For the day ceiling only, a read that never settled counts as ended
@@ -413,7 +413,7 @@ const settled = (r: LedgerRow) => (r.status === 'done' || r.status === 'failed')
 // maximum, so a reported cost above it is real spend and later work is refused against it.
 export const reservationCost = (r: LedgerRow) => isRead(r)
   ? (readSettled(r) ? Math.max(0, Number(r.spent_usd)) : Number(r.reserve_usd))
-  : settled(r) ? Math.max(0, recordedJobCostUsd(r.spend_reserved_usd, r.spend_cap_reserved_usd) ?? Number(r.reserve_usd)) : Number(r.reserve_usd)
+  : settled(r) ? Math.max(0, recordedJobCostUsd(r.spend_reserved_usd, r.spend_cap_reserved_usd, r.verified_subscription) ?? Number(r.reserve_usd)) : Number(r.reserve_usd)
 const countsToday = (r: LedgerRow, day: number) => Number(r.day) === day
   || (Number(r.day) < day && (isRead(r) ? readEndedAt(r) >= platformDayStart(day) : (!settled(r) || Number(r.settled_at) >= platformDayStart(day))))
 // A trial attempt released before any cost: its scan failed (not cancelled: a cancelled scan may have paid for work

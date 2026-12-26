@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict'
+import test from 'node:test'
 import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
 import { inAccount, ownerGuarded } from '../lib/llm/owner-guard.ts'
 import { anthropicModel, ProviderError } from '../lib/llm/provider.ts'
 import { poolRows, sharedPool } from '../lib/llm/spend-pool.ts'
 import { guardProvider, PooledGuard, SpendGuard, SpendRefused } from '../lib/llm/spend-guard.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
-import { type Db } from '../lib/db/client.ts'
+import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { reserveScanSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, unitCostUsd } from '../lib/scan/spend-cap.ts'
+import { reapStaleJobs, STALE_RUNNING_S } from '../lib/scan/store.ts'
 import { bothEngines } from './helpers/engines.ts'
-import { CONTRACT, costing, gatewayEnv, withEnv, world } from './helpers/search-budget-world.ts'
+import { CONTRACT, costing, gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
 
 gatewayEnv()
 publicDns()
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+const { claimKeyedJob, runJob } = await import('../lib/scan/runner.ts')
 const tenant = 'a'.repeat(32), jobId = 'subscription-spend'
 const price = unitCostUsd('clay.lookup', 1, {})
 const query = 'bakery Oakville', offer = 'Office bakery catering'
@@ -45,7 +48,7 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.12]] as const
   })
 }
 
-for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 'unreadable reply', 'non-object reply'] as const) {
+for (const kind of ['missing model', 'missing usage', 'zero usage', 'unreadable envelope', 'embedded refusal', 'unreadable reply', 'non-object reply'] as const) {
   bothEngines(`#2726 subscription keeps the reserve for a ${kind}`, async ({ db }) => {
     const ctx = await scan(db)
     const stub = world({ companies: 1, onModel: call => {
@@ -53,7 +56,7 @@ for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 
       if (kind === 'unreadable envelope') return new Response('{broken')
       return Response.json({
         model: kind === 'missing model' ? undefined : CONTRACT.model,
-        usage: costing(0.12),
+        usage: kind === 'missing usage' ? undefined : kind === 'zero usage' ? { input_tokens: 0, output_tokens: 0 } : costing(0.12),
         response: kind === 'unreadable reply' ? 'not valid JSON' : kind === 'non-object reply' ? 'null' :
           kind === 'embedded refusal' ? '{"error":"refused"}' : '{"venues":[]}',
       })
@@ -69,7 +72,7 @@ for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 
         assert.equal(kept[0].actual_usd, null)
         assert.ok(kept[0].reserve_usd > 0)
         assert.ok(stub.calls.some(call => call.kind === 'buyer_venues'))
-        if (kind === 'missing model' || kind === 'unreadable envelope' || kind === 'embedded refusal') {
+        if (['missing model', 'missing usage', 'zero usage', 'unreadable envelope', 'embedded refusal'].includes(kind)) {
           const reason = kind === 'embedded refusal' ? 'provider_rejected' : 'accounting_uncertain'
           assert.equal(search.failure?.message, reason)
           assert.ok(stub.calls.every(call => call.kind === 'buyer_company_plan' || call.kind === 'buyer_venues'))
@@ -85,16 +88,18 @@ for (const kind of ['missing model', 'unreadable envelope', 'embedded refusal', 
   })
 }
 
-for (const [failure, handover, step, answer] of [
-  ['unreadable mixed-plan receipt', true, 'buyer_venues', () => new Response('{broken')],
-  ['unreadable Codex-only receipt', false, 'buyer_venues', () => new Response('{broken')],
-  ['mixed-plan completion_unavailable', true, 'buyer_research_turn', () => Response.json({ error: 'completion_unavailable' }, { status: 502 })],
-  ['mixed-plan codex_turn_timeout', true, 'buyer_research_turn', () => Response.json({ error: 'codex_turn_timeout' }, { status: 504 })],
-  ['mixed-plan invalid_completion', true, 'buyer_research_turn', () => Response.json({ error: 'invalid_completion' }, { status: 400 })],
+for (const [failure, handover, step, reply, proven] of [
+  ['unreadable mixed-plan receipt', true, 'buyer_venues', () => new Response('{broken'), false],
+  ['unreadable Codex-only receipt', false, 'buyer_venues', () => new Response('{broken'), false],
+  ['mixed-plan completion_unavailable', true, 'buyer_research_turn', () => Response.json({ error: 'completion_unavailable' }, { status: 502 }), false],
+  ['mixed-plan codex_turn_timeout', true, 'buyer_research_turn', () => Response.json({ error: 'codex_turn_timeout' }, { status: 504 }), false],
+  ['mixed-plan invalid_completion without proof', true, 'buyer_research_turn', () => Response.json({ error: 'invalid_completion' }, { status: 400 }), false],
+  ['proven mixed-plan pre-dispatch refusal', true, 'buyer_research_turn', () => Response.json({ error: 'invalid_completion', not_dispatched: true }, { status: 400 }), true],
 ] as const) {
   bothEngines(`#2726 accounts for a ${failure}`, async ({ db }) => {
     const ctx = await scan(db)
-    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === step ? answer() : undefined })
+    let replies = 0
+    const stub = world({ companies: 1, flatPlan: !handover, onModel: call => call.kind === step && replies++ === 0 ? reply() : undefined })
     const realFetch = globalThis.fetch
     globalThis.fetch = (url, init) => new URL(String(url)).pathname === '/health'
       ? Promise.resolve(Response.json({ ...CONTRACT, codex_test: true, plan_handover: handover })) : stub.fetch(url, init)
@@ -103,7 +108,7 @@ for (const [failure, handover, step, answer] of [
         withChatgptTest(tenant, () => runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 1, readPage: stub.readPage }))))
       const calls = await scanSpendCalls(db, jobId, tenant)
       const kept = calls.filter(call => call.status === 'kept')
-      if (handover) {
+      if (handover && !proven) {
         assert.deepEqual(kept.map(call => call.actual_usd), [null])
         assert.ok(kept[0].reserve_usd > 0)
         assert.equal(search.failure?.message, 'accounting_uncertain')
@@ -112,10 +117,37 @@ for (const [failure, handover, step, answer] of [
         assert.equal(kept.length, 0)
         assert.ok(calls.length && calls.every(call => call.status === 'settled' && call.actual_usd === 0))
       }
-      assert.equal(stub.calls.filter(call => call.kind === step).length, 1)
+      if (proven) assert.equal(search.stop, 'end_turn')
+      assert.equal(stub.calls.filter(call => call.kind === step).length, proven ? 2 : 1)
     } finally { globalThis.fetch = realFetch }
   })
 }
+
+test('#2726 a reclaimed search has the same remaining model room despite zero cash charges', async () => {
+  const stub = world({ companies: 1, usage: () => costing(0.12) })
+  const scan = await scanOf(stub)
+  const oldFetch = globalThis.fetch
+  globalThis.fetch = stub.fetch
+  try {
+    const { id, job, db } = scan
+    const ctx = { db: sqliteDb(db), jobId: id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig({}), accountLimits: null }
+    await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_CAP_USD_BY_USER: `${job.user_id}:0.14` }, async () => {
+      const first = await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.14, readPage: stub.readPage }))
+      assert.ok(Math.abs(first.usage.usd - 0.12) < 0.00001)
+      assert.equal(stub.calls.length, 1)
+      assert.equal(scan.row().spent, 0)
+      db.prepare('UPDATE scan_jobs SET claimed_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - STALE_RUNNING_S - 1, id)
+      reapStaleJobs(db)
+      const reclaimed = claimKeyedJob(db, id)
+      assert.ok(reclaimed)
+      assert.equal(reclaimed.attempts, 2)
+      await runJob(db, reclaimed, scan.deps)
+      assert.equal(stub.calls.length, 1, 'no new dispatch fits in the remaining model room')
+      assert.equal(scan.row().spent, 0)
+      assert.ok(scan.calls().some(call => call.status === 'refused' && call.reason === 'scan_spend_cap'))
+    })
+  } finally { globalThis.fetch = oldFetch; scan.db.close() }
+})
 
 for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const) {
   bothEngines(`#2726 a named account settles a ${mode} answer on both account windows`, async ({ db }) => {
@@ -178,11 +210,15 @@ bothEngines('#2726 a drafted refusal cannot free its reservation or admit anothe
   }))
 })
 
-bothEngines('#2726 malformed optional cache usage keeps the subscription hold', async ({ db }) => {
+for (const [label, usage] of [
+  ['malformed optional cache usage', { ...costing(0.01), cache_creation_input_tokens: '50000' }],
+  ['missing usage', undefined],
+  ['placeholder zero usage', { input_tokens: 0, output_tokens: 0 }],
+] as const) bothEngines(`#2726 ${label} keeps the subscription wording hold`, async ({ db }) => {
   const ctx = await scan(db)
   const fetchImpl: typeof fetch = async url => String(url).endsWith('/health')
     ? Response.json(CONTRACT)
-    : Response.json({ model: CONTRACT.model, response: 'Draft reply', usage: { ...costing(0.01), cache_creation_input_tokens: '50000' } })
+    : Response.json({ model: CONTRACT.model, response: 'Draft reply', usage })
   await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }, () => runWithScanSpend(ctx, async () => {
     await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600), /subscription_link_usage_unknown/)
     const [call] = await scanSpendCalls(db, jobId, tenant)

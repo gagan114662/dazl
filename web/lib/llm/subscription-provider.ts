@@ -7,7 +7,7 @@ import { markSubscriptionCompletion, SpendRefused } from './spend-guard.ts'
 import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
+import { modelCostUsd, reserveScanSpend, servedCostUsd, subscriptionEstimateUsd } from '../scan/spend-cap.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
 import { apiKeyAccess } from './model-access.ts'
 
@@ -95,8 +95,9 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   }
   const codexAnswer = codex && out.model === CODEX_MODEL
   // Price the raw receipt before filtering fields for consumers of DetailedCompletion.
-  const cost = codexAnswer ? 0 : servedCostUsd(out.model, subscription ? data.usage as CompletionUsage | undefined : out.usage)
-  if (subscription && !codexAnswer) {
+  const subscriptionAnswer = subscription && !codexAnswer
+  const cost = codexAnswer ? 0 : subscriptionAnswer ? subscriptionEstimateUsd(out.model, data.usage as CompletionUsage | undefined) : servedCostUsd(out.model, out.usage)
+  if (subscriptionAnswer) {
     if (data.refusal || data.error || out.stop === 'refusal') {
       hold?.rejected(res.status)
       await hold?.settle(null)
@@ -110,7 +111,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     }
     markSubscriptionCompletion(out, cost)
   }
-  await hold?.settle(subscription ? 0 : cost)
+  await hold?.settle(subscription ? 0 : cost, subscriptionAnswer && cost !== null ? { estimateUsd: cost } : undefined)
   return out
 }
 

@@ -1,6 +1,7 @@
 import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
+import { DISCOVERY_MODEL_REASON, SUBSCRIPTION_MODEL_REASON } from './job-cost.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
 // worst-case cost against the scan's own durable ledger row BEFORE the request is sent, and is refused (nothing is
 // sent) when the reservation would pass the scan's cap. The cap is the owner's CAD 5 per paid scan.
@@ -184,6 +185,12 @@ export function servedCostUsd(servedModel: string | null | undefined, usage: Com
   return (usage.input_tokens! * p.in + usage.output_tokens! * p.out + (usage.cache_creation_input_tokens ?? 0) * p.in * CACHE_WRITE_FACTOR + (usage.cache_read_input_tokens ?? 0) * p.in * CACHE_READ_FACTOR) / 1e6
 }
 
+// A readable model answer cannot be priced from two placeholder zero counters. Positive cache usage can price it too.
+export function subscriptionEstimateUsd(model: string | null | undefined, usage: CompletionUsage | undefined): number | null {
+  const usd = servedCostUsd(model, usage)
+  return usd !== null && Number.isFinite(usd) && usd > 0 ? usd : null
+}
+
 export interface ScanSpendCtx {
   db: DbLike
   jobId: string
@@ -277,6 +284,22 @@ const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subsc
 // Runs fn with the scan's spend context: every gated paid call inside it (awaited or not) reserves on this scan.
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
+
+// Earlier attempts' discovery estimates no longer sit in the cash balance. Read them from the settled holds instead.
+export async function priorDiscoveryModelUsd(): Promise<number> {
+  const ctx = scanSpendContext()
+  if (!ctx || ctx.attempt <= 1) return 0
+  const rows = await asDb(ctx.db).all<{ reason: string }>(`SELECT reason FROM scan_spend_calls
+    WHERE user_id = ? AND scan_job_id = ? AND attempt < ? AND kind = 'llm.anthropic'
+      AND status IN ('settled', 'kept') AND reason LIKE ?`, [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%'])
+  let total = 0
+  for (const { reason } of rows) {
+    const estimate = Number(reason.slice(DISCOVERY_MODEL_REASON.length))
+    if (!(estimate > 0 && Number.isFinite(estimate))) throw new SpendRefused('ledger_unavailable')
+    total += estimate
+  }
+  return total
+}
 // Work a scan starts that is not the scan's own spend (autopilot's outreach drafting, under its own guards) runs outside
 // the scan's context: the cap neither counts nor refuses it.
 export function outsideScanSpend<T>(fn: () => T): T { return store.exit(fn) }
@@ -332,7 +355,7 @@ export interface SpendHold {
   usd: number
   // Move the reservation to the known charge, including zero for a verified subscription answer, or keep the full
   // hold with null. Once only; a settlement that cannot be saved never releases the reservation.
-  settle(actualUsd: number | null): Promise<void>
+  settle(actualUsd: number | null, subscription?: { estimateUsd: number; discovery?: true }): Promise<void>
   // The request may have been billed and its outcome is unknown: the row stays 'reserved' and this attempt makes no further paid request.
   uncertain(): void
   // #1157: uncertain(), plus a durable mark on a FREE row (awaited). The TinyFish paths use it; see the implementation.
@@ -475,12 +498,16 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
       if (vendor && status !== 404) { const m = rejectedVendors.get(ctx) ?? new Map<'apollo' | 'pdl', number>(); if (!m.has(vendor)) m.set(vendor, status); rejectedVendors.set(ctx, m) }
       else if (!rejectedAttempts.has(ctx)) rejectedAttempts.set(ctx, status)
     },
-    async settle(actualUsd) {
+    async settle(actualUsd, subscription) {
       if (done) return
       done = true
       const actual = typeof actualUsd === 'number' && Number.isFinite(actualUsd) && actualUsd >= 0 ? actualUsd : null
+      // Persist the reason for zero and the discovery estimate atomically with the cash movement, not in a best-effort trace.
+      const receipt = kind === 'llm.anthropic' && subscription && (actual === 0 || actual === null)
+        ? (subscription.discovery ? DISCOVERY_MODEL_REASON : SUBSCRIPTION_MODEL_REASON + 'completion:') + subscription.estimateUsd : null
       const write = () => db.tx(function* (t: Tx): TxBody<void> {
-        const persisted = [actual === null ? 'kept' : 'settled', actual, now(), id, ctx.tenantId, ctx.jobId]
+        const settlement = [actual === null ? 'kept' : 'settled', actual, now()]
+        const scope = [id, ctx.tenantId, ctx.jobId]
         // A terminal native hold may become nonblocking to a different scan only after terminal expiry.
         // A delayed response from the old worker cannot settle it after that terminal transition.
         const r = nativeSearch
@@ -488,8 +515,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
                 reason = CASE WHEN substr(reason,1,12) = 'native_loop:' THEN NULL ELSE reason END
               WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved' AND attempt = ?
                 AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running'
-                  AND attempts = ? AND claimed_at IS NOT NULL)`, [...persisted, attempt, ctx.jobId, ctx.tenantId, attempt])
-          : yield* t.run("UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ? WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", persisted)
+                  AND attempts = ? AND claimed_at IS NOT NULL)`, [...settlement, ...scope, attempt, ctx.jobId, ctx.tenantId, attempt])
+          : yield* t.run("UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ?, reason = COALESCE(?, reason) WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [...settlement, receipt, ...scope])
         if (nativeSearch && r.changes !== 1) throw new SpendRefused('ownership_lost')
         // Lock order (#846 review R3): the account's pool rows BEFORE the scan_jobs row, as reserve takes them, so a settle
         // and a parallel reservation of the same scan can never wait on each other in a cycle (a Postgres deadlock).
