@@ -324,6 +324,9 @@ try {
   }, { times: 1 })
   const starts = actions.filter(a => a.path === '/api/scan').length
   const homeStart = page.getByRole('button', { name: 'Start search', exact: true })
+  await panel.waitFor({ state: 'detached' })
+  await homeStart.waitFor()
+  assert.equal(await home.inputValue(), '')
   assert.ok(await home.evaluate(field => field.validity.valueMissing))
   await homeStart.click()
   assert.equal(actions.filter(a => a.path === '/api/scan').length, starts, 'an empty request cannot start a search')
