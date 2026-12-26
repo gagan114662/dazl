@@ -1,5 +1,11 @@
-import type { CompletionUsage } from './provider.ts'
+import type { CompletionUsage, DetailedCompletion } from './provider.ts'
 import { CODEX_MODEL, onChatgptTest } from './chatgpt-test.ts'
+
+// Only the subscription transport marks verified replies. A field from a
+// provider response cannot change settlement by claiming it was free.
+const subscriptionCompletions = new WeakSet<DetailedCompletion>()
+export const markSubscriptionCompletion = (reply: DetailedCompletion): void => { subscriptionCompletions.add(reply) }
+export const isSubscriptionCompletion = (reply: DetailedCompletion): boolean => subscriptionCompletions.has(reply)
 
 // Prices are USD per million tokens from the vendor's published page, keyed by the exact model id.
 export const PRICES_USD_PER_M: Record<string, { in: number; out: number }> = {

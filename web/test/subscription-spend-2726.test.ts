@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { SpendRefused } from '../lib/llm/spend-guard.ts'
+import { inAccount, ownerGuarded } from '../lib/llm/owner-guard.ts'
+import type { Provider } from '../lib/llm/provider.ts'
+import { guardProvider, PooledGuard, SpendGuard, SpendRefused } from '../lib/llm/spend-guard.ts'
+import { sharedPool } from '../lib/llm/spend-pool.ts'
 import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
 import { reserveScanSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, unitCostUsd } from '../lib/scan/spend-cap.ts'
@@ -13,6 +16,44 @@ const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
 const tenant = 'a'.repeat(32), jobId = 'subscription-spend'
 const cap = scanCapConfig({})
 const price = unitCostUsd('clay.lookup', 1, {})
+
+bothEngines('#2726 only an authenticated subscription answer releases the named account charge', async ({ db }) => {
+  const poolRows = () => db.all<{ reserved_usd: number; reported_usd: number }>(
+    'SELECT reserved_usd, reported_usd FROM tenant_spend_pools WHERE tenant_id = ?', [tenant])
+  const usage = { input_tokens: 100, output_tokens: 20 }
+  const estimate = 0.0006
+  const fetchImpl: typeof fetch = async url => {
+    if (String(url).endsWith('/health')) return Response.json(CONTRACT)
+    assert.ok((await poolRows()).some(row => Number(row.reserved_usd) > estimate))
+    return Response.json({ model: CONTRACT.model, response: 'Fixture draft', usage })
+  }
+  const env = { DAZL_MODEL_ACCESS: undefined, DAZL_HERMES_SEARCH: '1', DAZL_RUN_MAX_USD_USERS: tenant + ':5' }
+  await withEnv(env, async () => {
+    const subscription = ownerGuarded(db, tenant, subscriptionProvider)
+    assert.equal(await subscription.complete!('', 'Fixture prompt', fetchImpl, 100), 'Fixture draft')
+    let rows = await poolRows()
+    assert.ok(rows.length > 0)
+    assert.ok(rows.every(row => Math.abs(Number(row.reserved_usd)) < 1e-8 && Number(row.reported_usd) === 0))
+
+    const model = new SpendGuard(1)
+    const cash = new PooledGuard(sharedPool(db, tenant, { day: 5 }), { trackPending: true })
+    const guarded = guardProvider(inAccount({ db, tenantId: tenant, limits: null }, subscriptionProvider),
+      [model, cash], undefined, undefined, true)
+    const result = await guarded.completeDetailed!('', 'Fixture prompt', fetchImpl, 100)
+    assert.deepEqual(result.usage, usage)
+    assert.ok(Math.abs(model.reservedUsd - estimate) < 1e-8)
+    assert.ok(Math.abs(cash.reservedUsd) < 1e-8)
+
+    const metered: Provider = {
+      research: async () => { throw new Error('unexpected research') },
+      configuredModel: () => CONTRACT.model,
+      completeDetailed: async () => ({ model: CONTRACT.model, text: 'Fixture draft', usage }),
+    }
+    await ownerGuarded(db, tenant, metered).completeDetailed!('fixture-key', 'Fixture prompt', undefined, 100)
+    rows = await poolRows()
+    assert.ok(rows.some(row => Math.abs(Number(row.reserved_usd) - estimate) < 1e-8 && Math.abs(Number(row.reported_usd) - estimate) < 1e-8))
+  })
+})
 
 for (const [mode, expected] of [['subscription', 13], ['api_key', 8]] as const) {
   bothEngines(`#2726 ${mode} admits ${expected} of the 22 lookup reservations`, async ({ db }) => {
@@ -120,12 +161,12 @@ bothEngines('#2726 a drafted refusal cannot free its reservation or admit anothe
     : Response.json({ model: CONTRACT.model, response: 'Cannot respond.', usage: costing(0.01), stop_reason: 'refusal' })
   const env = { DAZL_MODEL_ACCESS: undefined, DAZL_HERMES_SEARCH: '1' }
   await withEnv(env, () => runWithScanSpend({ db, jobId, tenantId: tenant, attempt: 1, cap, accountLimits: null }, async () => {
-    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600), /subscription_link_unreadable/)
+    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600), /subscription_link_refused/)
     const [call] = await scanSpendCalls(db, jobId, tenant)
     assert.equal(call.status, 'kept')
     assert.equal(call.actual_usd, null)
     await assert.rejects(() => reserveScanSpend('clay.lookup', () => price),
-      (error: unknown) => error instanceof SpendRefused && error.reason === 'accounting_uncertain')
+      (error: unknown) => error instanceof SpendRefused && error.reason === 'provider_rejected')
   }))
 })
 

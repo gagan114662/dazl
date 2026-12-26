@@ -4,6 +4,7 @@
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
 import { ProviderError, type CompletionUsage, type DetailedCompletion, type Provider } from './provider.ts'
 import { SpendRefused } from './spend-guard.ts'
+import { markSubscriptionCompletion } from './spend-pricing.ts'
 import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
@@ -97,7 +98,12 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   // Price the raw subscription usage before dropping invalid optional
   // token fields from the returned completion.
   const cost = codexAnswer ? 0 : servedCostUsd(out.model, subscription ? data.usage as CompletionUsage | undefined : out.usage)
-  if (subscription && !codexAnswer && (!out.text.trim() || data.refusal || data.error || out.stop === 'refusal')) {
+  if (subscription && !codexAnswer && (data.refusal || data.error || out.stop === 'refusal')) {
+    hold?.rejected(res.status)
+    await hold?.settle(null)
+    throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
+  }
+  if (subscription && !codexAnswer && !out.text.trim()) {
     const settlement = hold?.settle(null)
     hold?.uncertain()
     await settlement
@@ -107,6 +113,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   if (subscription && cost === null) hold?.uncertain()
   await settlement
   if (subscription && cost === null) throw new ProviderError('retry', 'subscription_link_usage_unknown', 'uncertain')
+  if (subscription) markSubscriptionCompletion(out)
   return out
 }
 
