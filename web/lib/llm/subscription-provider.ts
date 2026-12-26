@@ -37,6 +37,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
   let handover = false // the link takes 'plans': Claude first, ChatGPT when Claude is at its limit (ops/hermes_buyer_gateway.py plans_complete)
+  let subscription = false
   const healthUrl = new URL('/health', link.url)
   const check = async () => {
     const health = await fetchImpl(healthUrl, { headers, signal: AbortSignal.timeout(10_000) })
@@ -52,6 +53,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
       c = await check()
     }
     handover = codex && c.plan_handover === true
+    subscription = c.subscription_auth === true || (handover && c.claude_code === true)
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response, busy: string | null = null
   for (let retry = 0; ; retry++) {
@@ -73,7 +75,10 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
   }
   let data: Record<string, unknown>
-  try { data = await res.json() as Record<string, unknown> } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain') }
+  try {
+    data = await res.json() as Record<string, unknown>
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('subscription_link_unreadable')
+  } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain') }
   const u = (data.usage ?? {}) as Record<string, unknown>
   const usage = { input_tokens: num(u.input_tokens), output_tokens: num(u.output_tokens), cache_read_input_tokens: num(u.cache_read_input_tokens), cache_creation_input_tokens: num(u.cache_creation_input_tokens) }
   for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (usage[k] === undefined) delete usage[k]
@@ -83,7 +88,22 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     ...(Object.keys(usage).length ? { usage } : {}),
     ...(typeof data.stop_reason === 'string' ? { stop: data.stop_reason } : {}),
   }
-  if (hold) await hold.settle(codex && out.model === CODEX_MODEL ? 0 : servedCostUsd(out.model, out.usage))
+  if (!out.text.trim() || data.refusal || data.error || data.stop_reason === 'refusal') {
+    const settlement = hold?.settle(null)
+    hold?.uncertain()
+    await settlement
+    throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain')
+  }
+  if (hold) {
+    const cost = codex && out.model === CODEX_MODEL ? 0 : servedCostUsd(out.model, out.usage)
+    const settlement = hold.settle(subscription && cost !== null ? 0 : cost)
+    if (cost === null) {
+      hold.uncertain()
+      await settlement
+      throw new ProviderError('retry', 'subscription_link_usage_unknown', 'uncertain')
+    }
+    await settlement
+  }
   return out
 }
 
