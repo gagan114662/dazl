@@ -56,10 +56,16 @@ helper=$(GIT_ALLOW_PROTOCOL= git --no-replace-objects show "$TRUSTED_BASE:.claud
   bash -s -- FULL_COMMIT_ID [FULL_COMMIT_ID ...] <<< "$helper"
 ```
 
-If the trusted version has no helper, use individual local Git reads instead.
-The helper emits object ID, type and size in input order. Investigate any missing
-or non-commit object before relying on that ID. A local object is not proof of
-approval or of the PR's current head; still verify both from GitHub.
+If the trusted version has no helper, use this local-only fallback once per full ID:
+
+```sh
+printf '%s\n' FULL_COMMIT_ID | GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects cat-file --batch-check
+```
+
+Require one row with the requested ID, type `commit`, and its size. Git may print
+`missing` without exiting nonzero. The helper emits the same fields in input order.
+Investigate missing or non-commit objects before relying on them. A local object
+is not proof of approval or of the PR's current head; still verify both from GitHub.
 
 ## Check what changed around it
 
