@@ -85,20 +85,24 @@ jobs:
       - name: Settings and import recovery, responsive layout, and billing refusals
         if: env.FULL_CI == 'true'
         run: node test/ui/action-request-recovery.ui.mjs
-      # Chunk recovery spends much of its time waiting on browser timers. Its smoke servers have their own ports and databases.
+      # Chunk recovery spends much of its time waiting on browser timers. Each smoke server uses a disposable database.
       - name: App page smoke and chunk-load recovery
         if: env.FULL_CI == 'true' && (success() || failure())
         env:
-          RUN_PAGE_SMOKE: ${{ success() }}
+          RUN_PAGE_SMOKE: ${{ job.status == 'success' }}
         run: |
           status=0
           chunk_log="$RUNNER_TEMP/release-chunks.log"
           npm run test:smoke:chunks > "$chunk_log" 2>&1 &
           chunk_pid=$!
-          if [ "$RUN_PAGE_SMOKE" = true ]; then
-            npm run test:smoke || status=1
+          if [ "$RUN_PAGE_SMOKE" = true ] && ! npm run test:smoke; then
+            echo '::error::App page smoke failed'
+            status=1
           fi
-          wait "$chunk_pid" || status=1
+          if ! wait "$chunk_pid"; then
+            echo '::error::Chunk-load recovery failed'
+            status=1
+          fi
           echo '::group::Chunk-load recovery'
           cat "$chunk_log"
           echo '::endgroup::'
