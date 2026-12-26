@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { freshBoardPostings } from '../lib/company-first/board-postings.ts'
+import { dateBoards, freshBoardPostings, postingKey } from '../lib/company-first/board-postings.ts'
 
 const gh = (jobs: unknown[]) => async (u: string) => (u === 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' ? { status: 200, body: JSON.stringify({ jobs }), finalUrl: u } : null) as never
 const now = new Date('2026-11-21T12:00:00Z')
@@ -143,4 +143,37 @@ test('Qodo #1552: without board dating, undated ATS postings keep their order', 
   const { orderByBoardDate } = await import('../lib/company-first/board-postings.ts')
   const urls = ['https://job-boards.greenhouse.io/acme/jobs/1', 'https://a.example/1', 'https://b.example/2', 'https://c.example/3', 'https://d.example/4', 'https://e.example/5']
   assert.deepEqual(orderByBoardDate(urls, new Map(), { windowDays: 45, now }), urls)
+})
+
+const spacedBoard = 'https://jobs.ashbyhq.com/Acme%20Studio'
+const spacedPosting = spacedBoard + '/11111111-2222-4333-8444-555555555555'
+const spacedBoardApi = 'https://api.ashbyhq.com/posting-api/job-board/Acme%20Studio'
+const spacedBoardHttp = (reads: string[]) => async (url: string) => {
+  reads.push(url)
+  assert.equal(url, spacedBoardApi)
+  return {
+    status: 200,
+    finalUrl: url,
+    body: JSON.stringify({ jobs: [
+      { title: 'Sales Development Representative', isListed: true, publishedAt: '2026-11-15T10:00:00Z', jobUrl: spacedPosting },
+      { title: 'BDR', isListed: false, publishedAt: '2026-11-19T10:00:00Z', jobUrl: spacedBoard + '/22222222-2222-4333-8444-555555555555' },
+    ] }),
+  } as never
+}
+
+test('#2738 discovers a listed role on the spaced Ashby board from the board root', async () => {
+  const reads: string[] = []
+  const options = { terms: ['sales', 'bdr'], windowDays: 45, now, http: spacedBoardHttp(reads) }
+  assert.deepEqual(await freshBoardPostings([spacedBoard], options), [spacedPosting])
+  assert.deepEqual(reads, [spacedBoardApi])
+})
+
+test('#2738 dates the exact candidate, deduplicating raw and encoded board spelling', async () => {
+  const reads: string[] = [], dates = new Map<string, string>(), titles = new Map<string, string>()
+  const rawPosting = spacedPosting.replace('%20', ' ')
+  const report = await dateBoards([spacedPosting + '/application', rawPosting], { http: spacedBoardHttp(reads), deadlineMs: 8_000, dates, titles })
+  assert.deepEqual(report, { boards: 1, read: 1, failed: 0, cause: 'none' })
+  assert.deepEqual(reads, [spacedBoardApi])
+  assert.equal(dates.get(postingKey(rawPosting)!), '2026-11-15')
+  assert.equal(titles.get(postingKey(rawPosting)!), 'Sales Development Representative')
 })

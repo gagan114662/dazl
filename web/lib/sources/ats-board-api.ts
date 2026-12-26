@@ -2,6 +2,7 @@
 // posting day and location. Used by the company-first board postings (lib/company-first/board-postings.ts) and the runner's board
 // detection. Moved here from the deleted research engine (lib/research/sources/ats-boards.ts, #1393); behaviour unchanged.
 import { isRecord } from './types.ts'
+import { ashbyBoardName, ashbyBoardPath, atsPostingRef } from './ats-posting.ts'
 
 export type Ats = 'greenhouse' | 'lever' | 'ashby'
 export interface Board { ats: Ats; token: string; host?: 'eu' }
@@ -17,7 +18,16 @@ export function boardOf(raw: string): Board | null {
     return t ? { ats: 'greenhouse', token: t } : null
   }
   if (h === 'jobs.lever.co' || h === 'jobs.eu.lever.co') { const t = tok(seg[0]); return t ? { ats: 'lever', token: t, ...(h.includes('.eu.') ? { host: 'eu' as const } : {}) } : null }
-  if (h === 'jobs.ashbyhq.com') { const t = tok(seg[0]); return t ? { ats: 'ashby', token: t } : null }
+  if (h === 'jobs.ashbyhq.com') {
+    if (u.username || u.password || u.port) return null
+    const path = ashbyBoardPath(raw)
+    if (!path) return null
+    const segment = path.split('/')[1]
+    const plain = tok(segment)
+    if (plain) return { ats: 'ashby', token: plain }
+    const token = /^\/[^/]+\/?$/.test(path) ? ashbyBoardName(segment) : atsPostingRef(raw)?.org
+    return token ? { ats: 'ashby', token } : null
+  }
   return null
 }
 

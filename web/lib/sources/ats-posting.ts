@@ -16,6 +16,19 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export type AtsKind = 'ashby' | 'greenhouse' | 'lever'
 export interface AtsPostingRef { kind: AtsKind; org: string; id: string }
 
+// Read the path before URL normalizes dot segments, controls or backslashes.
+export function ashbyBoardPath(raw: string): string | null {
+  const path = /^https:\/\/[^/?#\\]+(\/[^?#]*)/i.exec(raw.trim())?.[1]
+  if (!path || /[\x00-\x1f\x7f\\]/.test(path) || path.includes('//')) return null
+  if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(path)) return null
+  return path
+}
+
+export function ashbyBoardName(segment: string): string | null {
+  const name = segment.replace(/%20/g, ' ')
+  return name.length <= 64 && ASHBY_BOARD_NAME.test(name) ? name : null
+}
+
 // The posting a URL names, or null. Only the documented posting shapes:
 //   https://jobs.ashbyhq.com/{org}/{uuid}[/application]
 //   https://boards.greenhouse.io/{org}/jobs/{number}, https://job-boards.greenhouse.io/{org}/jobs/{number}
@@ -28,13 +41,12 @@ export function atsPostingRef(raw: string): AtsPostingRef | null {
   if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null
   const host = u.hostname.toLowerCase(), parts = u.pathname.split('/').filter(Boolean)
   if (host === 'jobs.ashbyhq.com') {
-    // Check the original path, before URL normalizes dot segments or backslashes.
-    const original = /^https:\/\/[^/?#\\]+(\/[^?#]*)/i.exec(raw.trim())?.[1]
-    if (!original || /[\x00-\x1f\x7f\\]/.test(original)) return null
+    const original = ashbyBoardPath(raw)
+    if (!original) return null
     const posting = /^\/([^/]+)\/([^/]+)(?:\/application)?\/?$/.exec(original)
     if (!posting || !UUID.test(posting[2])) return null
-    const org = posting[1].replace(/%20/g, ' ')
-    if (org.length > 64 || !ASHBY_BOARD_NAME.test(org)) return null
+    const org = ashbyBoardName(posting[1])
+    if (!org) return null
     return { kind: 'ashby', org, id: posting[2].toLowerCase() }
   }
   if (/^(?:boards|job-boards)\.greenhouse\.io$/.test(host) && parts.length === 3 && parts[1] === 'jobs' && TOKEN.test(parts[0]) && /^\d{1,15}$/.test(parts[2])) return { kind: 'greenhouse', org: parts[0], id: parts[2] }
@@ -50,13 +62,17 @@ export function atsPublisherRef(raw: string): Pick<AtsPostingRef, 'kind' | 'org'
   let url: URL
   try { url = new URL(raw) } catch { return null }
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return null
+  if (url.hostname === 'jobs.ashbyhq.com') {
+    const match = /^\/([^/]+)\/?$/.exec(ashbyBoardPath(raw) ?? '')
+    const org = match && ashbyBoardName(match[1])
+    return org ? { kind: 'ashby', org } : null
+  }
   const match = /^\/([^/]+)\/?$/.exec(url.pathname)
   if (!match || !TOKEN.test(match[1])) return null
   const org = match[1]
   switch (url.hostname) {
     case 'boards.greenhouse.io':
     case 'job-boards.greenhouse.io': return { kind: 'greenhouse', org }
-    case 'jobs.ashbyhq.com': return { kind: 'ashby', org }
     case 'jobs.lever.co': return { kind: 'lever', org }
     default: return null
   }

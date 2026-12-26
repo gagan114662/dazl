@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { boardApi, boardOf, boardRoles, type Board } from '../lib/sources/ats-board-api.ts'
+import { atsPublisherRef } from '../lib/sources/ats-posting.ts'
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/research-ats-boards.json', import.meta.url), 'utf8')) as Record<'greenhouse' | 'ashby' | 'lever', { token: string; body: unknown }> & { lever_city: string }
 const GH: Board = { ats: 'greenhouse', token: 'tenstorrent' }, AB: Board = { ats: 'ashby', token: 'expressable' }, LV: Board = { ats: 'lever', token: 'palantir' }
@@ -27,4 +28,16 @@ test("each board's own posting day and location, on real boards", () => {
   assert.ok([...gh, ...ab, ...lv].every(r => /^\d{4}-\d{2}-\d{2}$/.test(r.posted) && /^https:\/\//.test(r.url)))
   assert.equal(boardRoles(LV, { ok: false, error: 'rate limited' }), null, 'a 200 without the board shape is unreadable, not empty')
   assert.equal(boardRoles(GH, { error: 'x' }), null)
+})
+
+test('#2738 recognizes a spaced Ashby publisher without accepting malformed paths', () => {
+  const root = 'https://jobs.ashbyhq.com/Acme%20Studio'
+  assert.deepEqual(atsPublisherRef(root), { kind: 'ashby', org: 'Acme Studio' })
+  for (const bad of [
+    root.replace('%20', '%2F'), root.replace('%20', '%2520'), root.replace('%20', '%09'),
+    root.replace('Acme', 'Other/%2e%2e/Acme'), root.replace('Acme', '/Acme'),
+  ]) {
+    assert.equal(boardOf(bad), null, bad)
+    assert.equal(atsPublisherRef(bad), null, bad)
+  }
 })
