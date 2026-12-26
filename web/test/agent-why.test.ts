@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { agentReport, causeOf, pullsOf, redChecks, seenOf, tasksOf, type Agents, type PullRequest } from '../lib/evals/agent-why.ts'
+import { agentReport, causeOf, MISTAKES, pullsOf, redChecks, repeatedMistakes, seenOf, tasksOf, type Agents, type PullRequest, type ToolError } from '../lib/evals/agent-why.ts'
 import type { SpanRow } from '../lib/evals/why.ts'
 
 const NOW = Date.parse('2026-12-25T20:00:00Z'), MIN = 60_000, HOUR = 60
@@ -17,19 +17,54 @@ const pr = (number: number, o: Partial<PullRequest> = {}): [number, PullRequest]
 // DAZL-99 is another task that moved five minutes ago, so the records themselves are fresh
 const ACTIVE: [string, number] = ['DAZL-99', NOW - 5 * MIN]
 const quiet = (...ids: string[]) => new Map([ACTIVE, ...ids.map((id): [string, number] => [id, NOW - 90 * MIN])])
-const report = (o: Partial<Agents>) => agentReport({ events: [], recent: [], errors: new Map(), seen: new Map([ACTIVE]), pulls: new Map(), waiting: new Set(), now: NOW, hours: 48, project: 'DAZL', ...o })
+const report = (o: Partial<Agents>) => agentReport({ events: [], recent: [], errors: [], seen: new Map([ACTIVE]), pulls: new Map(), waiting: new Set(), now: NOW, hours: 48, project: 'DAZL', ...o })
+const mistake = (text: string) => text.split('\n').at(-2)!
 const next = (text: string) => text.split('\n').at(-1)!
 const line = (text: string, what: string) => text.split('\n').find(l => l.includes(what))?.trim()
+
+const failed = (run: string, name: string, output: string, minutesAgo: number): ToolError => ({ run, name, output, at: NOW - minutesAgo * MIN })
+const NO_TOOL = '<tool_use_error>Error: No such tool available: infinitary-task-axi</tool_use_error>'
+const after = (day: string, hours: number) => Date.parse(day) + hours * 3_600_000
+
+// The loop ran four times and fixed nothing: unfinished work always came first, and there is always some.
+test('a repeated mistake gets its own step, whatever work is unfinished', () => {
+  const text = report({ pulls: new Map([pr(12, { open: true })]), errors: ['a1', 'b2', 'c3'].map(run => failed(run, 'tool Bash', 'Exit code 1\nschema 7 not found in /tmp/x1', 30)) })
+  assert.match(next(text), /Find out who owns #12/)
+  assert.match(mistake(text), /^Mistake to fix: Read an error nobody has named yet \(tool Bash, last in a1\)\. .* was made in 3 tasks\.$/)
+  assert.match(text, /A report is not an end/)
+  assert.doesNotMatch(text, /schema|\/tmp/, 'the output is compared, never printed')
+  assert.equal(mistake(report({})), 'Mistake to fix: none was repeated.')
+})
+
+test('the real errors of December 25 and 26 are recognised by name', () => {
+  const real = [['tool infinitary-task-axi', NO_TOOL], ['tool Agent', "Agent type 'reviewer-sonnet' not found. Available agents: claude, Explore"],
+    ['tool Bash', 'Exit code 1\nnone of the git remotes configured for this repository point to a known GitHub host. To tell gh'], ['tool Bash', 'Exit code 1\nTrajectDB could not be read (HTTP 401).']]
+  real.forEach(([name, output], i) => assert.equal(MISTAKES.findIndex(m => m.seen(failed('a', name, output, 1))), i))
+})
+
+test('a fix on its way is not asked for twice; a mistake seen after its day came back and is first, even once', () => {
+  const day = MISTAKES[0].zeroFrom!, errors = (now: number, ...hoursAgo: number[]) => hoursAgo.map((h, i) => ({ run: `r${i}`, name: 'tool infinitary-task-axi', output: NO_TOOL, at: now - h * 3_600_000 }))
+  const other = (now: number) => ['x', 'y', 'z'].map(run => ({ run, name: 'tool Bash', output: 'Exit code 2\nno such option', at: now - 3_600_000 }))
+  const before = after(day, -1), then = after(day, 10)
+  assert.deepEqual(repeatedMistakes([...errors(before, 2, 3), ...other(before)], before).map(m => [m.waiting, m.back, m.tasks]), [[false, false, 3], [true, false, 2]])
+  assert.deepEqual(repeatedMistakes([...errors(then, 2, 20, 30), ...other(then)], then).map(m => [m.back, m.calls]), [[true, 1], [false, 3]], 'calls from before the day do not count')
+  assert.deepEqual(repeatedMistakes(errors(then, 20, 30), then), [], 'a fix that worked leaves the page')
+})
+
+test('a call the app or the owner stopped, and an error of one task, are not repeated mistakes', () => {
+  const stopped = ["The user doesn't want to proceed with this tool use.", 'PreToolUse:Bash hook error: Infinitary stopped this turn at a safe point']
+  assert.deepEqual(repeatedMistakes([...stopped.flatMap(o => ['a', 'b'].map(run => failed(run, 'tool Bash', o, 5))), ...['a', 'b'].map(run => failed(run, 'tool Bash', 'Exit code 1\nAGENTS.md', 5)), failed('a', 'tool Bash', 'Exit code 1\nfatal error: x', 5), failed('a', 'tool Bash', 'Exit code 1\nfatal error: x', 6)], NOW), [])
+})
 
 test('merged work that is not live comes first, however old its task, but not while a deploy may still be running', () => {
   const pulls = new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'aaa' }), pr(11, { open: true })])
   const events = [opened('DAZL-1', 10, 200), opened('DAZL-2', 11, 200)], seen = quiet('DAZL-1', 'DAZL-2')
   const text = report({ events, pulls, waiting: new Set(['aaa']), seen })
   assert.equal(line(text, 'not live'), '1  merged over 60 min ago, not live: DAZL-1 (#10)')
-  assert.match(next(text), /Ask the release owner whether these merged changes require deployment.*DAZL-1 \(#10\)/)
+  assert.match(next(text), /Ask the lead agent whether these merged changes require deployment.*DAZL-1 \(#10\)/)
   // no agent row at all: GitHub and the live site are enough to know this one
   const alone = report({ pulls, waiting: new Set(['aaa']), seen: new Map() })
-  assert.match(next(alone), /Ask the release owner.*deployment: #10\./)
+  assert.match(next(alone), /Ask the lead agent.*deployment: #10\./)
   const fresh = report({ events, pulls: new Map([pr(10, { mergedAt: NOW - 10 * MIN, mergeCommit: 'aaa' }), pr(11, { open: true })]), waiting: new Set(['aaa']), seen })
   assert.equal(line(fresh, 'not live'), '0  merged over 60 min ago, not live')
   assert.match(next(fresh), /Get DAZL-2 \(#11\) ready/)
@@ -38,7 +73,7 @@ test('merged work that is not live comes first, however old its task, but not wh
 
 test('an open PR nobody works on is named; one still worked on is left alone, however long ago it was opened', () => {
   const events = [ev('DAZL-3', 'dispatched', 80 * HOUR), opened('DAZL-3', 12, 72 * HOUR)], pulls = new Map([pr(12, { open: true })])
-  assert.match(next(report({ events, pulls, seen: quiet('DAZL-3') })), /Get DAZL-3 \(#12\) ready and hand it to Instinct.*Start nothing new/)
+  assert.match(next(report({ events, pulls, seen: quiet('DAZL-3') })), /Get DAZL-3 \(#12\) ready and hand it to the lead agent.*Start nothing new/)
   assert.match(next(report({ events, pulls, seen: new Map([['DAZL-3', NOW - 2 * MIN]]) })), /No lost work/)
   const failed = report({ events, pulls, recent: [red('DAZL-3', 12, 'h1', 150, 'static-quality')], seen: quiet('DAZL-3') })
   assert.match(next(failed), /A check failed on DAZL-3 \(#12\) \(static-quality\)/)
@@ -54,13 +89,13 @@ test('an open PR with no task on record is asked about once it is quiet, never c
 test('work on main that is not live and matches no PR is said, not counted as none', () => {
   const text = report({ waiting: new Set(['zzz']), pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'aaa' })]) })
   assert.match(text, /1 commit.*on main are not live and do not match a known merge SHA/)
-  assert.match(next(text), /Ask the release owner whether the 1 unmatched commit/)
+  assert.match(next(text), /Ask the lead agent whether the 1 unmatched commit/)
 })
 
 test('release triage keeps unmatched commits visible beside a known merge and leaves deployment to the owner', () => {
   const text = report({ waiting: new Set(['known-sha', 'other-sha']), pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'known-sha' })]) })
   assert.match(text, /1 commit.*on main.*do not match.*known merge/)
-  assert.match(next(text), /release owner.*whether.*deployment/)
+  assert.match(next(text), /lead agent.*whether.*deployment/)
   assert.doesNotMatch(next(text), /to deploy/)
 })
 
@@ -121,22 +156,22 @@ test('every PR of a task is judged, and one PR of two tasks is judged once', () 
 test('a check is counted once per PR version, however often it was polled, and pending checks are not failures', () => {
   const rows = [red('DAZL-1', 12, 'h1', 50, 'static-quality', 'web-ci (run 1)'), red('DAZL-1', 12, 'h1', 49, 'static-quality', 'web-ci (run 1)'), red('DAZL-1', 12, 'h2', 30, 'static-quality', 'web-ci (run 2)')]
   assert.deepEqual([...redChecks(rows, 'DAZL').byCheck], [['static-quality', 2], ['web-ci', 2]])
-  assert.match(next(report({ recent: rows })), /Find why static-quality failed on 2 PR versions/)
+  assert.match(mistake(report({ recent: rows })), /Find why static-quality failed on 2 PR versions/)
 })
 
 test('#2712 review: a recurring public test-postgres failure keeps its label and next action', () => {
   const text = report({ recent: [red('DAZL-1', 19, 'head-a', 10, 'test-postgres (run 100)'), red('DAZL-1', 19, 'head-b', 11, 'test-postgres (run 101)')] })
   assert.equal(line(text, 'test-postgres'), '2  test-postgres')
-  assert.match(next(text), /Find why test-postgres failed on 2 PR versions/)
+  assert.match(mistake(text), /Find why test-postgres failed on 2 PR versions/)
 })
 
 test('unrecognized trace labels are grouped without reading out their text', () => {
   const recent = [red('DAZL-1', 12, 'h1', 50, 'static-quality', 'fixture-internal-check-label'), red('DAZL-1', 12, 'h2', 40, 'fixture-internal-check-two')]
-  const text = report({ recent, errors: new Map([['tool Bash', 1], ['fixture-internal-tool-label', 2], ['fixture-internal-tool-two', 3]]) })
+  const text = report({ recent, errors: [['tool Bash', 1], ['fixture-internal-tool-label', 2], ['fixture-internal-tool-two', 3]].flatMap(([name, n]) => Array.from({ length: n as number }, () => failed('a', name as string, 'x', 5))) })
   assert.doesNotMatch(text, /fixture-internal/)
   assert.match(text, /2 {2}other check/)
   assert.match(text, /5 {2}other tool/)
-  assert.doesNotMatch(next(text), /Find why other check/)
+  assert.doesNotMatch(mistake(text), /Find why other check/)
 })
 
 test('a failure prints a fixed label only, whatever its message holds', () => {
@@ -148,9 +183,9 @@ test('a failure prints a fixed label only, whatever its message holds', () => {
   for (const other of ['logging failed', 'prompt is too long: 9 tokens', 'no such file token.json']) assert.match(causeOf(other), /^another cause/)
   assert.equal(causeOf('expired token'), 'sign-in or key refused')
   // two unlike failures are not one cause to fix
-  assert.doesNotMatch(next(report({ recent: ['schema mismatch', 'patch did not apply'].map((error, i) => ev(`DAZL-${i}`, 'failed', 9, { error })) })), /stopped 2 tasks/)
+  assert.doesNotMatch(mistake(report({ recent: ['schema mismatch', 'patch did not apply'].map((error, i) => ev(`DAZL-${i}`, 'failed', 9, { error })) })), /stopped 2 tasks/)
   const twice = ['DAZL-7', 'DAZL-7', 'DAZL-8'].map(id => ev(id, 'failed', 90, { error: 'usage limit' }))
-  assert.match(next(report({ recent: twice })), /"usage limit reached", which stopped 2 tasks/)
+  assert.match(mistake(report({ recent: twice })), /"usage limit reached", which stopped 2 tasks/)
 })
 
 test('what could not be read is unknown and never leads to new work', () => {
@@ -210,7 +245,7 @@ async function run(args: string[], o: { github?: number; endless?: boolean; miss
       // like the store, only rows of the names the query asks for come back; DAZL-2 is a task the host closed after it failed
       const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
       res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ name: e.name, start_time: last, run: e.run, input: e.input }))
-        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
+        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : query.includes("'ERROR'") ? Array.from({ length: 4 }, (_, i) => ({ name: 'tool Bash', start_time: last, run: `5ade5d7${i % 2}`, output: 'Exit code 1\nnone of the git remotes configured for this repository point to a known GitHub host. fixture-private-output' })) : [] }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -238,7 +273,7 @@ test('trace read failures expose no response content or connection details', asy
 test('npm run why -- --agents finds an unreleased merge on the second closed PR page', async () => {
   const r = await run(['--agents'], { closed: 'two-pages' })
   assert.equal(r.code, 0, r.out)
-  assert.match(r.out, /Next: Ask the release owner.*deployment.*DAZL-1 \(#10\)/)
+  assert.match(r.out, /Next: Ask the lead agent.*deployment.*DAZL-1 \(#10\)/)
 })
 
 test('#2712 review: npm run why -- --agents reports unknown for a quiet open PR without a number', async () => {
@@ -264,9 +299,11 @@ test('npm run why -- --agents prints the page and only reads', async () => {
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /Agents: DAZL, last 48 h/)
   assert.match(r.out, /4 {2}tool Bash/)
-  assert.match(r.out, /Next: Ask the release owner.*deployment.*DAZL-1 \(#10\)/)
+  assert.match(r.out, /4 {4}2 {2}\S+ (?:min|h) ago {2}gh run without naming the repository/)
+  assert.doesNotMatch(r.out, /fixture-private-output/)
+  assert.match(r.out, /Next: Ask the lead agent.*deployment.*DAZL-1 \(#10\)/)
   assert.match(r.out, /\n {4}0 {2}started, no PR and no ending/)
-  assert.ok(r.asked.length === 4 && r.asked.every(q => q.startsWith('SELECT ') && q.includes("LIKE 'DAZL-%'")))
+  assert.ok(r.asked.length === 4 && r.asked.every(q => q.startsWith('SELECT ') && (q.includes("LIKE 'DAZL-%'") || q.includes("status = 'ERROR'"))))
   assert.ok(r.asked.slice(0, 2).every(q => q.startsWith('SELECT name, start_time, attributes.run AS run, attributes.input AS input FROM spans')))
   assert.ok(r.tokens.length > 0 && r.tokens.every(t => t === undefined), 'the token goes to GitHub only')
   assert.match((await run(['--agents'], { endless: true })).out, /GitHub could not be read in full/)

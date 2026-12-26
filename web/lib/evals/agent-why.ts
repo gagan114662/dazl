@@ -1,6 +1,7 @@
-// `npm run why -- --agents`: where the agents that build dazl lose work, so a lost piece of work is picked up instead of forgotten.
+// `npm run why -- --agents`: where the agents that build dazl lose work and which mistakes they repeat. It ends with two steps, one of
+// each, because a page that puts one first never reaches the other: there is always some unfinished work.
 // Read from the agent rows in TrajectDB (one row per event of a task) and from the pull requests on GitHub. Counts, task ids, pull
-// request numbers and check names only: an agent's messages and tool output are never read. What could not be read is said, never 0.
+// request numbers and check names only: a failed call's output is matched against the list below and never printed. What could not be read is said, never 0.
 import { attributesOf, timeOf, type SpanRow } from './why.ts'
 
 export interface PullRequest {
@@ -10,7 +11,9 @@ export interface Agents {
   /** how tasks started, opened pull requests and ended, over a long fixed period, so forgotten work is still found */
   events: readonly SpanRow[]
   /** failures, stops and red check rows of the last `hours` */
-  recent: readonly SpanRow[]; errors: ReadonlyMap<string, number>
+  recent: readonly SpanRow[]
+  /** every tool call that returned an error in the last `hours`, from every session: a session's own rows carry its id, not the task's */
+  errors: readonly ToolError[]
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
   /** null map: GitHub could not be read in full; null entry: an open PR has no usable number */
@@ -19,6 +22,7 @@ export interface Agents {
   waiting: ReadonlySet<string> | null
   now: number; hours: number; project: string
 }
+export interface ToolError { name: string; run: string; at: number; output: string }
 interface Task { id: string; started: boolean; ended: boolean; prs: Set<number>; currentPrs: Set<number> }
 
 export const QUIET_MIN = 60, LONG_DAYS = 30
@@ -47,6 +51,51 @@ const checkLabel = (raw: string) => {
   const name = raw.replace(/ \(run \d+\)$/, '')
   return PUBLIC_CHECKS.has(name) || /^(?:sqlite|postgres)-shard \([1-6]\)$/.test(name) ? name : OTHER_CHECK
 }
+// Mistakes seen in more than one task. `rule` says what an agent does instead; `zeroFrom` is the day by which the fix has reached every
+// agent. From then on one more call means the fix did not work. To fix a mistake: change what lets it happen (a rule in AGENTS.md, a
+// skill, a script), then set zeroFrom here in the same pull request. Never delete a line: that hides a mistake that comes back.
+interface Mistake { what: string; seen: (e: ToolError) => boolean; zeroFrom?: string }
+export const MISTAKES: readonly Mistake[] = [
+  { what: 'an infinitary-…-axi command called as a tool instead of in the shell', seen: e => /No such tool available: infinitary-/.test(e.output), zeroFrom: '2026-12-28' },
+  { what: 'a reviewer-… agent asked for in a session that does not have it', seen: e => /^Agent type 'reviewer-\w+' not found/.test(e.output), zeroFrom: '2026-12-28' },
+  { what: 'gh run without naming the repository', seen: e => /none of the git remotes configured for this repository point to a known GitHub host/.test(e.output), zeroFrom: '2026-12-28' },
+  { what: 'npm run why without the trace key', seen: e => /TrajectDB could not be read \(HTTP 40[13]\)/.test(e.output), zeroFrom: '2026-12-28' },
+]
+// The app or the owner stopped the call: nobody's mistake.
+const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToolUse:\w+ hook error: Infinitary stopped|Request interrupted)/
+// Errors that no line above names are told apart by the line that says what went wrong, without its numbers, ids and paths. That line is
+// compared, never printed. A shell command that only ended with a status (grep found nothing) says no such thing and is left out.
+const SAYS_ERROR = /error|cannot|can't|not found|no such|denied|refused|failed|unknown|invalid/i
+const shapeOf = (e: ToolError): string | null => {
+  const said = /^Exit code \d+/.test(e.output) ? e.output.split('\n').slice(1).filter(l => SAYS_ERROR.test(l)).at(-1) : e.output.split('\n')[0]
+  return said ? `${e.name} ${said.trim().replace(/[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, '#').slice(0, 120)}` : null
+}
+const safeRun = (run: string) => /^[\w-]{1,40}$/.test(run) ? run : 'a task without an id'
+
+interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean }
+/** Mistakes made in at least two tasks, or at all once their fix should have worked. The ones that came back are first, then by tasks. */
+export function repeatedMistakes(errors: readonly ToolError[], now: number): Repeated[] {
+  const groups = new Map<string, { mistake?: Mistake; rows: ToolError[] }>()
+  for (const e of errors) {
+    if (STOPPED.test(e.output)) continue
+    const mistake = MISTAKES.find(m => m.seen(e)), key = mistake?.what ?? shapeOf(e)
+    if (!key) continue
+    if (!groups.has(key)) groups.set(key, { mistake, rows: [] })
+    groups.get(key)!.rows.push(e)
+  }
+  const out: Repeated[] = []
+  for (const { mistake, rows } of groups.values()) {
+    const zero = mistake?.zeroFrom ? Date.parse(mistake.zeroFrom) : null, fixed = zero !== null && now >= zero
+    const kept = fixed ? rows.filter(e => e.at >= zero) : rows, tasks = new Set(kept.map(e => e.run)).size
+    if (!kept.length || (!fixed && tasks < 2)) continue
+    const newest = kept.reduce((a, b) => b.at > a.at ? b : a)
+    out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake,
+      text: mistake?.what ?? `an error nobody has named yet (${PUBLIC_TOOLS.has(newest.name) ? newest.name : OTHER_TOOL}, last in ${safeRun(newest.run)})` })
+  }
+  const rank = (r: Repeated) => r.back ? 0 : r.waiting ? 2 : 1
+  return out.sort((a, b) => rank(a) - rank(b) || b.tasks - a.tasks || b.calls - a.calls || a.text.localeCompare(b.text))
+}
+
 const publicToolCounts = (errors: ReadonlyMap<string, number>): [string, number][] => {
   const totals = new Map<string, number>()
   for (const [raw, count] of errors) {
@@ -162,29 +211,39 @@ export function agentReport(d: Agents): string {
   }
   table('Why tasks failed (tasks per cause):', [...causes].map(([k, v]) => [k, v.size]))
   table('Checks that failed most (different PR versions each failed on):', [...red.byCheck])
-  table('Tools that returned an error (calls):', publicToolCounts(d.errors))
+  table('Tools that returned an error (calls):', publicToolCounts(d.errors.reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
+  const mistakes = repeatedMistakes(d.errors, d.now)
+  if (mistakes.length) {
+    lines.push('', 'Mistakes agents repeat (calls, tasks, last seen):')
+    for (const m of mistakes.slice(0, 6)) lines.push(`  ${String(m.calls).padStart(3)}  ${String(m.tasks).padStart(3)}  ${ago((d.now - m.last) / MIN)} ago  ${m.text}${m.back ? ': CAME BACK after its fix' : m.waiting ? ': a fix is on its way to the agents' : ''}`)
+  }
   if (stops.size) lines.push('', `Tasks stopped or redirected while they ran: ${stops.size}`)
 
   const topCause = [...causes].filter(([k, v]) => v.size > 1 && k !== NO_CAUSE && k !== OTHER_CAUSE).sort((a, b) => b[1].size - a[1].size)[0]
   const topCheck = [...red.byCheck].filter(([label, n]) => label !== OTHER_CHECK && n > 1).sort((a, b) => b[1] - a[1])[0]
-  // One thing at a time, and finish before starting. Only Instinct reviews, merges and deploys (docs/PROCESS.md), so those steps are handed over.
-  const step = waitingOpen.length ? `Get ${name(waitingOpen[0])} ready and hand it to Instinct for review, or say why it should not ship. Start nothing new before that.`
-    : redOpen.length ? `A check failed on ${name(redOpen[0])} (${listed(red.heads.get(redOpen[0].number)!.checks)}). Fix it if it still fails, then hand the PR to Instinct for review. Start nothing new before that.`
+  // Finish before starting. The lead agent starts reviews, merges and deploys (AGENTS.md), so those steps are handed over.
+  const step = waitingOpen.length ? `Get ${name(waitingOpen[0])} ready and hand it to the lead agent for review, or say why it should not ship. Start nothing new before that.`
+    : redOpen.length ? `A check failed on ${name(redOpen[0])} (${listed(red.heads.get(redOpen[0].number)!.checks)}). Fix it if it still fails, then hand the PR to the lead agent for review. Start nothing new before that.`
     : nobody.length ? `Find out who owns ${name(nobody[0])}, and have them finish it or say why it should not ship.`
     : stalled.length ? `Ask ${stalled[0].id} what blocks it. Finish it, or end it with the reason.`
     : dropped.length ? `Check whether the work in ${name(dropped[0])} shipped elsewhere or was abandoned.`
+    : null
+  const mistake = mistakes.find(m => !m.waiting)
+  const fix = mistake?.back ? `"${mistake.text}" came back in ${mistake.tasks} task(s) after its fix. Find why agents still do it, and fix that.`
+    : mistake ? `${mistake.named ? `"${mistake.text}"` : `Read ${mistake.text}. If it is a mistake, name it in MISTAKES (web/lib/evals/agent-why.ts) and fix it: it`} was made in ${mistake.tasks} tasks.`
     : topCause ? `Find what is behind "${topCause[0]}", which stopped ${topCause[1].size} tasks, and fix it once.`
     : topCheck ? `Find why ${topCheck[0]} failed on ${topCheck[1]} PR versions, and make agents run it before they push.`
     : null
   const next = !github || !d.waiting ? 'What is open or live could not be read. Fix that read first, then run this again.'
     : incompletePrs ? 'Incomplete pull request records leave the release or review status unknown. Repair that read first.'
-    : late.length ? `Ask the release owner whether these merged changes require deployment: ${listed(late.map(name))}.`
-    : unplaced ? `Ask the release owner whether the ${unplaced} unmatched commit(s) on main require deployment.`
+    : late.length ? `Ask the lead agent whether these merged changes require deployment: ${listed(late.map(name))}.`
+    : unplaced ? `Ask the lead agent whether the ${unplaced} unmatched commit(s) on main require deployment.`
     : age === null ? 'Check that agents still write to TrajectDB, then run this again. Take no other step from this page.'
     : activityMissing || ownershipActivityMissing ? 'Check the missing task activity in TrajectDB before assigning work.'
     : age > QUIET_MIN ? `Check that the agents run and still write to TrajectDB: the newest record is ${ago(age)} old.${step ? ` If they do: ${step}` : ''}`
     : step ?? 'No lost work is recorded. Take the next step from `npm run why`.'
-  lines.push('', `Next: ${next}`)
+  lines.push('', 'Do both steps in this run. A run ends with a pull request, or with an open issue and who is on it now. A report is not an end.',
+    `Mistake to fix: ${fix ?? 'none was repeated.'}`, `Next: ${next}`)
   return lines.join('\n')
 }
 
