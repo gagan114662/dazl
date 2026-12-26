@@ -1,11 +1,12 @@
 """Host wiring for the existing macOS and Linux telemetry jobs; no transport of its own."""
 
 import json
+from os import fstat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
-from codex_agent_steps import read_codex
+from codex_agent_steps import read_codex, saved_session_id
 
 BATCH_SIZE = 100
 
@@ -65,22 +66,26 @@ def export_sessions(sessions, checkpoint, *, span, error_type, send):
     prior = json.loads(checkpoint.read_text()) if checkpoint.exists() else {'offsets': {}, 'delivered': {}}
     offsets = dict(prior['offsets'])
     delivered = {task: set(ids) for task, ids in prior['delivered'].items()}
-    rejected_files = set(prior.get('rejected_files', []))
+    rejected_sessions = {tuple(identity) for identity in prior.get('rejected_sessions', [])}
     acknowledged, failed = 0, 0
     for path, task_id, run in sessions:
         key = str(path)
-        if key in rejected_files:
-            failed += 1
-            continue
         offset = offsets.get(key, 0)
-        seen = delivered.setdefault(task_id, set())
         try:
-            rows, following = read_codex(path, offset if offset <= path.stat().st_size else 0,
-                                         task_id=task_id, run=run, span=span, error_type=error_type)
+            with path.open('rb') as session:
+                session_id = saved_session_id(session)
+                identity = (task_id, session_id)
+                if session_id is None or identity in rejected_sessions:
+                    failed += 1
+                    continue
+                if offset > fstat(session.fileno()).st_size:
+                    offset = 0
+                rows, following = read_codex(session, offset, session_id=session_id,
+                                             task_id=task_id, run=run, span=span, error_type=error_type)
         except OSError:
             failed += 1
-            offsets[key] = offset
             continue
+        seen = delivered.setdefault(task_id, set())
         fresh = [row for row in rows if row['span']['spanId'] not in seen]
         for start in range(0, len(fresh), BATCH_SIZE):
             batch = fresh[start:start + BATCH_SIZE]
@@ -91,7 +96,7 @@ def export_sessions(sessions, checkpoint, *, span, error_type, send):
             if rejected != 0:
                 # OTLP forbids resending a partial success; the receipt does not identify rejected spans.
                 if rejected is not None:
-                    rejected_files.add(key)
+                    rejected_sessions.add(identity)
                 failed += 1
                 offsets[key] = offset
                 break
@@ -100,8 +105,8 @@ def export_sessions(sessions, checkpoint, *, span, error_type, send):
         else:
             offsets[key] = following
     state = {'offsets': offsets, 'delivered': {task: sorted(ids) for task, ids in delivered.items()}}
-    if rejected_files:
-        state['rejected_files'] = sorted(rejected_files)
+    if rejected_sessions:
+        state['rejected_sessions'] = [list(identity) for identity in sorted(rejected_sessions)]
     if state != prior:
         with NamedTemporaryFile(mode='w', dir=checkpoint.parent, delete=False) as pending:
             scratch = Path(pending.name)

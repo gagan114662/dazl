@@ -7,7 +7,6 @@ Reuse the caller's span factory, but export only bounded metadata.
 import json
 import re
 import time
-from pathlib import Path
 from typing import NamedTuple
 
 SERVICE = 'infinitary-agents'
@@ -64,14 +63,19 @@ def _entry(line):
     return entry if isinstance(entry, dict) else {}
 
 
-def read_codex(path, offset, *, task_id, run, span, error_type, now=None):
-    """Return spans and the next byte offset from a Pi session JSONL file.
+def saved_session_id(session):
+    header = _entry(session.readline())
+    recorded = header.get('id') if header.get('type') == 'session' else None
+    return recorded if isinstance(recorded, str) and recorded else None
+
+
+def read_codex(session, offset, *, session_id, task_id, run, span, error_type, now=None):
+    """Return spans and the next byte offset from an open Pi session JSONL file.
 
     A caller must only persist the offset after sending the spans. A repeated
     read assigns the same span IDs, including if a session has moved folders.
     """
     now = time.time() if now is None else now
-    path = Path(path)
     trace = f'task {task_id}'
     base = {'run': run, 'source': 'agent-session', 'gen_ai.provider.name': 'openai-codex'}
     rows, pending, pos = {}, {}, offset
@@ -83,43 +87,39 @@ def read_codex(path, offset, *, task_id, run, span, error_type, now=None):
         result['span']['status'] = {'code': code}
         rows[call.key] = result
 
-    with open(path, 'rb') as session:
-        header = _entry(session.readline())
-        recorded = header.get('id') if header.get('type') == 'session' else None
-        session_id = recorded if isinstance(recorded, str) and recorded else path.name
-        session.seek(offset)
-        for line in session:
-            if not line.endswith(b'\n'):
-                break
-            start, pos = pos, pos + len(line)
-            entry = _entry(line)
-            if entry.get('type') != 'message':
+    session.seek(offset)
+    for line in session:
+        if not line.endswith(b'\n'):
+            break
+        start, pos = pos, pos + len(line)
+        entry = _entry(line)
+        if entry.get('type') != 'message':
+            continue
+        message = entry.get('message')
+        if not isinstance(message, dict):
+            continue
+        at = message.get('timestamp')
+        if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
+            continue
+        at /= 1000  # Pi message timestamps are milliseconds; the legacy span factory takes seconds.
+        if message.get('role') == 'assistant' and message.get('provider') == 'openai-codex':
+            parts = message.get('content')
+            if not isinstance(parts, list):
                 continue
-            message = entry.get('message')
-            if not isinstance(message, dict):
-                continue
-            at = message.get('timestamp')
-            if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
-                continue
-            at /= 1000  # Pi message timestamps are milliseconds; the legacy span factory takes seconds.
-            if message.get('role') == 'assistant' and message.get('provider') == 'openai-codex':
-                parts = message.get('content')
-                if not isinstance(parts, list):
+            for part in parts:
+                if not isinstance(part, dict) or part.get('type') != 'toolCall':
                     continue
-                for part in parts:
-                    if not isinstance(part, dict) or part.get('type') != 'toolCall':
-                        continue
-                    call_id, name = part.get('id'), part.get('name')
-                    if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
-                        continue
-                    # A rejoined turn gets new entry IDs but preserves both the session and tool-call IDs.
-                    key = json.dumps(['pi-step', task_id, session_id, call_id], separators=(',', ':'))
-                    if key not in rows:
-                        pending.setdefault(call_id, Call(start, key, TOOLS.get(name.lower(), 'other'), at))
-            elif message.get('role') == 'toolResult':
-                call_id = message.get('toolCallId')
-                if isinstance(call_id, str) and (call := pending.pop(call_id, None)):
-                    add(call, *_outcome(call, message, error_type), end=at)
+                call_id, name = part.get('id'), part.get('name')
+                if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
+                    continue
+                # A rejoined turn gets new entry IDs but preserves both the session and tool-call IDs.
+                key = json.dumps(['pi-step', task_id, session_id, call_id], separators=(',', ':'))
+                if key not in rows:
+                    pending.setdefault(call_id, Call(start, key, TOOLS.get(name.lower(), 'other'), at))
+        elif message.get('role') == 'toolResult':
+            call_id = message.get('toolCallId')
+            if isinstance(call_id, str) and (call := pending.pop(call_id, None)):
+                add(call, *_outcome(call, message, error_type), end=at)
 
     keep = []
     for call in pending.values():

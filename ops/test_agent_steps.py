@@ -4,11 +4,14 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 import unittest
 from unittest.mock import Mock
 
-from codex_agent_steps import read_codex
+from codex_agent_steps import read_codex, saved_session_id
 from export_codex_session_steps import Session, export_linux, export_mac, export_sessions
 
 AT = 1_798_310_000_000
@@ -43,12 +46,13 @@ class AgentStepsTest(unittest.TestCase):
 
 
     def read(self, offset=0, now=AT / 1000 + 2):
-        return read_codex(self.path, offset, task_id='e6df149d', run='DAZL-123', span=self.span,
-                          error_type=lambda text: '', now=now)
+        with self.path.open('rb') as session:
+            return read_codex(session, offset, session_id=saved_session_id(session), task_id='e6df149d',
+                              run='DAZL-123', span=self.span, error_type=lambda text: '', now=now)
 
     def test_2722_completed_calls_use_task_trace_and_protocol_status_without_raw_text(self):
         self.path.write_bytes(
-            assistant(('call_Qm3t|fc_0a1b', 'bash'), ('call_2|fc_2', 'read'), ('call_3|fc_3', 'read'))
+            HEADER + assistant(('call_Qm3t|fc_0a1b', 'bash'), ('call_2|fc_2', 'read'), ('call_3|fc_3', 'read'))
             + result('9d49e0ab', 'call_2|fc_2', 'working tree clean')
             + result('8cb0ca62', 'call_Qm3t|fc_0a1b', 'exit 1\ngh: HTTP 401: Bad credentials (private diagnostic)')
             + result('038a915b', 'call_3|fc_3', 'Could not open private file', failed=True))
@@ -68,10 +72,10 @@ class AgentStepsTest(unittest.TestCase):
     def test_2722_revisit_partial_pairs_without_counting_a_call_twice(self):
         prompt = saved('6dcd26bd', {'role': 'user', 'timestamp': AT, 'content': 'Read the diff'})
         second = result('eff7c4c0', 'call_waiting', 'exit 0\nworking tree clean')
-        initial = prompt + assistant(('call_done', 'read'), ('call_waiting', 'bash')) + result('66bf0d88', 'call_done', 'read')
+        initial = HEADER + prompt + assistant(('call_done', 'read'), ('call_waiting', 'bash')) + result('66bf0d88', 'call_done', 'read')
         self.path.write_bytes(initial + second[:-1])
         rows, offset = self.read()
-        self.assertEqual((len(rows), offset), (1, len(prompt)))
+        self.assertEqual((len(rows), offset), (1, len(HEADER + prompt)))
         first_key = self.span.call_args.args[2]
         self.span.reset_mock()
         moved = self.path.parent / 'resumed' / self.path.name
@@ -88,7 +92,7 @@ class AgentStepsTest(unittest.TestCase):
     def test_review_2739_background_receipt_is_not_a_completed_shell_result(self):
         receipt = ('Still running as background job e242a9bc; you will receive the result when it exits.'
                    ' Output so far:\nHTTP 401')
-        self.path.write_bytes(assistant(('call_bg|fc_1', 'bash')) + result('3cf37b43', 'call_bg|fc_1', receipt))
+        self.path.write_bytes(HEADER + assistant(('call_bg|fc_1', 'bash')) + result('3cf37b43', 'call_bg|fc_1', receipt))
         rows, offset = self.read()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['span'].get('status'), {'code': 0})
@@ -102,7 +106,7 @@ class AgentStepsTest(unittest.TestCase):
 
     def test_review_2739_interruption_is_not_a_tool_failure(self):
         self.path.write_bytes(
-            assistant(('call_signal|fc_1', 'bash'), ('call_cancel|fc_2', 'read'))
+            HEADER + assistant(('call_signal|fc_1', 'bash'), ('call_cancel|fc_2', 'read'))
             + result('51fce03e', 'call_signal|fc_1', 'exit by signal\nHTTP 401')
             + result('9f7d162e', 'call_cancel|fc_2', SAVED_INTERRUPTION, failed=True))
         rows, _ = self.read()
@@ -143,7 +147,7 @@ class AgentStepsTest(unittest.TestCase):
 
     def test_2722_ignore_other_provider_and_mark_an_abandoned_call_unknown(self):
         older = assistant(('call_elsewhere', 'read'), provider='anthropic') + result('6ac2ea0b', 'call_elsewhere', 'read')
-        self.path.write_bytes(older + assistant(('call_lost', 'bash')))
+        self.path.write_bytes(HEADER + older + assistant(('call_lost', 'bash')))
         rows, offset = self.read(now=AT / 1000 + 3601)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['span']['status'], {'code': 0})
@@ -241,6 +245,24 @@ class HostWiringTest(unittest.TestCase):
         self.assertEqual([span['run'] for span in self.delivered], [later])
         self.assertEqual(self.linux_export(linux), (0, 1))
 
+    def test_review_2739_known_partial_receipt_holds_the_session_after_rename(self):
+        root = self.root / 'tasks'
+        path = self.session(root, 2)
+        attempts = []
+
+        def partial(spans, _key):
+            attempts.append(len(spans))
+            return b'{"partialSuccess":{"rejectedSpans":"1"}}'
+
+        self.assertEqual(self.linux_export(root, send=partial), (0, 1))
+        path.rename(path.with_name('rejoined.jsonl'))
+        path.write_bytes(HEADER.replace(b'445a45fa', b'6dcd26bd')
+                         + assistant(('call_new|fc_1', 'read'))
+                         + result('29f16ea2', 'call_new|fc_1', 'file exists'))
+        self.assertEqual(self.linux_export(root), (1, 1))
+        self.assertEqual(attempts, [2])
+        self.assertEqual(len(self.delivered), 1)
+
     def test_review_2739_one_missed_scan_does_not_forget_a_confirmed_file(self):
         linux = self.root / 'tasks'
         path = self.session(linux, 1)
@@ -272,3 +294,50 @@ class HostWiringTest(unittest.TestCase):
                 self.assertEqual(self.mac_export(db, root, send=uncertain), (0, 1))
             self.assertEqual(self.mac_export(db, root), (1, 0))
             self.assertEqual(attempts, self.delivered * 3)
+
+
+class MacRelayStagingTest(unittest.TestCase):
+    def test_review_2739_rejects_relay_loop_drift_without_writing_a_stage(self):
+        relay = dedent('''\
+            import json
+            import subprocess
+
+            POST = """
+            import json, sys, urllib.request
+            by = json.load(sys.stdin)
+            for service, spans in by.items():
+                for i in range(0, len(spans), 100):
+                    body = {'resourceSpans': [{'scopeSpans': [{'spans': spans[i:i+100]}]}]}
+                    req = urllib.request.Request('http://127.0.0.1:4318/v1/traces', data=json.dumps(body).encode())
+                    urllib.request.urlopen(req, timeout=30).read()
+                print(service, len(spans))
+            """
+
+            def send(rows):
+                subprocess.run(['relay', 'upload'], input=POST, text=True, check=True)
+                subprocess.run(['relay', 'send'], input=json.dumps(rows), text=True, check=True)
+        ''')
+        variants = [
+            ('batch index', 'for i in range', 'for start in range'),
+            ('batch stride', 'len(spans), 100)', 'len(spans), 50)'),
+            ('payload slice', 'spans[i:i+100]', 'spans[i:i+50]'),
+            ('nested read', '        urllib.request.urlopen', '        if spans:\n            urllib.request.urlopen'),
+            ('read signature', ').read()', ').read(1024)'),
+            ('group binding', 'for service, spans in by.items():', 'for service, rows in by.items():'),
+        ]
+        with TemporaryDirectory() as folder:
+            source, staged = (Path(folder) / name for name in ('relay.py', 'staged.py'))
+            command = [sys.executable, '-B', str(Path(__file__).with_name('agent_steps_mac_receipt.py')), source]
+            source.write_text(relay)
+            accepted = subprocess.run([*command, staged], capture_output=True, text=True)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertTrue(staged.is_file())
+            for index, (case, before, after) in enumerate(variants):
+                with self.subTest(case=case):
+                    changed = relay.replace(before, after)
+                    source.write_text(changed)
+                    target = staged.with_stem(f'staged-{index}')
+                    refused = subprocess.run([*command, target], capture_output=True, text=True)
+                    self.assertEqual((refused.returncode, target.exists()), (1, False))
+                    self.assertIn('Unrecognized OTLP relay body', refused.stderr)
+                    self.assertEqual(source.read_text(), changed)
