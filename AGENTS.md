@@ -29,6 +29,7 @@ Each of these failed in many tasks. Do the second part from the start.
 - `reviewer-opus`, `reviewer-sonnet` and `reviewer-haiku` do not exist as agent types in an Infinitary session. Start a `general-purpose` agent with the `model` set to that model, and the text of `.claude/agents/<name>.md` first in its brief.
 - A worktree in the app has no GitHub remote. Run `export GH_REPO=gagan114662/dazl` before the first `gh` command.
 - `npm run why` needs the trace key. On the VPS, run it through the app's Secrets reference `trajectdb-key`. Without the key it answers HTTP 401 or 403.
+- Use `npm run why` before writing a custom TrajectDB query. If a Python HTTP read ends in a peer reset, stop the read and report the result as unknown. Check that the service answers before trying again; a reset is not an empty result or a reason to keep reissuing the query.
 
 Scores per search: `ready_count`, `accepted_count`, `named_person_rate`, `reachable_rate`, `minutes_to_30_leads`, `failed_steps`. A missing value is "unknown", never 0. Never store lead names, emails or page text in traces, datasets or experiments.
 

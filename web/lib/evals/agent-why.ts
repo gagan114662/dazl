@@ -55,12 +55,18 @@ const checkLabel = (raw: string) => {
 // Mistakes seen in more than one task. `rule` says what an agent does instead; `zeroFrom` is the day by which the fix has reached every
 // agent. From then on one more call means the fix did not work. To fix a mistake: change what lets it happen (a rule in AGENTS.md, a
 // skill, a script), then set zeroFrom here in the same pull request. Never delete a line: that hides a mistake that comes back.
-interface Mistake { what: string; seen: (e: ToolError) => boolean; zeroFrom?: string }
+interface Mistake { what: string; seen: (e: ToolError) => boolean; zeroFrom?: string; rule?: string }
 export const MISTAKES: readonly Mistake[] = [
   { what: 'an infinitary-…-axi command called as a tool instead of in the shell', seen: e => /No such tool available: infinitary-/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'a reviewer-… agent asked for in a session that does not have it', seen: e => /^Agent type 'reviewer-\w+' not found/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'gh run without naming the repository', seen: e => /none of the git remotes configured for this repository point to a known GitHub host/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'npm run why without the trace key', seen: e => /TrajectDB could not be read \(HTTP 40[13]\)/.test(e.output), zeroFrom: '2026-12-28' },
+  {
+    what: 'an ad hoc Python HTTP read ended with an unhandled peer reset',
+    seen: e => e.name === 'tool Bash' && /\burlopen\b/.test(e.output) && /^ConnectionResetError: \[Errno \d+\] Connection reset by peer\s*$/m.test(e.output),
+    zeroFrom: '2026-12-28',
+    rule: 'Stop the read and report an unknown result. Check the service before trying again.',
+  },
 ]
 // The app or the owner stopped the call: nobody's mistake.
 const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToolUse:\w+ hook error: Infinitary stopped|Request interrupted)/
@@ -83,7 +89,7 @@ export function toolErrors(rows: readonly SpanRow[], events: readonly SpanRow[],
   })
 }
 
-interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean }
+interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean; rule?: string }
 /** Mistakes made in at least two tasks, or at all once their fix should have worked. The ones that came back are first, then by tasks. */
 export function repeatedMistakes(errors: readonly ToolError[], now: number): Repeated[] {
   const groups = new Map<string, { mistake?: Mistake; rows: ToolError[] }>()
@@ -100,7 +106,7 @@ export function repeatedMistakes(errors: readonly ToolError[], now: number): Rep
     const kept = fixed ? rows.filter(e => e.at >= zero) : rows, tasks = new Set(kept.map(e => e.task)).size
     if (!kept.length || (!fixed && tasks < 2)) continue
     const newest = kept.reduce((a, b) => b.at > a.at ? b : a)
-    out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake,
+    out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake, rule: mistake?.rule,
       text: mistake?.what ?? `an error nobody has named yet (${PUBLIC_TOOLS.has(newest.name) ? newest.name : OTHER_TOOL}, last in ${newest.task})` })
   }
   const rank = (r: Repeated) => r.back ? 0 : r.waiting ? 2 : 1
@@ -242,7 +248,7 @@ export function agentReport(d: Agents): string {
     : dropped.length ? `Check whether the work in ${name(dropped[0])} shipped elsewhere or was abandoned.`
     : null
   const mistake = mistakes.find(m => !m.waiting)
-  const fix = mistake?.back ? `"${mistake.text}" came back in ${mistake.tasks} task(s) after its fix. Find why agents still do it, and fix that.`
+  const fix = mistake?.back ? `"${mistake.text}" came back in ${mistake.tasks} task(s) after its fix. ${mistake.rule ? `${mistake.rule} ` : ''}Find why agents still do it, and fix that.`
     : mistake ? `${mistake.named ? `"${mistake.text}"` : `Read ${mistake.text}. If it is a mistake, name it in MISTAKES (web/lib/evals/agent-why.ts) and fix it: it`} was made in ${mistake.tasks} tasks.`
     : topCause ? `Find what is behind "${topCause[0]}", which stopped ${topCause[1].size} tasks, and fix it once.`
     : topCheck ? `Find why ${topCheck[0]} failed on ${topCheck[1]} PR versions, and make agents run it before they push.`
