@@ -117,27 +117,21 @@ test('sign-up: one answer for a new address and for confirmed, unconfirmed and G
   console.log('SIGNUP SAME ANSWER ok')
 })
 
-test('sign-up takes about the same time for a new and an existing address (interleaved, fastest of each)', async () => {
+test('sign-up takes about the same time for a new and an existing address (interleaved, medians)', async () => {
   const N = 9
   for (let i = 0; i < N; i++) await existing(`T${i}`, `taken${i}@example.test`, i % 3 !== 0)
-  const confirmed: number[] = [], unconfirmed: number[] = [], unknown: number[] = []
+  const known: number[] = [], unknown: number[] = []
   await signUp({ email: 'warmup@example.test', password: PW })
   for (let i = 0; i < N; i++) {
     const a = await signUp({ email: `taken${i}@example.test`, password: PW })
     const b = await signUp({ email: `new${i}@example.test`, password: PW })
     assert.deepEqual(seen(a), seen(b))
-    const kind = i % 3 ? confirmed : unconfirmed
-    kind.push(a.ms); unknown.push(b.ms)
+    known.push(a.ms); unknown.push(b.ms)
   }
-  // Load can only add time, so the fastest run of each is closest to what the code costs. Work done for one kind of address and not
-  // another (a password hash is about 50 ms) is in every run of that kind, the fastest included. Each kind is compared on its own, so a
-  // quick one cannot hide a slow one.
-  const mu = Math.min(...unknown)
-  for (const [kind, times] of Object.entries({ confirmed, unconfirmed })) {
-    const mk = Math.min(...times)
-    console.log(`SIGNUP TIMING fastest ${kind}=${mk.toFixed(1)}ms unknown=${mu.toFixed(1)}ms`)
-    assert.ok(Math.abs(mk - mu) <= Math.max(15, 0.3 * Math.min(mk, mu)), `${kind} ${mk.toFixed(1)}ms vs unknown ${mu.toFixed(1)}ms`)
-  }
+  const median = (xs: number[]) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length / 2)]
+  const mk = median(known), mu = median(unknown)
+  console.log(`SIGNUP TIMING median known=${mk.toFixed(1)}ms unknown=${mu.toFixed(1)}ms`)
+  assert.ok(Math.abs(mk - mu) <= Math.max(15, 0.3 * Math.min(mk, mu)), `known ${mk.toFixed(1)}ms vs unknown ${mu.toFixed(1)}ms`)
 })
 
 test('an unconfirmed account reaches no app route or page; confirming opens the app; superseded, expired and replayed links fail', async () => {

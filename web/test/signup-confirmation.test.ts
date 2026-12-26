@@ -15,5 +15,5 @@ test('#2253 #2259 sign-up answers the same for every address and signs nobody in
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
   assert.match(r.stdout, /Review Pro in Dazl survives email confirmation and sign-in/)
-  for (const marker of ['SIGNUP SAME ANSWER ok', 'SIGNUP TIMING fastest', 'SIGNUP CONFIRMATION GATE ok', 'SIGNUP MALFORMED ok', 'SIGNUP CAP+RACE ok', 'SIGNUP NO-MAIL ok', 'SIGNUP LANDING ok', 'SIGNUP LEGACY ok', 'SIGNUP LOGIN-CSRF ok', 'SIGNUP PAGE STAMP ok']) assert.ok(r.stdout.includes(marker), marker)
+  for (const marker of ['SIGNUP SAME ANSWER ok', 'SIGNUP TIMING median', 'SIGNUP CONFIRMATION GATE ok', 'SIGNUP MALFORMED ok', 'SIGNUP CAP+RACE ok', 'SIGNUP NO-MAIL ok', 'SIGNUP LANDING ok', 'SIGNUP LEGACY ok', 'SIGNUP LOGIN-CSRF ok', 'SIGNUP PAGE STAMP ok']) assert.ok(r.stdout.includes(marker), marker)
 })
