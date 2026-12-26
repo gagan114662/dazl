@@ -108,7 +108,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
       await settlement
       throw new ProviderError('retry', out.text.trim() ? 'subscription_link_usage_unknown' : 'subscription_link_unreadable', 'uncertain')
     }
-    markSubscriptionCompletion(out)
+    markSubscriptionCompletion(out, cost)
   }
   await hold?.settle(subscription ? 0 : cost)
   return out

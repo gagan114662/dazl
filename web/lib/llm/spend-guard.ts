@@ -233,7 +233,7 @@ export const anthropicCountTokens: TokenCounter = async (apiKey, model, prompt, 
 // research: when given, a research call is allowed: it reserves `reserveUsd` (a worst case: search results come back as
 // billed input, so no prompt-based bound exists), then settles to the cost the vendor reported, or keeps the reserve when
 // it reported none. Without it, research is refused as before (a run with its own max_usd).
-// settle: when true, completionCost still counts toward run limits. Only the account pool settles a verified subscription answer at zero.
+// settle: when true, list-price estimates still count toward run limits. Only the account pool settles a verified subscription answer at zero.
 // An overrun past the limit is recorded and refuses later reservations; no usage keeps the full reservation and refuses
 // later calls through these guards, and an unknown cost (unpriced served model, invalid
 // counts) counts the rest of the limit as spent (for a pool: its shortest window). complete() then goes through completeDetailed so its usage is seen too.
@@ -291,13 +291,14 @@ export function guardProvider(p: Provider, gs: SpendGuard | SpendGuard[], count?
   return out
 }
 
-// This is local receipt provenance, not a flag accepted from a vendor's response body.
-const subscriptionCompletions = new WeakSet<DetailedCompletion>()
-export function markSubscriptionCompletion(d: DetailedCompletion): void { subscriptionCompletions.add(d) }
+// Keep the link's verified estimate: the general provider price table does not recognize every dated alias the link accepts.
+const subscriptionEstimates = new WeakMap<DetailedCompletion, number>()
+export function markSubscriptionCompletion(d: DetailedCompletion, estimateUsd: number): void { subscriptionEstimates.set(d, estimateUsd) }
 
 async function settleCompletion(g: SpendGuard[], held: Reservation, d: DetailedCompletion): Promise<void> {
-  const cost = completionCost(d.model, d.usage)
-  const subscription = subscriptionCompletions.has(d)
+  const estimate = subscriptionEstimates.get(d)
+  const cost = estimate === undefined ? completionCost(d.model, d.usage) : { usd: estimate }
+  const subscription = estimate !== undefined
   const record = async () => {
     if ('usd' in cost) { if (!held.settled) await settleAll(g, cost.usd - held.usd, cost.usd, held, subscription) }
     else if (cost.unknown === 'no_usage') { if (!held.settled) await settleAll(g, 0, null, held) } // the reservation stands; only its marker goes

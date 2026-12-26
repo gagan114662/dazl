@@ -143,14 +143,14 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const
   })
 }
 
-bothEngines('#2726 a verified subscription answer still consumes the paired run model limit', async ({ db }) => {
+bothEngines('#2726 a verified subscription answer with a dated model alias still consumes the paired run model limit', async ({ db }) => {
   const run = new SpendGuard(0.02)
   const account = new PooledGuard(sharedPool(db, tenant, { day: 1 }), { trackPending: true })
   const provider = guardProvider(inAccount({ db, tenantId: tenant, limits: null }, subscriptionProvider), [run, account], undefined, undefined, true)
   const estimate = 0.012
   const fetchImpl: typeof fetch = async url => String(url).endsWith('/health')
     ? Response.json(CONTRACT)
-    : Response.json({ model: CONTRACT.model, response: 'A rewritten draft', usage: costing(estimate) })
+    : Response.json({ model: 'claude-sonnet-4-5-2025-09-29', response: 'A rewritten draft', usage: costing(estimate) })
   await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }, async () => {
     assert.equal(await provider.complete!('', 'Draft a response', fetchImpl, 600), 'A rewritten draft')
     assert.ok(Math.abs(run.reservedUsd - estimate) < 0.00001)
