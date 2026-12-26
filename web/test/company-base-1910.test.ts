@@ -8,6 +8,7 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { runWithoutAccountSpend } from '../lib/scan/spend-cap.ts'
+import { SpendAccountingFailed, SpendRefused } from '../lib/llm/spend-guard.ts'
 import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { readCompanyList } from '../lib/scan/company-list-store.ts'
 import { saveCompanyList, saveLiveProgress } from '../lib/scan/runner.ts'
@@ -149,6 +150,13 @@ test('a check that fails or answers what is not a choice leaves the list as chos
   await assert.rejects(findChecked([chosenLive, () => { stop.abort(); throw new Error('search_stopped') }], { signal: stop.signal }), /search_stopped/)
 })
 
+test('a directory classifier cannot treat a spend stop as an optional failure (#2672)', async () => {
+  const errors = [new SpendRefused('scan_spend_cap'), new SpendAccountingFailed(new Error('test')), new Error('accounting_uncertain'), new Error('provider_rejected')]
+  for (const error of errors) {
+    await assert.rejects(findChecked([chosenLive, () => { throw error }]), thrown => thrown === error)
+  }
+})
+
 test('a kind none of whose businesses the host sent with the list stays chosen, as it cannot be checked (#2672)', async () => {
   const { got, asked, hostAsked } = await findChecked([chosenLive, { ...chosenLive, buyer_categories: [] }], { first: 40 })
   assert.deepEqual(JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]).map((s: { kind: string }) => s.kind), ['information_technology_company'])
@@ -262,7 +270,9 @@ const contract = { completion_contract: 'single-anthropic-v1', model: 'claude-so
 // after that many have named her.
 // A listed company's own page that names its owner and prints no address.
 const ownPage = (url: string) => `${recorded.rows.find(r => r.website && new URL(String(r.website)).hostname === new URL(url).hostname)?.name ?? 'The business'} is run by its owner, Dana Whitlock, from its own buildings.`
-async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, teamAnswers = null as { out: (held: number, research: number) => void; until: Promise<void> } | null, named = false, outageAfter = Infinity } = {}) {
+async function search(town: string, { list = true, rows = recorded.rows, planFails = false, query = 'Property managers', readyAfter = Infinity, request = '', kinds = undefined as unknown, team = false, gatewayTeam = null as boolean | null, teamSites = 6, flatPlan = false, teamHold = null as { asked: () => void; until: Promise<void> } | null, progress = undefined as (() => void) | undefined, teamAnswers = null as { out: (held: number, research: number) => void; until: Promise<void> } | null, named = false, outageAfter = Infinity, capKinds = false } = {}) {
+  const chosenKindsFixture = capKinds ? Array.from({ length: 30 }, (_, index) => `fixture_kind_${index}`) : ['property_management']
+  if (capKinds) rows = chosenKindsFixture.flatMap(kind => Array.from({ length: 8 }, (_, index) => ({ ...business(kind, index), name: 'é'.repeat(80) })))
   let webSearches = 0, pages = 0, saved: CompanyList | null = null, savedBeforeResearch = false, teamHeld = 0
   const teamModels = new Set<string>(), teamSaved: { website: string; people: { name: string; email: string | null }[] }[] = []
   const asked: Record<string, number> = {}, researched = new Set<string>(), opened: string[] = [], research: string[] = []
@@ -272,7 +282,7 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
     const u = new URL(String(input))
     if (u.hostname.includes('nominatim')) return Response.json([place])
     if (u.pathname === '/health') return Response.json({ ...contract, ...(flatPlan ? { codex_test: true } : {}), ...(list ? { company_kinds: 'v1' } : {}), ...((gatewayTeam ?? team) ? { team_read: 'v1', models: [contract.model, 'claude-haiku-4-5'] } : {}) })
-    if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: TREE }) : new Response('404', { status: 404 })
+    if (u.pathname === '/companies/categories') return list ? Response.json({ release: recorded.release, tree: capKinds ? chosenKindsFixture.join(',') : TREE }) : new Response('404', { status: 404 })
     if (u.pathname === '/companies') return Response.json({ ...recorded, kept: recorded.total, with_website: rows.length, with_email: 0, rows })
     if (u.hostname === 'search.fixture.test') {
       // The search host's own read of the listed websites (ops/list_pages.py): a team page a company, and the checked people kept.
@@ -300,7 +310,10 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
       const lines = String(body.prompt).split('=== company ').slice(1).map(block => `person | ${block.split(':')[0]} | Dana Whitlock | Owner | ${/dana@[\w.-]+/.exec(block)![0]}`)
       return Response.json({ text: lines.join('\n'), model: body.model, usage: { input_tokens: 1, output_tokens: 1 } })
     }
-    if (kind === 'buyer_company_kinds') return say({ buyer_categories: ['property_management'], seller_categories: [], independent_only: false, places: [town] })
+    if (kind === 'buyer_company_kinds') {
+      const selection = { buyer_categories: chosenKindsFixture, seller_categories: [], independent_only: false, places: [town] }
+      return capKinds ? Response.json({ text: JSON.stringify(selection), model: contract.model, usage: { input_tokens: 1, output_tokens: 4096 } }) : say(selection)
+    }
     if (kind === 'buyer_venues') return say({ venues: [] })
     if (kind === 'buyer_company_plan') return planFails ? say({ seller_category: '', buyer_types: [], search_queries: [] }) : say({ seller_category: 'window cleaning', buyer_kind: 'organisations', buyer_types: ['property managers', 'office landlords'], buyer_contacts: ['Property manager'], location: town, search_queries: ['one two', 'three four'], request_queries: [], rival_types: [], local_queries: [], ...(kinds === undefined ? {} : { signal_kinds: kinds }) })
     savedBeforeResearch ||= !!saved
@@ -317,13 +330,23 @@ async function search(town: string, { list = true, rows = recorded.rows, planFai
   }
   try {
     const result = await quiet(() => runWithoutAccountSpend('test', () => runHermesDiscovery({ query: request || `${query} in ${town}`, offer: 'Window cleaning', market: { country: 'CA' } }, {
-      apiKey: 'unused', maxUsd: Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
+      apiKey: 'unused', maxUsd: capKinds ? 0.15 : Infinity, readyTarget: 5, readYield: async () => ({ ready: researched.size > readyAfter ? 5 : 0 }) as never,
       onCompanies: l => { saved = l }, onProgress: progress,
       readPage: async url => { pages++; opened.push(url); researched.add(new URL(url).hostname); return { url, title: 'Page', text: named ? ownPage(url) : 'A page about the business and its buildings.', page_age: null } },
     } as Parameters<typeof runHermesDiscovery>[1])))
     return { result, webSearches, pages, asked, researched, opened, research, saved: saved as CompanyList | null, savedBeforeResearch, teamModels, teamSaved }
   } finally { globalThis.fetch = original }
 }
+
+test('a budget-refused directory classification stops the search before more research (#2672)', async () => {
+  const got = await search('Budget Fixture, Ontario, Canada', { capKinds: true })
+  assert.equal(got.asked.buyer_company_kinds, 1, 'the initial question ran, the sample check never reached the provider')
+  assert.equal(got.result.budget_stop?.reason, 'scan_spend_cap')
+  assert.equal(got.result.stop, 'end_turn')
+  assert.equal(got.saved, null)
+  assert.equal(got.webSearches, 0)
+  assert.equal(got.asked.buyer_research_turn ?? 0, 0)
+})
 
 test('with enough listed companies the web is not searched for companies, and research works through the list', async t => {
   const before = await search('Before Town, Ontario, Canada', { list: false })

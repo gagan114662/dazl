@@ -26,7 +26,7 @@ import {atsPostingRef,atsRecordUrl} from '../sources/ats-posting.ts'
 import {namesPlace,ownWebsiteAmong,researchBuyer} from './buyer-research-agent.ts'
 import {LiveProgressTracker,type LiveProgress} from '../scan/live-progress.ts'
 import {searchPlace,areaOf,WIDE_AREA_PROMPT} from './wide-area.ts'
-import {findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
+import {companyListSpendStop,findCompanies,type CompanyList,type ListedCompany} from './company-base.ts'
 import {readListTeams,withTeamEmail,type ListRead} from './list-team-read.ts'
 import {TEAM_READ_MODEL,type TeamPerson} from './team-read.ts'
 import {placeAgreement,leadingCityCountry} from '../scan/place-agreement.ts'
@@ -282,10 +282,12 @@ function checkBilling(usage: DiscoverUsage) {
 // #1910: the questions of one search share its budget through one room (lib/search/search-room.ts), keyed by the search's usage
 // record. refusedStages: the steps of that search whose question the budget has refused, so the ledger gets one 'refused' row for
 // each step and not one for every question of it (six companies' research cut off at once is one refusal, not six).
-const rooms = new WeakMap<DiscoverUsage, { room: SearchRoom; refusedStages: Set<string> }>()
+const rooms = new WeakMap<DiscoverUsage, { room: SearchRoom; refusedStages: Set<string>; directoryStop?: Error }>()
 const roomOf = (usage: DiscoverUsage) => { let r = rooms.get(usage); if (!r) rooms.set(usage, r = { room: new SearchRoom(), refusedStages: new Set() }); return r }
 function checkAttempt(usage: DiscoverUsage) {
   checkBilling(usage)
+  const directoryStop = rooms.get(usage)?.directoryStop
+  if (directoryStop) throw directoryStop
   interruptions.get(usage)?.signal.throwIfAborted()
 }
 // Two questions asked at once (the plan, 16a2b0b6): each waits after its own reservation, or its refusal, until the other has
@@ -850,7 +852,6 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   // before the leads are made.
   const teamPeople = new Map<string, TeamPerson[]>()
   const researchOver = holdForResearch(searchLimits().parallel)
-  const ended = async <T>(made: () => T): Promise<T> => { researchOver(); await pendingCompanies; await teamReading; return made() }
   let progressFailure: unknown = null
   const locale = searchLocale(input.market?.country)
   const pulse = async () => {
@@ -870,6 +871,29 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
   // How the company-picking step went, so a search that ends with no companies says why (run report discover.sorting).
   const sorting: SortingCounts = { batches: 0, unreadable: 0, proposed: 0, off_list: 0, accepted: 0, cut: {} }
   const result = (leads: CheckedLead[], stop: 'end_turn' | 'error', note: string | null, pages: string[] = [], failure?: Error): HermesDiscoveryRun => ({ leads, usage, stop, note, pages, ...(qualifyState ? { qualify: qualifyState } : {}), ...(marketPlan ? { markets: marketPlan.markets.map(market => ({ ...market })) } : {}), ...(reading ? { reading: { ...reading } } : {}), ...(marketsMissed || marketPlan?.markets.some(market => !market.queries || !market.answered) ? { markets_unsearched: true as const } : {}), ...(sorting.batches || sorting.unreadable ? { sorting: { ...sorting, cut: { ...sorting.cut } } } : {}), usd: usage.usd, searches: usage.searches, requests: usage.requests, passes: recovery?.second_queries ? 2 : usage.searches ? 1 : 0, ...(recovery ? { recovery } : {}), enriched: 0, emailDropped: 0, model: MODEL, ...(failure ? { failure } : {}) })
+  const ended = async (made: () => HermesDiscoveryRun): Promise<HermesDiscoveryRun> => {
+    researchOver()
+    await pendingCompanies
+    await teamReading
+    const directoryStop = rooms.get(usage)?.directoryStop
+    if (!directoryStop) return made()
+    try { checkBilling(usage) } catch (error) {
+      if (error instanceof Error) return result([], 'error', error.message, [], error)
+      throw error
+    }
+    if (!budgetRefusal(directoryStop)) return result([], 'error', directoryStop.message, [], directoryStop)
+    const { reason } = directoryStop
+    const finished = made()
+    if (finished.budget_stop || (finished.failure && finished.failure !== directoryStop)) return finished
+    return {
+      ...finished,
+      stop: 'end_turn',
+      failure: undefined,
+      note: stoppedAtBudgetNote(0, 0, reason),
+      cut_short: [...new Set([...(finished.cut_short ?? []), limitCut(reason)])],
+      budget_stop: { reason, checked: 0, unchecked: 0 },
+    }
+  }
   try {
     const agentMode=process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'
     // The search's own spending limit refused a question (budgetRefusal). From then on nothing new is started: no further group
@@ -890,7 +914,10 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const onCompanies = deps.onCompanies
     // The list lookup and its team read are steps of the search's trace (lib/evals/steps.ts), with counts only.
     if (onCompanies && process.env.DAZL_COMPANY_LIST !== '0') pendingCompanies = traceStep('search', 'company_list', () => ({}), () => findCompanies({ query: input.query, offer: input.offer, location: input.location, market: input.market, skip: input.skip, exclude: input.exclude, excludeSites: [input.ownSite, ...(input.excludeAccounts ?? []).map(a => a.company_domain)] },
-      { ask: prompt => analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds'), signal: deps.signal, jobId: deps.jobId }),
+      { ask: async prompt => {
+        try { return await analyze(prompt, deps.signal, usage, deps.maxUsd ?? 1, 'buyer_company_kinds') }
+        catch (error) { checkBilling(usage); throw error }
+      }, signal: deps.signal, jobId: deps.jobId }),
       found => ({ companies: found?.list.total ?? 0, with_website: found?.list.with_website ?? 0, with_email: found?.list.with_email ?? 0 }))
       .then(found => {
         if (found) onCompanies(found.list)
@@ -909,7 +936,15 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
         }
         return found?.best ?? []
       })
-      .catch(error => { console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' })); return [] })
+      .catch(error => {
+        if (companyListSpendStop(error)) {
+          roomOf(usage).directoryStop = error
+          outOfBudget(error)
+        } else {
+          console.warn(JSON.stringify({ type: 'company_list_failed', job_id: deps.jobId, reason: error instanceof Error && /^[a-z_]{1,60}$/.test(error.message) ? error.message : 'failed' }))
+        }
+        return []
+      })
     const plan = await planBuyers(input.query, input.offer ?? null, deps.signal, usage, deps.maxUsd ?? 1,
       pending => { pendingVenues = pending }, input.location,input.market,(input.skip??[]).slice(0,24),input.criteria,target)
     reading = plan.reading
@@ -1072,6 +1107,8 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     // search spent 99 web searches on that, 2026-12-22); with fewer, the web search runs as well. A request about something that
     // happened, about open jobs or about named people still starts from the web, because the list holds none of them; the list then fills what time is left.
     const listedCompanies = agentMode ? (await pendingCompanies).filter(c => c.own_site) : [], listed = listedCompanies.map(listedLead)
+    const directoryStop = rooms.get(usage)?.directoryStop
+    if (directoryStop) throw directoryStop
     const aboutEvent = DATED_REQUEST.test(target) || (plan.reading ? plan.reading.company_event : requestAsksForCompanyEvent(target, input.reviewed?.signals))
     // hiring.patterns holds named roles only: "companies that are hiring" names none and still asks for something the list cannot hold.
     const listFirst = !hiring.patterns.length && !(plan.reading ? plan.reading.hiring : requestAsksForHiring(target, input.reviewed?.signals)) && !peopleRoles.length && !aboutEvent
@@ -1083,7 +1120,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       ? sourceRounds(plan.search_queries) : { initial: plan.search_queries, reserve: [] }
     const stopsSearch=(error:unknown)=>!!deps.signal?.aborted||!!progressFailure||uncertainRuns.has(usage)||refusedRuns.has(usage)||spendAttemptUncertain()||
       (error instanceof Error && ['gateway_unbounded', 'gateway_auth_missing', 'chatgpt_test_unavailable', 'subscription_auth_required'].includes(error.message))||
-      (error instanceof SpendRefused&&!budgetRefusal(error))
+      (companyListSpendStop(error)&&!budgetRefusal(error))
     // #2257: a request naming two to four countries (its reviewed exclusions applied) gives each an equal share of this first round,
     // asked in its own locale, and the round is no larger than for one market. One wording question, asked only when the web is
     // searched, adds searches in each market's language; without its answer every market is still searched in its own locale.

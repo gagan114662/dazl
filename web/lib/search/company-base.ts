@@ -3,6 +3,7 @@
 // what was asked. It is never a lead on that alone: the data has no date and no buying signal, and its email is as listed in a
 // public directory, unchecked. The search's own research takes its candidates from the top of the list (hermes-search.ts).
 import { getDomain } from 'tldts'
+import { SpendAccountingFailed, SpendRefused } from '../llm/spend-guard.ts'
 import { accountHost } from '../scan/company-identity.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
@@ -15,6 +16,11 @@ export interface SiteContacts { emails: { address: string; page: string }[]; pho
 /** What the company's own website prints, as the team read checked it (list-team-read.ts): its people, and its addresses. */
 export interface TeamOnSite { people: { name: string; title: string | null; email: string | null }[]; emails: string[] }
 export const LIST_ATTRIBUTION = 'Overture Maps Foundation, overturemaps.org'
+
+export function companyListSpendStop(error: unknown): error is Error {
+  return error instanceof SpendRefused || error instanceof SpendAccountingFailed
+    || (error instanceof Error && ['accounting_uncertain', 'provider_rejected'].includes(error.message))
+}
 export const LIST_PAGE = 50
 /** The most companies the search host sends in one page (MAX_PAGE in ops/company_base.py, which refuses a larger ask). */
 const HOST_PAGE = 400
@@ -268,9 +274,12 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   // #2672: the kind question judges a kind by its name alone, and a request for funded software companies took a kind whose first
   // businesses were IT service shops. Its choice is checked against the businesses the list puts first under each kind, the ones
   // research takes and the page shows first. A kind none of whose businesses is among them cannot be checked and stays chosen, and
-  // so does every kind when the check fails or its answer is unreadable: the list is then the one the search had before the check.
+  // so does every kind when the answer is unreadable or the model check fails without stopping the search.
   const samples = kindSamples(listed(body.rows), buyers, kinds.tree)
-  const answer = samples.length ? await deps.ask(kindsCheckPrompt(input, samples)).catch(error => { if (deps.signal?.aborted) throw error; return null }) : null
+  const answer = samples.length ? await deps.ask(kindsCheckPrompt(input, samples)).catch(error => {
+    if (deps.signal?.aborted || companyListSpendStop(error)) throw error
+    return null
+  }) : null
   const kept = checkedKinds(answer, samples)
   if (samples.length && !kept) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
   if (kept) {
