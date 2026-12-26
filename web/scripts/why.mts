@@ -25,18 +25,35 @@ const loop = JSON.parse(readFileSync(new URL('../../scoreboard/trace-loop.json',
 const request = positionals[0]?.trim() || loop.requests[0]
 
 const base = (process.env.TRAJECTDB_URL || 'http://127.0.0.1:4318').replace(/\/$/, '')
-const key = process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : ''
+class TraceHttpError extends Error {
+  readonly status: number
+  constructor(status: number) {
+    super('Trace read failed')
+    this.status = status
+  }
+}
+const traceReadFailed = (error: unknown): never =>
+  stop(`TrajectDB could not be read${error instanceof TraceHttpError ? ` (HTTP ${error.status})` : ''}.`, 1)
+const key = (() => {
+  try { return process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : '' }
+  catch { return traceReadFailed(null) }
+})()
 const LIMIT = 10_000
 async function query<T = SpanRow>(sql: string): Promise<T[]> {
   const response = await fetch(`${base}/api/v1/query`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: JSON.stringify({ query: `${sql} LIMIT ${LIMIT}` }), signal: AbortSignal.timeout(120_000),
   })
-  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  if (!response.ok) throw new TraceHttpError(response.status)
   const rows = (await response.json() as { rows?: T[] }).rows
   if (!Array.isArray(rows)) throw new Error('no rows in its answer')
   if (rows.length >= LIMIT) throw new Error('more rows than one read holds')
   return rows
+}
+async function agentRows(where: string): Promise<SpanRow[]> {
+  const rows = await query<{ name?: string; start_time?: number | string; run?: unknown; input?: unknown }>(
+    `SELECT name, start_time, attributes.run AS run, attributes.input AS input FROM spans WHERE ${where} ORDER BY start_time DESC`)
+  return rows.map(row => ({ trace_id: '', name: row.name, start_time: row.start_time, attributes: { run: row.run, input: row.input } }))
 }
 async function liveCommit(): Promise<string | null> {
   try {
@@ -75,8 +92,8 @@ async function agents(): Promise<string> {
   const now = Date.now(), from = (h: number) => `agent_name = 'infinitary-agents' AND attributes.run LIKE '${project}-%' AND start_time > ${now - h * 3_600_000}000000`
   const long = from(LONG_DAYS * 24), recent = from(hours)
   // one at a time: each reads much of the store
-  const events = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed') ORDER BY start_time DESC`)
-  const failures = await query(`SELECT trace_id, name, start_time, attributes FROM spans WHERE ${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%')) ORDER BY start_time DESC`)
+  const events = await agentRows(`${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed')`)
+  const failures = await agentRows(`${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%'))`)
   const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${recent} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
   const live = await liveCommit()
@@ -90,9 +107,8 @@ async function agents(): Promise<string> {
   })
 }
 
-if (values.agents) try { console.log(await agents()) } catch (error) {
-  stop(`TrajectDB at ${base} could not be read: ${error instanceof Error ? error.message : 'failed'}`, 1)
-} else try {
+if (values.agents) try { console.log(await agents()) } catch (error) { traceReadFailed(error) }
+else try {
   // the group is a hash of the request (12 hex characters), so it is safe in the query; runsOf checks the field it came from
   const group = requestGroup(request)!
   const [roots, live] = await Promise.all([query(`SELECT trace_id, start_time, attributes FROM spans WHERE name = 'scan.discovery' AND attributes LIKE '%${group}%' ORDER BY start_time DESC`), liveCommit()])
@@ -105,5 +121,5 @@ if (values.agents) try { console.log(await agents()) } catch (error) {
   console.log(whyReport(request, now, before, reasonsOf(rows), live, asked ? 0 : withoutRise(runs)))
   if (!now.length) process.exitCode = 1
 } catch (error) {
-  stop(`TrajectDB at ${base} could not be read: ${error instanceof Error ? error.message : 'failed'}`, 1)
+  traceReadFailed(error)
 }

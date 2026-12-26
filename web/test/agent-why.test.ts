@@ -26,10 +26,10 @@ test('merged work that is not live comes first, however old its task, but not wh
   const events = [opened('DAZL-1', 10, 200), opened('DAZL-2', 11, 200)], seen = quiet('DAZL-1', 'DAZL-2')
   const text = report({ events, pulls, waiting: new Set(['aaa']), seen })
   assert.equal(line(text, 'not live'), '1  merged over 60 min ago, not live: DAZL-1 (#10)')
-  assert.match(next(text), /Ask Instinct to deploy what is merged.*DAZL-1 \(#10\)/)
+  assert.match(next(text), /Ask the release owner whether these merged changes require deployment.*DAZL-1 \(#10\)/)
   // no agent row at all: GitHub and the live site are enough to know this one
   const alone = report({ pulls, waiting: new Set(['aaa']), seen: new Map() })
-  assert.match(next(alone), /Ask Instinct to deploy what is merged.*: #10\./)
+  assert.match(next(alone), /Ask the release owner.*deployment: #10\./)
   const fresh = report({ events, pulls: new Map([pr(10, { mergedAt: NOW - 10 * MIN, mergeCommit: 'aaa' }), pr(11, { open: true })]), waiting: new Set(['aaa']), seen })
   assert.equal(line(fresh, 'not live'), '0  merged over 60 min ago, not live')
   assert.match(next(fresh), /Get DAZL-2 \(#11\) ready/)
@@ -53,8 +53,39 @@ test('an open PR with no task on record is asked about once it is quiet, never c
 
 test('work on main that is not live and matches no PR is said, not counted as none', () => {
   const text = report({ waiting: new Set(['zzz']), pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'aaa' })]) })
-  assert.match(text, /and 1 commits on main are not live, from a PR that was not found/)
-  assert.match(next(text), /Ask Instinct whether the 1 commits/)
+  assert.match(text, /1 commit.*on main are not live and do not match a known merge SHA/)
+  assert.match(next(text), /Ask the release owner whether the 1 unmatched commit/)
+})
+
+test('release triage keeps unmatched commits visible beside a known merge and leaves deployment to the owner', () => {
+  const text = report({ waiting: new Set(['known-sha', 'other-sha']), pulls: new Map([pr(10, { mergedAt: NOW - 90 * MIN, mergeCommit: 'known-sha' })]) })
+  assert.match(text, /1 commit.*on main.*do not match.*known merge/)
+  assert.match(next(text), /release owner.*whether.*deployment/)
+  assert.doesNotMatch(next(text), /to deploy/)
+})
+
+test('closed unmerged work has a next step, and resumed work can go quiet after a historical PR', () => {
+  const events = [ev('DAZL-4', 'dispatched', 300), opened('DAZL-4', 10, 290), ev('DAZL-4', 'merged', 280), ev('DAZL-4', 'dispatched', 120)]
+  const closed = report({ events: [opened('DAZL-4', 11, 200)], pulls: new Map([pr(11)]), seen: quiet('DAZL-4') })
+  assert.match(next(closed), /Check whether.*#11.*shipped elsewhere or was abandoned/)
+  const resumed = report({ events, pulls: new Map([pr(10, { mergedAt: NOW - 280 * MIN, mergeCommit: 'old' })]), seen: quiet('DAZL-4') })
+  assert.match(next(resumed), /Ask DAZL-4 what blocks it/)
+})
+
+test('fresh observations count without lifecycle rows and do not mask missing task activity', () => {
+  assert.match(report({}), /Tasks active: 1/)
+  const text = report({ events: [ev('DAZL-4', 'dispatched', 100)], seen: new Map([ACTIVE]) })
+  assert.match(text, /Tasks active: unknown \(1 observed\)/)
+  assert.match(line(text, 'no ending')!, /^\? /)
+  assert.match(next(text), /missing task activity/)
+})
+
+test('incomplete PR records stay unknown and do not authorize a recommendation', () => {
+  const pulls = pullsOf([{ number: 10, state: 'closed' }, { number: 11, updated_at: '2026-12-25T19:00:00Z' }])
+  assert.equal(pulls.get(10)?.updatedAt, null)
+  assert.equal(pulls.get(10)?.mergedAt, undefined)
+  assert.equal(pulls.get(11)?.open, null)
+  assert.match(next(report({ pulls, events: [opened('DAZL-4', 10, 200)], seen: quiet('DAZL-4') })), /Incomplete pull request records/)
 })
 
 test('no step ever tells an agent to merge or deploy by itself', () => {
@@ -93,6 +124,15 @@ test('a check is counted once per PR version, however often it was polled, and p
   assert.match(next(report({ recent: rows })), /Find why static-quality failed on 2 PR versions/)
 })
 
+test('unrecognized trace labels are grouped without reading out their text', () => {
+  const recent = [red('DAZL-1', 12, 'h1', 50, 'static-quality', 'fixture-internal-check-label'), red('DAZL-1', 12, 'h2', 40, 'fixture-internal-check-two')]
+  const text = report({ recent, errors: new Map([['tool Bash', 1], ['fixture-internal-tool-label', 2], ['fixture-internal-tool-two', 3]]) })
+  assert.doesNotMatch(text, /fixture-internal/)
+  assert.match(text, /2 {2}other check/)
+  assert.match(text, /5 {2}other tool/)
+  assert.doesNotMatch(next(text), /Find why other check/)
+})
+
 test('a failure prints a fixed label only, whatever its message holds', () => {
   const secret = ['token ghp_abcdefghijklmnopqrstuv', 'Bearer sk-ant-api-AbCdEfGh-IjKlMnOp', 'db-primary.internal.acme.example', 'C:\\Users\\jane\\secrets.txt', '/Users/Jane Smith/dazl/.env', 'Jane Doe asked me to stop emailing Acme Dental']
   const text = report({ recent: secret.map((error, i) => ev(`DAZL-${i}`, 'failed', 60, { error })) })
@@ -128,7 +168,7 @@ test('GitHub and store rows are read as they come, with times as numbers or date
   assert.equal(tasksOf(dated, 'DAZL').get('DAZL-1')!.ended, true)
 })
 
-async function run(args: string[], o: { github?: number; endless?: boolean; closed?: 'two-pages' | 'failed' | 'endless'; env?: Record<string, string> } = {}) {
+async function run(args: string[], o: { github?: number; endless?: boolean; closed?: 'two-pages' | 'failed' | 'endless'; queryFailure?: 'bad-json' | 'http'; env?: Record<string, string> } = {}) {
   const sha = 'a'.repeat(40), asked: string[] = [], tokens: unknown[] = [], now = Date.now()
   const server = createServer((req, res) => {
     const url = req.url ?? ''
@@ -155,10 +195,12 @@ async function run(args: string[], o: { github?: number; endless?: boolean; clos
     req.on('data', c => { body += c }).on('end', () => {
       const { query } = JSON.parse(body) as { query: string }
       asked.push(query)
+      if (o.queryFailure === 'bad-json') return void res.end('fixture-private-response')
+      if (o.queryFailure === 'http') { res.statusCode = 503; return void res.end('fixture-private-response') }
       const last = (now - 90 * MIN) * 1e6
       // like the store, only rows of the names the query asks for come back; DAZL-2 is a task the host closed after it failed
       const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
-      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ trace_id: 't', name: e.name, start_time: last, attributes: { run: e.run, input: e.input } }))
+      res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ name: e.name, start_time: last, run: e.run, input: e.input }))
         : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
     })
   })
@@ -173,10 +215,21 @@ async function run(args: string[], o: { github?: number; endless?: boolean; clos
   } finally { server.close() }
 }
 
+test('trace read failures expose no response content or connection details', async () => {
+  for (const args of [['--agents'], []]) {
+    const malformed = await run(args, { queryFailure: 'bad-json' })
+    assert.equal(malformed.code, 1)
+    assert.equal(malformed.out.trim(), 'TrajectDB could not be read.')
+    const unavailable = await run(args, { queryFailure: 'http' })
+    assert.equal(unavailable.code, 1)
+    assert.equal(unavailable.out.trim(), 'TrajectDB could not be read (HTTP 503).')
+  }
+})
+
 test('npm run why -- --agents finds an unreleased merge on the second closed PR page', async () => {
   const r = await run(['--agents'], { closed: 'two-pages' })
   assert.equal(r.code, 0, r.out)
-  assert.match(r.out, /Next: Ask Instinct to deploy what is merged.*DAZL-1 \(#10\)/)
+  assert.match(r.out, /Next: Ask the release owner.*deployment.*DAZL-1 \(#10\)/)
 })
 
 test('npm run why -- --agents reports unknown when closed PR pages fail or hit the cap', async () => {
@@ -193,9 +246,10 @@ test('npm run why -- --agents prints the page and only reads', async () => {
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /Agents: DAZL, last 48 h/)
   assert.match(r.out, /4 {2}tool Bash/)
-  assert.match(r.out, /Next: Ask Instinct to deploy what is merged.*DAZL-1 \(#10\)/)
+  assert.match(r.out, /Next: Ask the release owner.*deployment.*DAZL-1 \(#10\)/)
   assert.match(r.out, /\n {4}0 {2}started, no PR and no ending/)
   assert.ok(r.asked.length === 4 && r.asked.every(q => q.startsWith('SELECT ') && q.includes("LIKE 'DAZL-%'")))
+  assert.ok(r.asked.slice(0, 2).every(q => q.startsWith('SELECT name, start_time, attributes.run AS run, attributes.input AS input FROM spans')))
   assert.ok(r.tokens.length > 0 && r.tokens.every(t => t === undefined), 'the token goes to GitHub only')
   assert.match((await run(['--agents'], { endless: true })).out, /GitHub could not be read in full/)
   assert.equal((await run(['--agents'], { env: { DAZL_AGENT_PROJECT: "X' OR 1" } })).code, 2)
