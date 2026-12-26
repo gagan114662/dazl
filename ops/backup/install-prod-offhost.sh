@@ -217,7 +217,8 @@ if [[ ${results[1]} == PASS* ]]; then
     # restore-drill.ts restores into a throwaway directory of its own, compares it with the backup and removes it
     drill=(node --experimental-strip-types --no-warnings scripts/backup/restore-drill.ts --backup "$backups/$newest_local")
     [ -n "$ROOT" ] || drill=(sudo -u "$APP_USER" "${drill[@]}")
-    if drill_out=$(cd "$RELEASE/web" && "${drill[@]}" 2>&1) && printf '%s\n' "$drill_out" | grep -q 'restore drill: PASS' && printf '%s\n' "$drill_out" | grep -q 'integrity_check: ok'; then
+    # No `printf | grep -q` here: grep stops at its first match, printf's next write then fails, and pipefail reports a good drill as failed
+    if drill_out=$(cd "$RELEASE/web" && "${drill[@]}" 2>&1) && [[ $drill_out == *'restore drill: PASS'* && $drill_out == *'integrity_check: ok'* ]]; then
       results+=("PASS  restore test: $newest_local restored into a temporary file; PRAGMA integrity_check ok, $(printf '%s\n' "$drill_out" | sed -n 's/^ *tables compared, backup vs restored: //p') tables match (temporary copy removed)")
     else printf '%s\n' "$drill_out" | tail -8 >&2; results+=("FAIL  restore test (restore-drill output is above)"); fi
   fi

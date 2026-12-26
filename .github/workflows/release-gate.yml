@@ -371,6 +371,17 @@ jobs:
           PUBLIC_BASE_URL: ${{ env.STAGING_PUBLIC_BASE }}
       - run: node scripts/check-fixture-route-artifact.mjs staging
         if: env.FULL_CI == 'true'
+      - uses: actions/cache@v4
+        if: env.FULL_CI == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browser-full-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
+      # Same browser as the browser job. --no-save: the packed artifact is .next and .build-commit only
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+        if: env.FULL_CI == 'true'
+      - name: The staging deploy's checks pass on the staging build
+        if: env.FULL_CI == 'true'
+        run: npm run test:smoke:release-checks -- staging
       - id: pack
         if: env.FULL_CI == 'true'
         name: Deterministic zero-native artifact (.next + .build-commit), sha256, per-file manifest

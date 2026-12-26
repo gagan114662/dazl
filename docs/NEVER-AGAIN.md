@@ -193,9 +193,18 @@ Times are US Eastern unless marked Z.
 ## 17. A test that passes only on an idle machine
 
 - **Mistake:** a test waited a fixed time, or limited how long something may take, and failed later on a busier runner in someone else's
-  change: 22 of 152 failed runs on main.
+  change: 19 of 152 failed runs on main, from ten tests. Each is now fixed or gone.
 - **Date:** 2026-10-28 to 2026-12-22.
 - **Rule:** wait for the event, or pass the clock in. Never raise the limit to make it pass.
 - **Enforced by (partly automated):** `.github/scripts/overload-tests.mjs` runs each changed test file three times on a machine kept busy.
-  Replayed on the old failures it caught three of the ten tests; the lease, lock and backup-timing tests still passed, so the reviewer
-  looks for those.
+  Replayed on the old failures it caught three of the ten tests, so the reviewer looks for the rest. `web/test/helpers/until.ts` waits
+  for the event.
+
+## 18. A match reported as "no match" by the shell
+
+- **Mistake:** `printf '%s\n' "$text" | grep -q WORD` under `set -o pipefail`. grep stops at its first match, the rest of the write fails,
+  and the pipe counts as failed. The off-host backup installer reported a good restore as FAILED: three failed runs on main, read as a
+  slow test. The owner's own run of the installer could have said the same.
+- **Date:** 2026-11-26, 2026-12-07 and 2026-12-14.
+- **Rule:** `[[ $text == *WORD* ]]`, or `grep -q WORD <<< "$text"`.
+- **Enforced by (automated):** `.github/scripts/pipefail-grep.test.mjs` refuses a new one in any script or workflow.

@@ -37,7 +37,11 @@ export function reader({ sha, repo, manifest, token }, request = fetch) {
     // An unreadable site is not "already live": the deploy decides what to do about it.
     const live = await request('https://dazl.ai/api/health', { cache: 'no-store', signal: AbortSignal.timeout(15_000) }).then(r => r.json()).then(j => j?.commit, () => undefined)
     if (!/^[0-9a-f]{40}$/.test(sha ?? '') || live === sha) return { sha, live }
-    const list = /^[A-Za-z0-9._/-]+$/.test(manifest ?? '') ? await github(`contents/${manifest}?ref=${sha}`, 'application/vnd.github.raw+json').catch(() => null) : null
+    const list = /^[A-Za-z0-9._/-]+$/.test(manifest ?? '') ? await github(`contents/${manifest}?ref=${sha}`, 'application/vnd.github.raw+json').catch(e => {
+      // Not JSON is a bad list, a person's to fix. GitHub not answering says nothing about the list, so that is asked again.
+      if (e instanceof SyntaxError) return null
+      throw e
+    }) : null
     const statuses = await github(`commits/${sha}/statuses?per_page=100`)
     const release = await github('releases/tags/prod-prebuilt')
     let build = false
