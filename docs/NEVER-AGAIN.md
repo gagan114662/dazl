@@ -193,7 +193,7 @@ Times are US Eastern unless marked Z.
 ## 17. A test that passes only on an idle machine
 
 - **Mistake:** a test waited a fixed time, or limited how long something may take, and failed later on a busier runner in someone else's
-  change: 19 of 152 failed runs on main, from ten tests. Each is now fixed or gone.
+  change: 19 of 152 failed runs on main, from ten tests. All but the sign-up timing test are fixed or gone.
 - **Date:** 2026-10-28 to 2026-12-22.
 - **Rule:** wait for the event, or pass the clock in. Never raise the limit to make it pass.
 - **Enforced by (partly automated):** `.github/scripts/overload-tests.mjs` runs changed test files up to three times on a busy machine, within six minutes.
