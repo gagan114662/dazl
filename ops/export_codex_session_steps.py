@@ -44,29 +44,36 @@ def linux_sessions(root):
             yield Session(path, task, task)
 
 
-def _accepted(response):
-    # HTTP success can carry an OTLP partial rejection with no rejected IDs.
+def _rejected(response, size):
     try:
         body = json.loads(response)
     except (TypeError, ValueError):
-        return False
+        return None
     if not isinstance(body, dict) or body.keys() - {'partialSuccess'}:
-        return False
+        return None
     partial = body.get('partialSuccess', {})
     if not isinstance(partial, dict) or partial.keys() - {'rejectedSpans', 'errorMessage'}:
-        return False
+        return None
     rejected = partial.get('rejectedSpans', 0)
-    return (type(rejected) is int and rejected == 0) or rejected == '0'
+    if isinstance(rejected, str) and len(rejected) <= len(str(size)) and rejected.isascii() and rejected.isdecimal():
+        rejected = int(rejected)
+    return rejected if type(rejected) is int and 0 <= rejected <= size else None
 
 
 def export_sessions(sessions, checkpoint, *, span, error_type, send):
     checkpoint = Path(checkpoint)
     prior = json.loads(checkpoint.read_text()) if checkpoint.exists() else {'offsets': {}, 'delivered': {}}
-    offsets, delivered, acknowledged, failed = {}, {}, 0, 0
+    offsets = dict(prior['offsets'])
+    delivered = {task: set(ids) for task, ids in prior['delivered'].items()}
+    rejected_files = set(prior.get('rejected_files', []))
+    acknowledged, failed = 0, 0
     for path, task_id, run in sessions:
         key = str(path)
-        offset = prior['offsets'].get(key, 0)
-        seen = delivered.setdefault(task_id, set(prior['delivered'].get(task_id, [])))
+        if key in rejected_files:
+            failed += 1
+            continue
+        offset = offsets.get(key, 0)
+        seen = delivered.setdefault(task_id, set())
         try:
             rows, following = read_codex(path, offset if offset <= path.stat().st_size else 0,
                                          task_id=task_id, run=run, span=span, error_type=error_type)
@@ -78,11 +85,13 @@ def export_sessions(sessions, checkpoint, *, span, error_type, send):
         for start in range(0, len(fresh), BATCH_SIZE):
             batch = fresh[start:start + BATCH_SIZE]
             try:
-                accepted = _accepted(send(batch))
+                rejected = _rejected(send(batch), len(batch))
             except Exception:
-                accepted = False
-            if not accepted:
-                # Retry this file on the next scan; an ambiguous batch may be stored twice.
+                rejected = None
+            if rejected != 0:
+                # OTLP forbids resending a partial success; the receipt does not identify rejected spans.
+                if rejected is not None:
+                    rejected_files.add(key)
                 failed += 1
                 offsets[key] = offset
                 break
@@ -91,6 +100,8 @@ def export_sessions(sessions, checkpoint, *, span, error_type, send):
         else:
             offsets[key] = following
     state = {'offsets': offsets, 'delivered': {task: sorted(ids) for task, ids in delivered.items()}}
+    if rejected_files:
+        state['rejected_files'] = sorted(rejected_files)
     if state != prior:
         with NamedTemporaryFile(mode='w', dir=checkpoint.parent, delete=False) as pending:
             scratch = Path(pending.name)

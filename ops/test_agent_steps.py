@@ -214,7 +214,7 @@ class HostWiringTest(unittest.TestCase):
                          + b''.join(result(f'{i:08x}', call, 'working tree clean') for i, call in enumerate(ids)))
         return path
 
-    def test_review_2739_partial_receipt_keeps_only_its_session_retryable(self):
+    def test_review_2739_known_partial_receipt_stops_replay_only_for_its_file(self):
         linux = self.root / 'tasks'
         held = self.session(linux, 102)
         other = self.session(linux, 1, 'f85831ab')
@@ -235,10 +235,21 @@ class HostWiringTest(unittest.TestCase):
         state = json.loads(checkpoint.read_text())
         self.assertEqual(state['offsets'][str(held)], 0)
         self.assertEqual(state['offsets'][str(other)], other.stat().st_size)
-        attempted = submissions[1]
-        self.assertEqual(self.linux_export(linux), (2, 0))
-        self.assertEqual(self.delivered, attempted)
+        later = 'f18593ac'
+        self.session(linux, 1, later)
+        self.assertEqual(self.linux_export(linux), (1, 1))
+        self.assertEqual([span['run'] for span in self.delivered], [later])
+        self.assertEqual(self.linux_export(linux), (0, 1))
+
+    def test_review_2739_one_missed_scan_does_not_forget_a_confirmed_file(self):
+        linux = self.root / 'tasks'
+        path = self.session(linux, 1)
+        self.assertEqual(self.linux_export(linux), (1, 0))
+        renamed = path.rename(path.with_suffix('.paused'))
         self.assertEqual(self.linux_export(linux), (0, 0))
+        renamed.rename(path)
+        self.assertEqual(self.linux_export(linux), (0, 0))
+        self.assertEqual(len(self.delivered), 1)
 
     def test_review_2739_mac_unconfirmed_send_does_not_consume_the_file(self):
         root = self.root / 'crewmates'
