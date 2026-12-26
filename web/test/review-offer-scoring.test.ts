@@ -55,7 +55,10 @@ test('follow-up and sequence drafts state the lead\'s play offer, none while con
     assert.match(block('lead-dental'), /Seller's positioning: Dental appointment software/)
     assert.match(block('lead-old'), /Seller's positioning: Dental appointment software/)
     assert.equal(memoryForLead(d, 'B', 'lead-play')?.positioning ?? null, null, 'another tenant: not this play, and no Memory')
-    for (const f of ['../lib/outreach/draft-llm.ts', '../lib/outreach/sequences.ts']) assert.match(readFileSync(new URL(f, import.meta.url), 'utf8'), /memoryPromptBlock\(lead\.lead_id \? memoryForLead\(db, tenantId, lead\.lead_id\)/)
+    const followups = readFileSync(new URL('../lib/outreach/draft-llm.ts', import.meta.url), 'utf8')
+    assert.match(followups, /memoryPromptBlock\(lead\.lead_id \? memoryForLead\(db, tenantId, lead\.lead_id\)/)
+    const sequences = readFileSync(new URL('../lib/outreach/sequences.ts', import.meta.url), 'utf8')
+    assert.match(sequences, /memoryPromptBlock\(memoryForLead\(db, tenantId, lead\.lead_id\)\)/)
   } finally { d.close() }
 })
 
