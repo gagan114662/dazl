@@ -11,6 +11,7 @@ import type { Provider } from '../lib/llm/provider.ts'
 import { migrateMemory, saveMemory } from '../lib/memory.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { polishDraft } from '../lib/outreach/draft-llm.ts'
+import { createSequence } from '../lib/outreach/sequences.ts'
 import { createDraft, saveSettings } from '../lib/outreach/service.ts'
 
 const master = randomBytes(32)
@@ -72,3 +73,12 @@ test('#2668 a lead with no named person, whose evidence quote names one, gets no
   assert.match(greets.prompts[0], /Write the greeting line as exactly "Hi there,"/)
   assert.match(body(db, id), /^Hi there,\n/)
 })
+
+for (const [address, greeting] of [['info', 'Hi there,'], ['jordan', 'Hi there,'], ['amira.haddad', 'Hi Amira,']]) {
+  test(`#2668 all three sequence drafts greet the actual recipient at ${address}@`, t => {
+    const { db, id } = draftTo(t, `${address}@${domain}`)
+    const sequenceId = createSequence(db, tenant, id)
+    const steps = db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(sequenceId) as { body: string }[]
+    assert.deepEqual(steps.map(step => step.body.split('\n')[0]), Array(3).fill(greeting))
+  })
+}

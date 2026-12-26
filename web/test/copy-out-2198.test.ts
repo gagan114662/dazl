@@ -217,7 +217,7 @@ test('where the reply guard allows it, the follow-up is another email to copy ou
   assert.ok(ready && ready.state === 'ready')
   assert.equal(ready.email.to, 'lead@acme.example')
   assert.equal(ready.email.subject, 'Re: A quick question')
-  assert.match(ready.email.body, /^Hi Jordan,\n\nA quick follow-up on my earlier note\./)
+  assert.match(ready.email.body, /^Hi there,\n\nA quick follow-up on my earlier note\./, 'the copied follow-up uses a neutral greeting at an address that does not match Jordan')
   assert.doesNotMatch(ready.email.body, /Hiring roofers|acme\.example\/jobs/i)
   assert.match(ready.email.body, /Pat Smith\n100 Example Road[^\n]*\n\nIf you would rather not get emails like this, unsubscribe here: https:\/\/app\.test\/api\/unsubscribe\?t=/)
   const before = accountSendCount(db, 'A', due)

@@ -250,7 +250,7 @@ test('every audited route in the Covered table records its event, with the redac
     [['A', 'consent.accepted', 'reply_reading', null, { version: READ_CONSENT_VERSION }]])
 
   // ---- sequences: approve, mark sent and retry an uncertain step, resume, stop a running sequence (once)
-  const seq = createSequence(raw, 'A', createDraft(raw, 'A', leads[4], 'Acme', { manual: true }), { businessName: 'Acme' })
+  const seq = createSequence(raw, 'A', createDraft(raw, 'A', leads[4], 'Acme', { manual: true }))
   const sq = (body: Record<string, unknown>) => () => sequences.POST(post('/api/outreach/sequences', body))
   await step('sequence approved', t.O, sq({ action: 'approve', id: seq }), [['O', 'sequence.approve', 'sequence', seq, {}]])
   await step('sequence approved twice', t.O, sq({ action: 'approve', id: seq }), [], 400)
