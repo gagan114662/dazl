@@ -119,17 +119,27 @@ test('each accepted lead is one lead.readiness row with its route, date and the 
   assert.equal(readinessRows(spans).filter(r => r.ready).length, (await discoverJobCounts(sqliteDb(db), T, J))?.ready)
 })
 
-// #2704: the company's own site prints only its inbox, beside the named owner. It is Ready once its mailbox is confirmed, and until
-// then its row says the mailbox holds it, as an own address's would, not that a shared inbox does.
-test('#2704 a shared inbox beside a named owner is recorded as held by its mailbox, then Ready', async t => {
-  for (const [routing, expected] of [[null, { ready: false, reason: 'email_unconfirmed' }], ['info@owner.example|accepted', { ready: true, reason: undefined }]] as const) {
+// Owner, 2026-12-25: "info kinds of emails dont count as leads". The company's own site prints only its inbox, beside the named
+// owner. On the Dental search on dazl.ai such leads were recorded Ready, most with an office phone as their best other route; they
+// are not Ready, whatever their mailbox check says, and their row says what they have instead.
+test('a shared inbox beside a named owner is recorded as not Ready, with the route it has instead', async t => {
+  for (const [routing, extra, expected] of [
+    [null, null, { route: 'shared_inbox', reason: 'shared_inbox_only' }],
+    ['info@owner.example|accepted', null, { route: 'shared_inbox', reason: 'shared_inbox_only' }],
+    ['info@owner.example|rejected', null, { route: 'shared_inbox', reason: 'shared_inbox_only' }],
+    ['info@owner.example|accepted', 'phone', { route: 'office_phone', reason: 'office_phone_only' }],
+    ['info@owner.example|accepted', 'linkedin', { route: 'linkedin', reason: 'linkedin_only' }],
+  ] as const) {
     const { db, lead, person, row } = store()
     t.after(() => db.close())
     lead('owner'); person('owner')
     addEnrichment(db, T, 'owner', { connector: 'discover', kind: 'email', value: 'info@owner.example', label: COMPANY_INBOX_LABEL, confidence: null, source_url: 'https://owner.example/contact', source_date: DATED, retrieved_at: 1 })
     if (routing) row('owner', 'deliverability', routing)
+    if (extra === 'phone') row('owner', 'company_phone', '+1 905 555 0100', 'sitecrawl', 'https://owner.example/contact')
+    if (extra === 'linkedin') row('owner', 'linkedin', 'https://www.linkedin.com/in/owner-example/')
     const { row: stored, trace } = await captured(db)
-    assert.deepEqual(readinessRows(trajectSpans(stored, trace)), [{ host: 'owner.example', route: 'shared_inbox', has_date: true, named: true, ...expected }])
+    assert.deepEqual(readinessRows(trajectSpans(stored, trace)), [{ host: 'owner.example', ready: false, has_date: true, named: true, ...expected }])
+    assert.equal((await discoverJobCounts(sqliteDb(db), T, J))?.ready, 0, 'the Leads header counts it as not Ready too')
   }
 })
 

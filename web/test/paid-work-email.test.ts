@@ -116,13 +116,13 @@ test('a named buyer held only for contact becomes Ready on their own address at 
   assert.doesNotMatch(ledger, /ruiz|dana|test-key/i)
 })
 
-test('#2704 the shared inbox beside a named owner stays the way in when the lookup finds nothing, and gives way to their own address', async t => {
-  for (const [answer, address] of [['dana.ruiz@northwind.example', 'dana.ruiz@northwind.example'], [null, 'info@northwind.example']] as const) {
+test('the shared inbox beside a named owner stays shown, not Ready, when the lookup finds nothing, and gives way to their own address, which is Ready', async t => {
+  for (const [answer, address, state] of [['dana.ruiz@northwind.example', 'dana.ruiz@northwind.example', 'ready_email'], [null, 'info@northwind.example', 'no_contact']] as const) {
     const { db, job, lead, states, rows } = setup(t)
     const id = lead('northwind.example', { inbox: true })
     await findPaidWorkEmails(sqliteDb(db), T, job, clay({ 'northwind.example': answer }).deps())
     routed(db, id, 'northwind.example')
-    assert.equal((await states())[id], 'ready_email')
+    assert.equal((await states())[id], state)
     assert.equal(discoverContact({ source_kind: 'discover', company_domain: 'northwind.example', enrichments: rows(id) })?.email?.address, address)
   }
 })

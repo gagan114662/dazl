@@ -53,11 +53,11 @@ function followupState(db: Database.Database, tenantId: string, m: ManualRow, no
 // The follow-up email to copy: a reply on the same subject, the sequence's step-2 words for this lead, then the sender's
 // name, mailing address and the message's own unsubscribe link. null when the lead is gone (tenant-scoped read).
 function followupEmail(db: Database.Database, tenantId: string, m: ManualRow, d: Deps) {
-  const lead = db.prepare('SELECT l.company, l.name, l.signal, l.source_url FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { company: string; name: string | null; signal: string; source_url: string } | undefined
+  const lead = db.prepare('SELECT l.name FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE l.id = ? AND j.user_id = ?').get(m.lead_id, tenantId) as { name: string | null } | undefined
   const s = getSettings(db, tenantId)
   if (!lead || !s) return null
   const unsubUrl = `${(d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')}/api/unsubscribe?t=${unsubToken(m.id, d.master ?? getMasterKey())}`
-  const text = sequenceStepText(2, { ...lead, name: lead.name ?? '' }, '', s.booking_url)
+  const text = sequenceStepText(2, lead.name, m.to_email, s.booking_url)
   return { to: m.to_email, subject: m.subject.startsWith('Re:') ? m.subject : `Re: ${m.subject}`, body: composeBody(text, s, unsubUrl) }
 }
 

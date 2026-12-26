@@ -1,6 +1,6 @@
 # dazl status
 
-Updated by Hermes on main after each merge. Newest first. Branches must not edit this file (it was the recurring merge conflict).
+Updated by the first mate in one docs PR per batch (`docs/PROCESS.md`). Newest first. Builder branches must not edit this file (it was the recurring merge conflict).
 
 - #1037 f/1037-held-lead-person (Refs #1037, Refs #1102; merged to main as 0a048875, PR #1164, reviewed and merged by Hermes-PC at d4a7be21): leads held for review now name the person to contact too, and a public profile search result may only name someone when its own text names the lead's CONFIRMED website. (1) The people search also covers held leads whose company is not in doubt (`lib/people/searchable-holds.ts`, an allowlist, fail closed), ready leads first, inside the SAME cap (5 per scan, 10 on a first play / trial); no scan spends a search on a lead graded out of the list (fit 0-1), and a free-trial scan reserves searches only for rows the pass can read. (2) "Needs your review" / "Research only" rows show the same person line as ready cards or "No buyer named yet"; a hold that puts the company in doubt, a rejected lead and a row with no company show no line. (3) The tie rule (`lib/people/company-tie.ts`): `CompanyTie` is the single-member union `'domain'` - a result is stored only when its text names the lead's crawl-confirmed website as a whole token (a guessed domain does not count). Name-only results are refused and counted (`refused_company_unconfirmed`); rows already stored by the name alone stay listed, labelled "matched by the company name only - this may be a different business with the same name", and are never the lead's person, the opportunity card's "who", the CSV best person or a work-email target. A Y Combinator-batch tie and a requested-city tie were built and DROPPED (wordings kept leaking a same-name business: "London, Ontario", "Web3 Garage (YC W24)"). A row whose only people are name-only says why: "No buyer named: a search found people at a company with this name, but nothing confirms it is this company, so none is shown". (4) A people search the scan's spend cap or the owner's pool refuses is reported as refused, not sent (`search_failed_spend_cap`) and not counted as searched; any other spend refusal stays an error. (5) The run report's people_search stage carries eligible / held_eligible / searched / results / profile_results / refused_<cause> counts.
 
@@ -154,7 +154,7 @@ Updated by Hermes on main after each merge. Newest first. Branches must not edit
   renumbers).
 - b/360-offhost-dr-proof (#360): retention (off until BACKUP_RETENTION=1), encrypted secrets/config bundle with its own
   key (master key excluded), replacement-host restore drill + separate key drill with dated RPO/RTO report, send gate,
-  config/key-drill monitoring; CI runs the whole host-loss path on synthetic data. Live drill is Instinct's (RECOVERY.md).
+  config/key-drill monitoring; CI runs the whole host-loss path on synthetic data. Live drill is the first mate's (RECOVERY.md).
 
 - b/369-server-pagination (#369 follow-up to #425): Inbox and Outcomes share one needs-owner rule
   (`lib/outreach/needs-owner.ts`); since #415 the server counted bounce_review threads but Outcomes dropped them, so the

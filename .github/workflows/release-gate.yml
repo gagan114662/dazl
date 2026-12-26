@@ -16,7 +16,7 @@ name: release-gate
 # throwaway databases and generated test-mode values, so nothing is scanned, sent, billed or fetched.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, converted_to_draft]
   push:
     branches: [main]
   # Manual runs on main can validate and package the selected commit. The migrations base falls back
@@ -32,7 +32,9 @@ concurrency:
   group: ${{ github.event_name == 'push' && 'release-gate-main' || format('release-gate-{0}', github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
-  FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
+  # Every pull request that is ready for review runs this in full, with no label. While it waited for a label, pull requests merged with
+  # these jobs green after three seconds of doing nothing, and main broke afterwards (35 of 152 failures on main, Oct 28 to Dec 26).
+  FULL_CI: ${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}
 jobs:
   browser:
     runs-on: ${{ github.event_name == 'pull_request' && vars.PR_RUNNER || 'ubuntu-latest' }}
@@ -176,6 +178,10 @@ jobs:
       - name: Release identity and readiness
         if: env.FULL_CI == 'true' && (success() || failure())
         run: npm run test:smoke:release
+      # The deploy's own checks, run on this build: 16 deploys failed on one after the code was already on main
+      - name: The deploy's checks pass on this build
+        if: env.FULL_CI == 'true' && (success() || failure())
+        run: npm run test:smoke:release-checks
       - name: Recovery drill with the app (synthetic backup, sending disabled)
         if: env.FULL_CI == 'true' && (success() || failure())
         run: npm run test:smoke:recovery
@@ -365,6 +371,17 @@ jobs:
           PUBLIC_BASE_URL: ${{ env.STAGING_PUBLIC_BASE }}
       - run: node scripts/check-fixture-route-artifact.mjs staging
         if: env.FULL_CI == 'true'
+      - uses: actions/cache@v4
+        if: env.FULL_CI == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browser-full-v1-1.63.0-${{ runner.os }}-${{ runner.arch }}
+      # Same browser as the browser job. --no-save: the packed artifact is .next and .build-commit only
+      - run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+        if: env.FULL_CI == 'true'
+      - name: The staging deploy's checks pass on the staging build
+        if: env.FULL_CI == 'true'
+        run: npm run test:smoke:release-checks -- staging
       - id: pack
         if: env.FULL_CI == 'true'
         name: Deterministic zero-native artifact (.next + .build-commit), sha256, per-file manifest

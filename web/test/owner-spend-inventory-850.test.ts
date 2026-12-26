@@ -379,12 +379,11 @@ test('#850: sequence follow-up steps past the owner limit make no model call and
   db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run()
   db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
   const msg = createDraft(db, 'A', 'l1', 'Acme')
-  const seq = createSequence(db, 'A', msg, { businessName: 'Acme' })
+  const seq = createSequence(db, 'A', msg)
   let modelCalls = 0
   const f = (async () => { modelCalls++; return new Response(JSON.stringify({ content: [{ type: 'text', text: 'Hi Pat, a quick nudge about the AE hiring. Worth a short call?\n\nThanks,' }], usage: { input_tokens: 10, output_tokens: 10 } }), { status: 200 }) }) as unknown as typeof fetch
   await withEnv(LIMIT, () => draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl: f, master }))
   assert.equal(modelCalls, 0)
-  const lead = { company: 'Acme', name: 'Pat', signal: 'hiring AEs', source_url: 'https://n.example/a' }
   const bodies = db.prepare('SELECT step, body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').all(seq) as { step: 2 | 3; body: string }[]
-  assert.deepEqual(bodies.map(b => b.body), bodies.map(b => sequenceStepText(b.step, lead, 'Acme', null)))
+  assert.deepEqual(bodies.map(b => b.body), bodies.map(b => sequenceStepText(b.step, 'Pat', 'pat@acme.example', null)))
 })

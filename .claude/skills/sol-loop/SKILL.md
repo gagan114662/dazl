@@ -22,7 +22,7 @@ author's (yours):
 
 Find your model from the harness (in a Claude Code cloud session, `get_session` reports it; otherwise your system
 prompt names it). If you cannot tell which model you are, run the `council` instead: it always includes a reviewer
-that is not you. Do not substitute another reviewer silently; record which one you used.
+that is not you. A builder under `full-stop` uses one reviewer agent instead (its step 3). Do not substitute another reviewer silently; record which one you used.
 
 ## Budget
 
@@ -56,7 +56,7 @@ Read surrounding code. Find bugs, broken callers, mismatch with intent, missing 
 Skip style unless it hides a bug. Hold to the smallest change.
 ```
 
-The agent replies with `VERDICT`, `SCORE` and stable finding ids (see its agent file).
+The agent replies with `VERDICT`, `SCORE` and stable finding ids (see its agent file). Record a head SHA only if that commit contains the complete reviewed diff. If the review covered uncommitted or untracked changes, record `working-tree review, no approved head`. Review the committed diff before claiming approval for a SHA.
 
 ## 3. Answer findings
 
@@ -80,9 +80,13 @@ the same base diff and the change since the last round. Ask it to mark each old 
 ## 5. Stop
 
 Agreed: `APPROVE` on the current behavior diff, no blocker or should open, no concern of your own. Stuck: an item
-stays disputed after two replies, or the budget ends; write both sides in 2-3 lines each for Instinct. Budget end is
+stays disputed after two replies, or the budget ends; write both sides in 2-3 lines each for the lead agent. Budget end is
 not approval.
 
-In the PR description write `Reviewed with sol-loop: <N> rounds, verdict: approved` (no model names in dazl PRs).
+Record one of these results in the PR description. Leave model names out of dazl PRs.
+
+- When Section 5 is agreed on the committed diff, write `Reviewed with sol-loop: <N> rounds, verdict: approved, head: <sha>`.
+- When Section 5 is stuck, write `Reviewed with sol-loop: <N> rounds, verdict: stuck` and include both sides of each unresolved finding.
+- When the review covered uncommitted work, record `working-tree review, no approved head` beside its result.
 Report: rounds, which reviewer agent, what changed because of it, diff size before and after, fixed and declined
 findings with reasons. Never merge (see `full-stop`).

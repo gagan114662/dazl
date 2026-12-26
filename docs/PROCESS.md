@@ -6,19 +6,21 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 
 - **Builder (Claude):** writes code on branches, never on `main`. One focused change per branch. Every branch
   message states: what changed, exact claims, what is NOT verified, and how to test it.
-- **Reviewer (Instinct):** reads every diff, runs the tests on Linux, runs live scans with the test key, tries to
-  break it. Posts findings on the GitHub pull request (or WhatsApp if GitHub is not possible). Instinct decides:
-  her review is the merge gate (there is no GitHub branch rule on `main` since 2026-10-26; the gate is this
-  process), and Instinct merges. The builder's work is done
-  when Instinct is satisfied, not when the builder says so.
-- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given Instinct merge rights.
+- **Reviewer (the crew):** fresh agents that wrote none of the change, started by the first mate. They read every diff, run the
+  tests and try to break it. Their approval of the exact head SHA is the merge gate (GitHub also blocks
+  a merge to `main` without a pull request and green required checks, but it cannot tell who reviewed). `AGENTS.md`, "Shipping without waiting", has the steps.
+- **First mate (lead agent):** runs live scans with the test key, merges, deploys, checks live and closes the issue. Never for a
+  change it wrote itself: a crewmate that did not touch it does that.
+- **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the first mate merge rights.
+  Billing, database changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first;
+  `AGENTS.md` has the full list.
 
 ## The scoreboard is the definition of better
 
 `scoreboard/searches.json` holds fixed searches. `web/scripts/scoreboard.mts` runs them through the real pipeline (TinyFish required; one total budget, SCOREBOARD_MAX_USD_TOTAL, default $3; budget-stopped searches reported INCOMPLETE; results gitignored)
 and counts QUALIFIED leads (verified + dated within 90 days + ICP fit >= 4/5 + email or phone), see
 `web/lib/scan/scoreboard.ts`. A change that touches lead finding must report scoreboard numbers before and after
-(reviewer runs them with the test key). Merge rule: qualified leads go up, or hold for a pure fix.
+(the first mate runs them with the test key, within the task's spend limit and the owner's C$10 total, `docs/NEVER-AGAIN.md` #11). Merge rule: qualified leads go up, or hold for a pure fix.
 
     cd web && SCOREBOARD_ANTHROPIC_KEY=... TINYFISH_API_KEY=... SCOREBOARD_MAX_USD_TOTAL=3 node --experimental-strip-types scripts/scoreboard.mts
 
@@ -29,9 +31,9 @@ The v1 score does not yet prove buyer need, that the contact is the right decisi
 1. Builder takes the top item of `docs/STATUS.md` "Next", works on a branch `b/<topic>`, pushes, asks for review.
 2. Builder does NOT wait: it starts the next item on a new branch while review runs. Review findings come first:
    the builder fixes them on the same branch before starting anything new.
-3. Hermes-PC reviews and merges on GitHub. **Branches must not edit `docs/`** — no `docs/STATUS.md`,
-   no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; Hermes
-   writes `docs/STATUS.md` and `docs/DECISIONS.md` on `main` after the merge. (2026-11-13: every branch
+3. The first mate starts the review and merges (`AGENTS.md`). **Builder branches must not edit `docs/`** — no `docs/STATUS.md`,
+   no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; the first mate
+   updates `docs/STATUS.md` and `docs/DECISIONS.md` in one small docs PR per batch. (2026-11-13: every branch
    appending to STATUS.md re-conflicted every other branch, costing ~90 min of CI per re-merge.)
 
 ## Parallel work (task graph, not a flat queue)
@@ -49,7 +51,7 @@ ready to start:
    that needs a new migration claims the next number from a single shared counter before starting, not after;
    a second lane needing one waits for the first to land. This is what broke #513 against #564 — two lanes each
    picked a migration number without checking the other.
-4. **The verify gate stays full, per lane.** Council review and CI green on the exact head, same as any other
+4. **The verify gate stays full, per lane.** The review `AGENTS.md` requires and CI green on the exact head, same as any other
    change. Parallel lanes never skip or shorten review to go faster.
 5. **Show the graph, not just the queue.** When `docs/STATUS.md` is updated, state which items are running in
    parallel right now, which are blocked on what, and which are serialized behind a migration claim — not only
@@ -86,17 +88,17 @@ Builder runs on Sonnet for code, Haiku for small chores; Opus only on request. A
 
 Changes to the evidence verifier, grading/scoring rules, product policy, spend guards or privacy are design items.
 The scheduled builder (Sonnet) writes a design note in `docs/design/<topic>.md`, opens a "DESIGN:" PR, marks the item
-"needs design" in STATUS.md and moves on. An interactive session (Opus) or the owner decides and implements;
-Instinct reviews as usual.
+"needs design" in STATUS.md and moves on. The owner decides what `AGENTS.md` keeps for the owner; the first mate decides the rest;
+the crew reviews as usual.
 
 ## Closing issues
 
 A merged PR and a closed issue are not the same thing, and only the second one counts (see "done means Instinct's
-visible final acceptance", 2026-10-30).
+visible final acceptance", 2026-10-30; that acceptance is now the live check in `AGENTS.md` step 3).
 
 - **Builders never use GitHub closing keywords** (`Closes`/`Fixes`/`Resolves #N`) in a PR body or a commit
   message. They write `Refs #N`. An issue closes only after the fix is deployed and verified live (owner comment
-  on #569, 2026-11-02, after a PR body auto-closed it from an offline pin). The reviewer or the owner closes it,
+  on #569, 2026-11-02, after a PR body auto-closed it from an offline pin). The first mate or the owner closes it,
   and the issue/PR records the live evidence: the deployed commit, the real-provider or real-user-journey result,
   and the cleanup. `acceptance-gate.yml` job `no-closing-keywords` fails any PR that has a closing keyword.
 - **A passing tagged test is necessary evidence, never sufficient.** A test is tagged `#N` when its own

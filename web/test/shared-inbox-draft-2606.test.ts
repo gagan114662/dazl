@@ -3,16 +3,17 @@
 // approvable, and no draft greets a person unless the address is that person's. The stored rows below are the shape the staging
 // dental search saved (a co-owner named on the team page, the inbox the home page prints, a qualification read on the clinic's own
 // site), with the clinic, the person and the addresses replaced.
-// #2704 (lead ruling 2026-12-25) narrows it: a small business that names its owner and prints only a shared inbox counts as Ready at
-// that inbox, and the card says "shared inbox". A person approves, copies out or sends the draft, which greets nobody by name; an
-// automatic sender never writes to the inbox. Beside nobody named, or a person who is not a confirmed buyer, the inbox stays no contact.
+// #2704 (lead ruling 2026-12-25) narrows it: beside a small business's named owner, a person may approve, copy out or send a draft to
+// the shared inbox, which greets nobody by name, and the card says "shared inbox"; an automatic sender never writes to the inbox. The
+// owner, the same day: a shared inbox never counts as Ready, beside the owner too. Beside nobody named, or a person who is not a
+// confirmed buyer, the inbox stays no contact.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import { addEnrichment } from '../lib/connectors/store.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
-import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverEmailLabel, discoverLikelyEmail, discoverLikelyReady, discoverOwnerInbox, discoverState, discoverStateBeforeRouting, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, ROLE_NOT_CONFIRMED } from '../lib/discover/card.ts'
+import { COMPANY_INBOX_LABEL, discoverApprove, discoverContact, discoverEmailLabel, discoverLikelyEmail, discoverLikelyReady, discoverNotReady, discoverOwnerInbox, discoverState, discoverStateBeforeRouting, LIKELY_EMAIL_LABEL, PAGE_PROVEN_EMAIL_LABEL, ROLE_NOT_CONFIRMED } from '../lib/discover/card.ts'
 import { addressOfPerson } from '../lib/outreach/draft-copy.ts'
 import { withCopyOut } from '../lib/outreach/copy-out.ts'
 import { mayEmail } from '../lib/outreach/send-gate.ts'
@@ -80,14 +81,26 @@ for (const [who, rows, name] of notOwner) test(`#2606 the clinic's info@ inbox b
   assert.equal(discoverOwnerInbox(lead as never), null)
 })
 
-test('#2704 a dated lead whose only address is the company inbox is Ready beside its named owner by the mail-routing rule of an own address, and never beside anyone else', () => {
+// Owner, 2026-12-25: "info kinds of emails dont count as leads". The Dental search on dazl.ai counted 5 or 6 Ready leads a run at
+// the shared inbox beside a named owner; this is that lead's shape.
+test('a dated lead whose only address is the company inbox is never Ready, beside its named owner or anyone else, and says it has no confirmed work email', () => {
   const dated = (enrichments: object[], name = 'Dr. Amira Haddad') => ({ source_kind: 'discover', name, company_domain: domain, company: 'Maple Grove Dental', fit: 4, intent: 4,
     signal: 'Maple Grove Dental is hiring a dental receptionist.', why: said, event_date: new Date(Date.now() - 5 * 86_400_000).toISOString().slice(0, 10),
     event_date_proof: 'page_bound', date_status: 'verified', review_reason: null, enrichments }) as never
   const accepted = acceptedMailbox(inboxAddress)
-  assert.equal(discoverState(dated([person, inbox, accepted])), 'ready_email')
-  assert.equal(discoverState(dated([person, inbox])), 'no_contact', 'no mail routing saved yet: not Ready')
-  assert.equal(discoverStateBeforeRouting(dated([person, inbox])), 'ready_email', 'a running search counts it before routing is saved, as it counts an own address')
+  const refused = { ...accepted, value: `${inboxAddress}|rejected` }
+  // The inbox's mailbox check never names what is missing, as the trace's shared_inbox_only does not (test/trace-loop.test.ts).
+  for (const [lead, mailbox] of [[dated([person, inbox, accepted]), 'accepted'], [dated([person, inbox]), 'not checked'], [dated([person, inbox, refused]), 'refused']] as const) {
+    assert.equal(discoverState(lead), 'no_contact', `${mailbox}: not Ready`)
+    assert.equal(discoverStateBeforeRouting(lead), 'no_contact', `${mailbox}: a running search does not count it Ready either, so it keeps researching`)
+    assert.equal(discoverNotReady(lead), 'no confirmed work email', `${mailbox}: the card says what is missing`)
+    assert.equal(discoverContact(lead)?.email?.address, inboxAddress, 'the card still shows the clinic\'s inbox')
+    assert.equal(discoverOwnerInbox(lead), inboxAddress, 'a person may still write to it')
+  }
+  const linkedin = dated([person, inbox, { connector: 'discover', kind: 'linkedin', value: 'https://www.linkedin.com/in/maple-grove-owner/', label: 'linked from a public page', source_url: `https://www.${domain}/team` }])
+  assert.equal(discoverState(linkedin), 'ready_linkedin', 'beside the owner\'s LinkedIn profile it is a LinkedIn lead, not Ready')
+  assert.equal(discoverNotReady(linkedin), 'LinkedIn only', 'and the card says so, whatever the inbox\'s mailbox check')
+  assert.equal(discoverState(dated([person, inbox, own, acceptedMailbox(ownAddress)])), 'ready_email', 'the owner\'s own address makes it Ready')
   for (const [who, rows, name] of notOwner) {
     const lead = dated([...rows.filter(row => row !== qualification), accepted], name)
     assert.equal(discoverState(lead), 'no_contact', who)

@@ -1,6 +1,6 @@
 ---
 name: council
-description: Trigger this if the user says 'council', and as the review step of full-stop. Three adversarial reviewer agents on different Claude models review the change in parallel; the author fixes what they rightly find and loops until all three approve.
+description: Trigger this if the user says 'council', and when the lead agent reviews a finished PR. Three adversarial reviewer agents on different Claude models review the change in parallel; the author fixes what they rightly find and loops until all three approve.
 ---
 
 > Vendored from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT, see `../LICENSE-tstack`) and adapted for
@@ -45,6 +45,8 @@ Read the surrounding code and callers, not just the diff.
 
 A full review by all three seats is one round. Then, for each finding:
 
+- **Who fixes:** when the lead agent runs the council, findings go back to the builder. If the lead agent edits the change, it
+  counts as its own change, and a crewmate reviews, merges, deploys, checks live and closes it.
 - **Agree:** make the smallest fix. Prefer deleting or narrowing code over adding locks, caches, helpers or options.
   Add one focused test that fails without the fix when the intent needs it.
 - **Disagree:** say why, with evidence (`path:line`, a test, command output).
@@ -56,18 +58,20 @@ with evidence) and the change since the last round. Ask each seat to mark its ea
 
 Stop when all three return `APPROVE` on the current behavior diff with no blocker or should open. Stop as stuck when an
 item stays disputed after two replies, or after 3 rounds (5 for security, permissions, auth, data loss or
-concurrency): write both sides in 2-3 lines each for Instinct. Running out of rounds is not approval.
+concurrency): write both sides in 2-3 lines each. The lead agent sends a disputed blocker or should to one fresh reviewer
+(`AGENTS.md`, step 1) and does not decide it itself. Running out of rounds is not approval.
 
 Do not let repeated reviews grow the change. It is your job to keep the scope to what the issue asked for.
 
 ## Recording the result
 
-Put the result in the PR description. dazl keeps model names out of commits, PRs and PR comments, so use the seat
+The agent that ran the council posts the result on the PR, with the exact head SHA each seat approved. dazl keeps model names out of commits, PRs and PR comments, so use the seat
 names:
 
 ```markdown
 ## Council review
 
+Head approved: <40-hex SHA>
 Rounds: 2
 
 | Reviewer | Round 1 | Round 2 |
@@ -79,5 +83,5 @@ Rounds: 2
 Fixed: R1-2 (unreadable play fell back to the global offer), R2-1 (missing negative test). Declined: R3-4 (style).
 ```
 
-If a reviewer gives no score, write `no score`; never invent one. If the PR is open, edit the description rather
-than posting a comment. If there is no PR, put the same result in your reply.
+If a reviewer gives no score, write `no score`; never invent one. When the lead agent ran the review, post the
+result as its own PR comment, not in text the builder also edits. If there is no PR, put the same result in your reply.

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { APP_ERROR_CLASSES, captureError, deployment, makeAlertHook, makeSentryHook, outboundFrames, parseSentryDsn, setErrorSinks, toRecord, toSentryEnvelope } from '../lib/ops/errors.ts'
 
 const TA = '0123456789abcdef0123456789abcdef'
@@ -213,6 +214,6 @@ test('every error class in lib/ and app/ is on the allowlist of error types (add
       else if (/\.tsx?$/.test(f)) for (const m of readFileSync(p, 'utf8').matchAll(/class ([A-Za-z0-9_]+) extends [A-Za-z0-9_]*(?:Error|Exception)\b/g)) found.add(m[1])
     }
   }
-  for (const d of ['../lib/', '../app/']) walk(new URL(d, import.meta.url).pathname)
+  for (const d of ['../lib/', '../app/']) walk(fileURLToPath(new URL(d, import.meta.url)))
   assert.deepEqual([...found].filter(n => !APP_ERROR_CLASSES.has(n)), [])
 })

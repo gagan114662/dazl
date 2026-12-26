@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     if (b?.action === 'revoke_auto_policy') { revokeAutoSequencePolicy(db, user.tenantId); return NextResponse.json({ ok: true, accepted: false }) }
     if (b?.action === 'test_addresses' && Array.isArray(b.addresses) && b.addresses.every((v: unknown) => typeof v === 'string')) return NextResponse.json({ addresses: setTestAddresses(db,user.tenantId,b.addresses) })
     if (b?.action === 'create' && typeof b.message_id === 'string') {
-      const id = createSequence(db,user.tenantId,b.message_id,{ businessName: user.business_name })
+      const id = createSequence(db,user.tenantId,b.message_id)
       // #1039: the default set also carries a LinkedIn connect step and a LinkedIn message step, for the person to do themselves.
       // The sequence above is already saved. If its LinkedIn steps cannot be added the sequence still stands and the answer
       // says so (the page offers to add them); the fault is reported like any other server error.

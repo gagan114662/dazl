@@ -56,8 +56,9 @@ Times are US Eastern unless marked Z.
   on the issue as it is when the check runs, and anything it cannot read counts as no proof. Closing as "not planned"
   or "duplicate", or a `wontfix` / `duplicate` / `not-planned` label, is exempt. Logic and tests:
   `.github/scripts/live-check-gate.mjs`, `.github/scripts/live-check-gate.test.mjs`. Limit: the builder posts as the
-  same GitHub account as the owner, so a false PASS comment would pass this gate; the reviewer's own ledger is the
-  backstop.
+  same GitHub account as the owner, so a false PASS comment would pass this gate. The backstop is a rule, not automated: the builder
+  never posts it; the first mate, or for its own change the crewmate it hands it to, runs the live check and posts the
+  line (`AGENTS.md`, step 3).
 
 ## 4. False "fixed" / "READY" claims
 
@@ -83,8 +84,9 @@ Times are US Eastern unless marked Z.
 - **Rule:** write `Refs #N`, never `Closes` / `Fixes` / `Resolves #N`.
 - **Enforced by (automated, not required):** the `no-closing-keywords` job in `.github/workflows/acceptance-gate.yml`
   fails on any closing keyword in the PR body or commit messages, and `.github/workflows/live-check-gate.yml` reopens
-  any issue a keyword closes anyway. `main` has no branch protection or ruleset (checked 2026-11-13), so no check is
-  *required*: a red check does not block a merge by itself. Making it required is a repo-settings change for the owner.
+  any issue a keyword closes anyway. Since 2026-12-25 `main` takes only pull requests with green `full-suite` and
+  `static-quality` checks, with no bypass. This job is not one of them, so a red one does not block a merge by itself. Changing
+  which checks are required is a repo-settings change for the owner.
 
 ## 7. A new route missing from the route manifests
 
@@ -149,7 +151,7 @@ Times are US Eastern unless marked Z.
 
 - **Mistake:** full test and browser jobs ran on routine pull requests, delaying merge and deploy checks.
 - **Date:** 2026-11-25.
-- **Rule:** run lint, typecheck and affected unit tests on routine pull requests. Run the full suite for approved or ready-to-merge pull requests, the merge queue and main. The `ready-to-merge` and `quest-approved` labels replace `full-suite-ci`. The required `full-suite` check blocks merges until the full tier passes.
+- **Rule:** run lint, typecheck and affected unit tests on draft pull requests. Run the full suite for every pull request that is ready for review, drafts labelled `ready-to-merge` or `quest-approved`, the merge queue and main. The required `full-suite` check blocks merges until the full tier passes.
 - **Enforced by (automated):** `web/test/pr-ci-tiers-1906.test.ts` checks the workflow triggers, required check names and deferral rules.
 
 ## 14. Host maintenance killing the search gateways mid-search
@@ -168,3 +170,41 @@ Times are US Eastern unless marked Z.
   before its caller gives up, and a question sent during the restart is answered by the next process.
   `ops/test_install_buyer_gateway.py` fails if the installed units lose the socket, `KillMode=mixed` or the stop timeout.
   Nothing on the host stops a kill sent from the same account: that part is note-only.
+
+## 15. A required check that is green without doing its work
+
+- **Mistake:** the browser, packaging and server-script checks waited for a label, and reported success after three seconds without it.
+  Pull requests merged on that, and main broke afterwards: 35 of 152 failed runs on main from Oct 28 to Dec 26. One broken
+  browser test stayed red on main for nine merges in a row.
+- **Date:** 2026-11-15 to 2026-12-24.
+- **Rule:** a check runs in full on every pull request that is ready for review. Only a draft, which cannot merge, may defer.
+- **Enforced by (automated):** `web/test/pr-ci-tiers-1906.test.ts` reads every workflow and fails when a job defers its work on a ready
+  pull request.
+
+## 16. A deploy that could not have worked
+
+- **Mistake:** 17 deploys were started for the version already live, or for a commit with no finished build or no green main. 16 more
+  failed on a check that no longer matched the page it reads, or that could not start its browser, after the code was on main.
+- **Date:** 2026-11-17 to 2026-12-24.
+- **Rule:** ask whether a commit can be deployed before a server is touched, and run the deploy's own checks before the merge.
+- **Enforced by (automated):** `ops/release/ready.mjs`, the first job of `.github/workflows/prod-deploy.yml`, tested by
+  `.github/scripts/deploy-ready.test.mjs`; `web/test/smoke/release-checks.smoke.mjs` in `.github/workflows/release-gate.yml`.
+
+## 17. A test that passes only on an idle machine
+
+- **Mistake:** a test waited a fixed time, or limited how long something may take, and failed later on a busier runner in someone else's
+  change: 19 of 152 failed runs on main, from ten tests. All but the sign-up timing test are fixed or gone.
+- **Date:** 2026-10-28 to 2026-12-22.
+- **Rule:** wait for the event, or pass the clock in. Never raise the limit to make it pass.
+- **Enforced by (partly automated):** `.github/scripts/overload-tests.mjs` runs changed test files up to three times on a busy machine, within six minutes.
+  Replayed on the old failures it caught three of the ten tests, so the reviewer looks for the rest. `web/test/helpers/until.ts` waits
+  for the event.
+
+## 18. A match reported as "no match" by the shell
+
+- **Mistake:** `printf '%s\n' "$text" | grep -q WORD` under `set -o pipefail`. grep stops at its first match, the rest of the write fails,
+  and the pipe counts as failed. The off-host backup installer reported a good restore as FAILED: three failed runs on main, read as a
+  slow test. The owner's own run of the installer could have said the same.
+- **Date:** 2026-11-26, 2026-12-07 and 2026-12-14.
+- **Rule:** `[[ $text == *WORD* ]]`, or `grep -q WORD <<< "$text"`.
+- **Enforced by (automated):** `.github/scripts/pipefail-grep.test.mjs` refuses a new one in any script or workflow.

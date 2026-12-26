@@ -241,7 +241,7 @@ test('a sequence whose lead turns research only or goes back to review holds its
   const { box, deps } = await connectedMailbox(db)
   const run = { ...deps, flags: { SEQUENCES_ENABLED: '1' } }
   const id = createDraft(db, tenant, 'page-dated', 'Workspace', { manual: true })
-  const seq = createSequence(db, tenant, id, { businessName: 'Workspace' })
+  const seq = createSequence(db, tenant, id)
   approveSequence(db, tenant, seq, m => approve(db, tenant, m, true), deps.now)
   assert.equal(await sendMessage(db, tenant, id, deps), 'sent')
   await runSequences(db, tenant, 'Workspace', { ...run, now: deps.now + 1 })

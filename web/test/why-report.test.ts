@@ -163,6 +163,6 @@ test('npm run why fails when there is no run, no answer or a bad option', async 
   assert.match(none.out, /No recorded run/)
   const down = await why([], [], { status: 500 })
   assert.equal(down.code, 1)
-  assert.match(down.out, /could not be read: HTTP 500/)
+  assert.equal(down.out.trim(), 'TrajectDB could not be read (HTTP 500).')
   assert.equal((await why(['--release', "x' OR 1"], [])).code, 2)
 })

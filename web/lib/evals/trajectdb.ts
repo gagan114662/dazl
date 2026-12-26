@@ -10,6 +10,7 @@
 // Each accepted lead adds a lead.readiness row (Ready or not, its route, whether it is dated, why not Ready), and the root carries the
 // search's six scores (searchScores), so TrajectDB shows where a search loses companies: proposed -> accepted -> named -> reachable -> Ready.
 import { createHash } from 'node:crypto'
+import { exportedReadinessReason } from './readiness-reasons.ts'
 import type { Span, Trace } from './trace.ts'
 
 export interface TraceRow { id: string; job_id: string; attempt: number; created_at: number }
@@ -93,8 +94,11 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
 export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate?: string }[], endNs: string): OtlpSpan[] {
   const traceId = traceIdOf(t.id), rootId = hex(`${t.id}:root`, 16)
   // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
-  const kept = ((t.output?.leads ?? []) as readonly { source_url?: string; review_reason?: string | null }[])
-    .map((l, i) => ({ id: `kept:${i}`, url: l.source_url, fate: l.review_reason ? `review:${l.review_reason}` : 'verified' }))
+  const kept = (t.output?.leads ?? []).map((l, i) => {
+    const fate = l.review_reason ? `review:${l.review_reason}`
+      : `verified:${l.readiness?.ready === true ? 'ready' : exportedReadinessReason(l.readiness?.reason)}`
+    return { id: `kept:${i}`, url: l.source_url, fate }
+  })
   const ruled = decisions.map((d, i) => ({ id: `decision:${i}`, url: d.url, fate: d.fate })).filter(d => !kept.length || String(d.fate).startsWith('dropped'))
   // Companies cut while sorting were never leads and are not in the report: the 'sorting' step holds their host and reason.
   const sorted = (t.spans ?? []).filter(s => s.name === 'sorting').flatMap(s => ((obj(s.output).decisions ?? []) as { host?: string | null; reason?: string }[])
@@ -104,7 +108,7 @@ export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate
     return {
       traceId, spanId: hex(`${t.id}:${d.id}`, 16), parentSpanId: rootId, name: 'lead.decision', kind: 3, startTimeUnixNano: endNs, endTimeUnixNano: endNs,
       attributes: attrs({ 'dazl.host_hash': hostHash(d.url), 'dazl.decision': code(kind === 'verified' ? 'accepted' : kind === 'dropped' ? 'rejected' : kind) ?? 'unknown',
-        'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : undefined, 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
+        'dazl.reason': rest.length ? code(rest.join(':')) ?? 'other' : 'unknown', 'dazl.trace_id': t.id, timing: 'unknown', 'service.name': SERVICE }),
       status: { code: 1 },
     }
   })

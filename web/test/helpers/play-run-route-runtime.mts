@@ -43,6 +43,13 @@ test('#1042 Find leads now and what\'s new through the real route handlers', asy
   }
   assert.deepEqual(jobs(), [])
 
+  // on API keys with nobody invited, a saved play is refused like any other search, before anything is written
+  process.env.DAZL_MODEL_ACCESS = 'api_key'
+  const waiting = await post('monitor', m.id)
+  delete process.env.DAZL_MODEL_ACCESS
+  assert.deepEqual([waiting.status, (await waiting.json() as { error: string }).error], [403, 'waiting_list'])
+  assert.deepEqual(jobs(), [])
+
   // the run: 202 with the job, recorded in the audit trail; the next scheduled run moved
   const r = await post('monitor', m.id)
   const body = await r.json() as { job_id: string; next_run_at: number }

@@ -1,11 +1,14 @@
 # CI gates (Gagan, approved 2026-11-16)
 
 1. **Pre-commit** (`.githooks/pre-commit`): eslint on staged files, then tsc (`npm run check:unused`).
-   Install once per clone: `git config core.hooksPath .githooks`.
+   `npm ci` in `web/` turns the hooks on, unless a hooks path is already set (by hand: `git config core.hooksPath .githooks`).
+   **Pre-push** (`.githooks/pre-push`): the lists a change must keep up to date (`npm run check:push`), for a pushed commit that
+   changes `web/` or `.github/`.
 2. **PR CI** (`web-ci.yml`, pull_request): lint plus only the tests affected by the changed files
    (`.github/scripts/affected-tests.mjs`) while a pull request is a draft, hard 20-minute budget per job. A pull request that is
    not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with
-   no label step. Shared plumbing changes fall back to the full suite.
+   no label step, and runs `release-gate.yml` and `release-preflight.yml` in full. It also runs the test files it changes up to
+   three times on a busy machine, within six minutes (`.github/scripts/overload-tests.mjs`; not the backup tests). Shared plumbing changes fall back to the full suite.
    The full tier (every ready pull request, a draft with `ready-to-merge` or `quest-approved`, every merge group, and every push to main)
    uses a separate job for selected backup tests (`backup-tests`, the files in `.github/ci/backup-tests.txt`) and shards per database
    (four on SQLite, six on Postgres). Shards are a share of measured seconds
@@ -19,7 +22,7 @@
    The no-closing-keywords check is unchanged.
 3. **Post-merge** (`web-ci.yml`, push to main): the full suite on SQLite and Postgres. When both pass, the commit gets
    the `main-green` commit status and the `main-green` tag moves to it. Only green commits deploy. Red on main: fix forward.
-4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): refuses a commit without `main-green`; first releases the commit to staging with its own scripts (`deploy-prod.sh --staging <sha> --checks=<manifest>`, which prints `attempt=<id>`, then `--staged <sha> --checks=<manifest> --attempt=<id>` once those checks pass, which records the pass the production deploy needs) and runs the health check and `ops/acceptance/run-batch.mjs` there; only if they pass does it run
+4. **Prod deploy** (`prod-deploy.yml`, manual, input `sha`): first asks whether the commit can be deployed at all (`ops/release/ready.mjs`: green, built, with its check list, not already live), waiting up to 20 minutes for a build; refuses a commit without `main-green`; first releases the commit to staging with its own scripts (`deploy-prod.sh --staging <sha> --checks=<manifest>`, which prints `attempt=<id>`, then `--staged <sha> --checks=<manifest> --attempt=<id>` once those checks pass, which records the pass the production deploy needs) and runs the health check and `ops/acceptance/run-batch.mjs` there; only if they pass does it run
    the installer (`deploy-prod.sh <sha> --checks=<manifest> --attempt=<id>`, which runs the release's own `ops/prod/deploy-prod.sh`) on the box over SSH, which backs up the DB first, smoke-tests (pages + hydration)
    and rolls back automatically on failure; then a separate page smoke, then `ops/acceptance/run-batch.mjs` runs each issue's own check from the `manifest` input. Only issues whose own check passed get a PASS line; Quest closes only those
    batch's issues with "Quest live check (prod <sha>): PASS". Needs repo secrets PROD_SSH_KEY, PROD_HOST, PROD_USER,

@@ -21,7 +21,7 @@ export function createReviewDraftFixture(db: Database.Database, tenantId: string
     db.prepare("INSERT INTO scan_jobs(id,user_id,business_name,industry,location,status) VALUES(?,?,?,'test only','test only','running')").run(jobId,tenantId,REVIEW_DRAFT_COMPANY)
     db.prepare("INSERT INTO leads(id,scan_job_id,company,contact,signal,source_url,evidence_excerpt,review_reason,source_kind) VALUES(?,?,?,?,?,'https://dazl.ai/test-only-verification-fixture',?,'quote_unconfirmed','test')").run(leadId,jobId,REVIEW_DRAFT_COMPANY,email,signal,signal)
     db.prepare("INSERT INTO outreach_messages(id,tenant_id,lead_id,to_email,subject,body,test) VALUES(?,?,?,?,?,?,0)").run(messageId,tenantId,leadId,email,'Test-only provenance display, never send',`${signal}\nThis draft was seeded by the labelled display fixture, not created from a real published contact.`)
-    const sequenceId=createSequence(db,tenantId,messageId,{businessName:'Test-only fixture'})
+    const sequenceId=createSequence(db, tenantId, messageId)
     // Do not use suppress(): its normal lifecycle side effects would skip the
     // display drafts. Keep the safety rail while preserving draft-state pixels.
     db.prepare("INSERT INTO suppressions(tenant_id,email,reason) VALUES(?,?,'manual')").run(tenantId,email)

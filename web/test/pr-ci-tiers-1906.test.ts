@@ -15,15 +15,14 @@ const read = (name: string) => load(readFileSync(new URL(`../../.github/workflow
 // #1906: before the label these jobs are skipped, never red. GitHub counts a skipped REQUIRED check as passed, so the skipped job
 // must not carry the required name: the required check stays unreported and keeps blocking the merge.
 const bare = (expression: string) => expression.replace(/^\$\{\{ | \}\}$/g, '')
-function assertDefersWithoutRed(id: string, job: Job, tier = full) {
+function assertDefersWithoutRed(id: string, job: Job, tier: string) {
   assert.equal(job.if, `\${{ !cancelled() && (${bare(tier)}) }}`, `${id} is skipped, not failed, before the label`)
   assert.equal(job.name, `\${{ '${id} deferred until ready-to-merge' && (${bare(tier)}) && '${id}' || '${id} (deferred until ready-to-merge)' }}`, `${id} never reports the required name while deferred`)
 }
-// release-gate and release-preflight keep the label as their only way into the full tier
-const full = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
-// DAZL-6: web-ci's required checks (test-sqlite, test-postgres, full-suite) must report under their own names on every pull request that is
-// ready for review, with no label step; only a draft, which cannot merge, is deferred until it is labelled or marked ready.
-const fullWeb = full.replace("contains(github.event.pull_request.labels.*.name, 'ready-to-merge')", "(github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge')")
+const labelled = "${{ github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || contains(github.event.pull_request.labels.*.name, 'ready-to-merge') || contains(github.event.pull_request.labels.*.name, 'quest-approved') }}"
+// DAZL-6: the required checks of all three workflows run in full on every pull request that is ready for review, with no label step; only a
+// draft, which cannot merge, is deferred until it is labelled or marked ready.
+const fullWeb = labelled.replace("contains(github.event.pull_request.labels.*.name, 'ready-to-merge')", "(github.event_name == 'pull_request' && github.event.pull_request.draft == false) || contains(github.event.pull_request.labels.*.name, 'ready-to-merge')")
 
 for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
   test(`#1906 ${name} starts on label changes and on workflow-only PRs`, () => {
@@ -32,7 +31,7 @@ for (const name of ['web-ci', 'release-gate', 'release-preflight']) {
     else assert.equal(workflow.on.pull_request.paths, undefined)
     assert.ok(workflow.on.pull_request.types.includes('labeled'))
     assert.ok(workflow.on.pull_request.types.includes('unlabeled'))
-    if (name === 'web-ci') for (const type of ['ready_for_review', 'converted_to_draft']) assert.ok(workflow.on.pull_request.types.includes(type), `a draft marked ready starts the full tier (${type})`)
+    for (const type of ['ready_for_review', 'converted_to_draft']) assert.ok(workflow.on.pull_request.types.includes(type), `a draft marked ready starts the full tier (${type})`)
   })
 }
 
@@ -82,7 +81,7 @@ test('#1906 required database checks are skipped under another name on an unlabe
 for (const [name, jobs] of [['release-gate', ['browser', 'migrations', 'package', 'package-staging']], ['release-preflight', ['fail-closed']]] as const) {
   test(`#1906 ${name} keeps required check names and reports deferral without heavy steps`, () => {
     const workflow = read(name)
-    assert.equal(workflow.env?.FULL_CI, full)
+    assert.equal(workflow.env?.FULL_CI, fullWeb)
     for (const id of jobs) {
       const [deferred, ...heavy] = workflow.jobs[id].steps
       assert.equal(deferred.if, "env.FULL_CI != 'true'")
@@ -177,3 +176,15 @@ for (const name of ['release-gate', 'release-preflight']) {
     }
   })
 }
+
+// A job that is green without doing its work let 35 breakages onto main. This reads every workflow, so a new one is covered too.
+test('no job defers its work on a pull request that is ready for review', () => {
+  const dir = new URL('../../.github/workflows/', import.meta.url)
+  // Full work must name the ready state; a cheap step meant for drafts must name the draft state. A label alone decides neither.
+  const names = /github\.event\.pull_request\.draft == (?:false|true && )/
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.yml'))) {
+    const workflow = load(readFileSync(new URL(file, dir), 'utf8')) as Workflow
+    const conditions = [...Object.values(workflow.env ?? {}), ...Object.values(workflow.jobs).flatMap(job => [job.if, ...Object.values(job.env ?? {}), ...(job.steps ?? []).map(step => step.if)])]
+    for (const condition of conditions) if (String(condition).includes("'ready-to-merge')")) assert.match(String(condition), names, `${file}: ${condition}`)
+  }
+})

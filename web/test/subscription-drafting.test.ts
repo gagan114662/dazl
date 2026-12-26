@@ -108,13 +108,41 @@ test('sequence follow-up steps are written through the subscription link too', (
     db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('j1', 'A', 'b', 'i', 'l', 'running')").run()
     db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, human_confirmed_at, human_confirmed_from) VALUES ('l1', 'j1', 'Pat', 'Acme', 'pat@acme.example', 'hiring AEs', 'https://n.example/a', 'quote', 80, 1800000000, 'test_review')").run()
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = 'j1'").run()
-    const seq = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme'), { businessName: 'Acme' })
+    const seq = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme'))
     const nudge = 'Hi Pat, a quick nudge about my earlier email. Worth a short call this week?\n\nThanks,'
     const { calls, fetchImpl } = link(nudge)
     await draftSequenceSteps(db, 'A', seq, 'Acme', { fetchImpl, master })
     noKeyLeft(calls)
     assert.equal(calls.filter(c => c.url === LINK).length, 2, 'one completion per follow-up step')
     assert.deepEqual((db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? AND step > 1 ORDER BY step').all(seq) as { body: string }[]).map(b => b.body), [nudge, nudge])
+  }
+}))
+test('#2668 sequence rewrites to a shared inbox require an exact neutral greeting', () => withLink(async () => {
+  const { migrateAllSqlite } = await import('../lib/db/sqlite-migrations.ts')
+  const { createSequence, draftSequenceSteps } = await import('../lib/outreach/sequences.ts')
+  const db = setup(false)
+  try {
+    migrateAllSqlite(db)
+    db.prepare("UPDATE leads SET contact = 'info@acme.com', company_domain = 'acme.com' WHERE id = 'l1'").run()
+    const id = createSequence(db, 'A', createDraft(db, 'A', 'l1', 'Acme', { manual: true }))
+    const bodies = () => (db.prepare('SELECT body FROM sequence_steps WHERE sequence_id = ? ORDER BY step').all(id) as { body: string }[]).map(step => step.body)
+    const original = bodies()
+    const rest = '\n\nFollowing up on my note. Worth a short call this week?\n\nThanks,'
+    for (const greeting of ['Hi Pat,', 'Hi there, Pat,', 'Hi there,']) {
+      const reply = greeting + rest
+      const { calls, fetchImpl } = link(reply)
+      await draftSequenceSteps(db, 'A', id, 'Acme', { fetchImpl, master })
+      noKeyLeft(calls)
+      const completions = calls.filter(call => call.url === LINK)
+      assert.equal(completions.length, 2)
+      for (const call of completions) {
+        assert.match(String(call.body?.prompt), /Write the greeting line as exactly "Hi there,"/)
+        assert.doesNotMatch(String(call.body?.prompt), /\bPat\b/)
+      }
+      assert.deepEqual(bodies(), greeting === 'Hi there,' ? [original[0], reply, reply] : original)
+    }
+  } finally {
+    db.close()
   }
 }))
 test('the drafting instructions forbid every congratulation, because the claim guard discards any draft that congratulates', () => withLink(async () => {

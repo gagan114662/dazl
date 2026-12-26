@@ -5,6 +5,7 @@ import { sameOriginJson } from '@/lib/same-origin'
 import { rateLimit } from '@/lib/rate-limit'
 import { denied } from '@/lib/workspace-access'
 import { audit } from '@/lib/audit-route'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { runPlayNow, type RunNowRefusal } from '@/lib/play-now'
 
 // #1042 "Find leads now": runs one of the tenant's saved plays now, by pulling its next scheduled run forward
@@ -25,6 +26,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ kind: stri
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   const { kind, id } = await ctx.params
   if ((kind !== 'watch' && kind !== 'monitor') || !/^[0-9a-f]{24}$/.test(id)) return NextResponse.json({ error: 'not_found' }, { status: 404 })
+  if (await onWaitingList(await getDb(), user)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
   const db = await getDb()
   if (db.kind !== 'sqlite') return NextResponse.json({ error: 'runner_unavailable' }, { status: 503 })
   const rl = await rateLimit(`play-run-now:${user.tenantId}`, 10, 60 * 60 * 1000)

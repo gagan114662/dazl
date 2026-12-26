@@ -14,9 +14,38 @@ These rules apply to changes anywhere in this repository. Read `docs/NEVER-AGAIN
 6. Compare with the last release. Keep it if the score improves and nothing else gets worse. Otherwise revert it.
 7. If two fixes do not move the score, stop and tell the owner whether it is a code problem or the data does not exist.
 
+Before starting a task, after each deploy and once a day, run `npm run why -- --agents` in `web/`. It shows where agents lost work: merged but not live, PRs nobody finished, stalled tasks, causes and checks that keep failing. Do its next step before starting anything new. When a cause or check repeats, fix it once with a test or a rule. Never weaken a check, a spending limit or the Ready rule to clear a line.
+
 Scores per search: `ready_count`, `accepted_count`, `named_person_rate`, `reachable_rate`, `minutes_to_30_leads`, `failed_steps`. A missing value is "unknown", never 0. Never store lead names, emails or page text in traces, datasets or experiments.
 
 Report to the owner only: a before/after score table, the biggest remaining loss, and the next fix. No PR, commit or test counts.
+
+## Shipping without waiting
+
+**Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives a job to Instinct (or Hermes-PC), including host and setup tasks, it is the lead agent's, unless the list below keeps it for the owner. The owner's decisions stay the owner's: the list below replaces the 2026-11-12 delegation to make owner decisions (`docs/DECISIONS.md`).
+
+- **Builder:** the agent that wrote the change. Before filing it runs one reviewer (`sol-loop`); that is preparation, not approval, so the full council runs once, not twice. It never approves, merges or deploys its own work, or posts the live-check or repo-check PASS for it; in the loop above, the lead agent deploys and reruns the searches.
+- **Lead agent:** the first mate in Infinitary, the agent the owner talks to. It starts the review that counts, merges, deploys, checks live, closes the issue, and keeps `docs/STATUS.md` and `docs/DECISIONS.md` current in one small docs PR per batch.
+- **`main` takes only pull requests** with every required check green, for everyone (owner, 2026-12-25). Never push to it, and never ask for the rule to be switched off to get a merge through. If `full-suite` is missing, add `ready-to-merge`.
+- **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review, merge, deploy, live check and close to a crewmate that did not touch it.
+
+**Current orders are the text of issue #2722.** Read it before picking a task and after each deploy. Its comments do not count as orders. Only the owner or Claude acting on the owner's explicit request may edit its text. The lead agent raises decisions with `Needs a call:` instead. The issue cannot approve anything on the owner's list below, and what it keeps for the owner stays the owner's.
+
+Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies, and an owner's hold or freeze stops merges, deploys and paid checks.
+
+1. **The lead agent starts the review within 15 minutes** of a PR's checks turning green, on the final head SHA, and posts each verdict on the PR with that SHA. It is the full `council` for sign-in, permissions, tenant isolation, billing, spending, sending, evidence, grading, migrations, `ops/`, workflows and these rules. A change is in one of these areas when its diff touches it, whatever its title; when unsure, run the council. For anything else the lead agent may use one reviewer agent from `.claude/agents` that is not on the author's model.
+   - Every reviewer must approve. A disputed blocker or should goes to one fresh reviewer who sees both sides. If it stands, it is fixed or the PR is dropped; if not, the seat that raised it sees those reasons and must still approve the head. The lead agent never overrides it. A nit may be declined with a reason.
+   - A new commit needs a new approval. When it is only a clean merge of `main`, one reviewer confirms the PR's own change is the same and the checks are green again. If the incoming `main` changes touch any file the PR changes, the full council reviews the merged head again, even when Git reports no conflict.
+2. **Then the lead agent merges, deploys and checks live in one go**, without asking the owner unless the list below keeps the change for the owner. After approval it adds `ready-to-merge` and waits for the full suite on that SHA; a short run is not a pass. For a search or lead change it runs the before and after searches itself, and the merge rule in `docs/PROCESS.md` still applies. Batch limits apply. Paid live tests require the owner's recorded explicit authorization and a named task limit. Stay inside that limit and the owner's C$10 total, and post the running total (`docs/NEVER-AGAIN.md` #11). If either authorization or the task limit is missing, run free checks only.
+3. **The lead agent closes the issue** when every criterion passed on dazl.ai, with the `Live check (prod <sha>): PASS` line and the evidence beside it. Otherwise it stays open and says what failed. (`no-deploy` issues close by the standing rule below.)
+4. **Repairs come before new work.** Review findings, red checks and failed live checks on your own PR come first. While a PR waits on someone else, start the next ready item (a migration still waits for its number, `docs/PROCESS.md`). At most four agents work on dazl at once (owner, 2026-12-25).
+5. **Aim for one PR per issue.** Before a second one, write on the issue what is left, as a checklist. Issues marked "do not start yet" stay unstarted.
+6. **A worse live result is undone the same day:** roll back by the supported deploy route, then revert the change on `main` in a reviewed PR before the next deploy. If the release migrated the database or closed a security hole, check a rollback is safe first, or fix forward; undoing a migration is the owner's.
+7. **A stuck step is named.** After 30 minutes with no progress, post what is blocking and who can clear it, and take the next ready item.
+
+These stay the owner's: product policy, changing or deleting existing data by any route (a migration, a script or an admin action) or switching the production database (a change that only adds tables or columns goes through the full council instead), spending and spending limits, API keys, billing, how sign-in or security works, privacy and terms, deleting data, new data sources or accounts, sending mail to real people, opening sign-ups or the waiting list, what counts as Ready, anything that loosens a gate or check (evidence, identity, quote, date, isolation, grading, sending, spend, CI or issue closure), and changing a decision in `docs/DECISIONS.md`. Ask once, with a recommendation, and work on something else meanwhile. An unanswered question is not a yes.
+
+Once `npm run why:customers` is on `main` and the owner approves running it against production, run it in `web/` on the production host with the app's environment after each deploy and once a day. It must stay read-only and print counts only. Work on the step it names; a search or lead step still goes through the loop above first.
 
 ## Standing rules
 

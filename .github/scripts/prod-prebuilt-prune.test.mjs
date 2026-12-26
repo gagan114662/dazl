@@ -15,7 +15,7 @@ const asset = (id, sha, kind, created_at = old) => ({
   id, name: kind === 'manifest' ? `prod-prebuilt-${sha}.json` : `prod-${kind}-${sha}.tgz`, created_at,
 })
 
-function run(t, assets, failId = '') {
+function run(t, assets, failId = '', failure = 'gh: Server Error (HTTP 502)') {
   const dir = mkdtempSync(join(tmpdir(), 'dazl-prune-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   writeFileSync(join(dir, 'inventory.json'), JSON.stringify(assets))
@@ -27,14 +27,14 @@ if [[ "$1" == api && "$2" == --paginate ]]; then
 elif [[ "$1" == api && "$2" == -X && "$3" == DELETE ]]; then
   id=$(basename "$4")
   echo "$id" >> deleted
-  [[ "$id" != "$FAIL_ID" ]] || exit 1
+  [[ "$id" != "$FAIL_ID" ]] || { echo "$FAILURE" >&2; exit 1; }
 else
   echo 17
 fi
 `, { mode: 0o755 })
   const result = spawnSync('bash', ['-c', prune], {
     cwd: dir,
-    env: { ...process.env, PATH: dir + ':' + process.env.PATH, SHA: sha('c'), TAG: 'prod-prebuilt', REPO: 'fixture/dazl', FAIL_ID: failId },
+    env: { ...process.env, PATH: dir + ':' + process.env.PATH, SHA: sha('c'), TAG: 'prod-prebuilt', REPO: 'fixture/dazl', FAIL_ID: failId, FAILURE: failure },
     encoding: 'utf8',
   })
   return { ...result, deleted: readFileSync(join(dir, 'deleted'), 'utf8').trim().split('\n').filter(Boolean) }
@@ -46,6 +46,12 @@ test('a failed manifest deletion leaves its archives available', t => {
   const result = run(t, [...keep, asset(1, sha('a'), 'next'), asset(2, sha('a'), 'modules'), asset(3, sha('a'), 'manifest')], '3')
   assert.equal(result.status, 1, result.stderr)
   assert.deepEqual(result.deleted, ['3'])
+})
+
+test('a file that another publish already deleted is done, not a failure', t => {
+  const result = run(t, [...keep, asset(1, sha('a'), 'next'), asset(2, sha('a'), 'modules'), asset(3, sha('a'), 'manifest')], '3', 'gh: Not Found (HTTP 404)')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(result.deleted.sort(), ['1', '2', '3'])
 })
 
 test('prunes an entire expired set manifest first, and protects fresh, kept, current and unrelated assets', t => {
