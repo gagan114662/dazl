@@ -57,8 +57,10 @@ No real message was sent during development.
 
 Default is OFF: leave `OUTREACH_TEST_TENANT_ID` unset. To prepare the own-inbox
 sequence test, the operator sets it to the isolated test account's exact tenant ID.
-The exception requires ALL of: matching operator-selected tenant, exact recipient
-`instinct114114@gmail.com`, and that address in that tenant's test inbox list.
+The operator also sets `OUTREACH_TEST_INBOX` to the one approved email address
+before deploying this change. The exception requires the selected tenant, an
+exact match with that setting, and the same address in the tenant's test inbox list.
+A missing or malformed setting blocks every recipient in the designated workspace.
 Neither another address nor another tenant qualifies, even if they edit their list.
 The list alone controls short sequence timing, never permission to bypass the gate.
 

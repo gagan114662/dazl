@@ -8,7 +8,7 @@ import { leadPriorities, rankLeads } from '../lib/events/prioritize.ts'
 import { createRankingFixture } from '../lib/scan/ranking-fixture.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateSequences } from '../lib/outreach/sequences.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 
 const TENANT = 'test-tenant-ranking'
 

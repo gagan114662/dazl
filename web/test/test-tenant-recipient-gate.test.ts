@@ -13,7 +13,8 @@ import { migrateScan, createJob } from '../lib/scan/store.ts'
 import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateSequences, setTestAddresses } from '../lib/outreach/sequences.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
-import { approve, createDraft, recipientAllowed, saveSettings, sendBlockReason, sendMessage, TEST_INBOX, type Deps } from '../lib/outreach/service.ts'
+import { approve, createDraft, recipientAllowed, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from '../lib/gmail/oauth.ts'
 import { ATTESTATIONS, CONSENT_VERSION, enable, migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
@@ -24,7 +25,10 @@ import { runCalibration } from '../lib/outreach/calibration.ts'
 import { acceptLaunchPolicy, LAUNCH_POLICY_VERSION } from '../lib/outreach/launch-policy.ts'
 
 const master = randomBytes(32)
-const oauthEnv = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'csecret', PUBLIC_BASE_URL: 'https://app.test' }
+// These values exist only in this process. The OAuth HTTP exchange is stubbed.
+const fixtureRefreshToken = randomBytes(16).toString('hex')
+const fixtureAccessToken = randomBytes(16).toString('hex')
+const oauthEnv = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: randomBytes(16).toString('hex'), PUBLIC_BASE_URL: 'https://app.test' }
 const NOW = 1_800_000_000
 const T = 'tenant-designated-test'
 const OTHER = 'tenant-other'
@@ -49,7 +53,7 @@ const designatedAsync = async (fn: () => Promise<void>): Promise<void> => {
 async function connect(db: Database.Database, tenant: string) {
   const state = new URL(startOAuth(db, tenant, { env: oauthEnv, now: NOW })).searchParams.get('state')!
   const token = 'x.' + Buffer.from(JSON.stringify({ email: 'me@acme.example', email_verified: true })).toString('base64url') + '.y'
-  await completeOAuth(db, tenant, 'code', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify({ refresh_token: 'rt', scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: token }))) as unknown as typeof fetch })
+  await completeOAuth(db, tenant, 'code', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => new Response(JSON.stringify({ refresh_token: fixtureRefreshToken, scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: token }))) as unknown as typeof fetch })
 }
 function addLead(db: Database.Database, tenant: string, contact: string) {
   const job = createJob(db, tenant, { business_name: 'Acme', industry: 'roofing', location: 'Toronto' })
@@ -77,9 +81,33 @@ test('designated test tenant: only the exact approved, allowlisted test inbox is
     setTestAddresses(db, T, [TEST_INBOX])
     assert.equal(recipientAllowed(db, T, TEST_INBOX), true)
     // an address merely sharing the inbox local part or a lookalike domain does not
-    assert.equal(recipientAllowed(db, T, 'instinct114114@gmail.com.evil.example'), false)
+    assert.equal(recipientAllowed(db, T, 'dazl-test-fixture@gmail.com.evil.example'), false)
     assert.equal(recipientAllowed(db, T, 'other@gmail.com'), false)
   })
+})
+
+test('#2729 the test workspace requires one configured, allowlisted recipient', () => {
+  const db = setup()
+  const configured = 'dazl-qa-recipient@example.test'
+  setTestAddresses(db, T, [TEST_INBOX, configured, BUSINESS])
+  const prior = process.env.OUTREACH_TEST_INBOX
+  try {
+    designated(() => {
+      delete process.env.OUTREACH_TEST_INBOX
+      assert.equal(recipientAllowed(db, T, TEST_INBOX), false)
+      process.env.OUTREACH_TEST_INBOX = `${configured}, ${BUSINESS}`
+      assert.equal(recipientAllowed(db, T, configured), false)
+      process.env.OUTREACH_TEST_INBOX = configured.toUpperCase()
+      assert.equal(recipientAllowed(db, T, TEST_INBOX), false)
+      assert.equal(recipientAllowed(db, T, BUSINESS), false)
+      assert.equal(recipientAllowed(db, T, configured), true)
+      assert.equal(recipientAllowed(db, OTHER, BUSINESS), true)
+    })
+  } finally {
+    if (prior === undefined) delete process.env.OUTREACH_TEST_INBOX
+    else process.env.OUTREACH_TEST_INBOX = prior
+    db.close()
+  }
 })
 
 test('#1364 a real company address names the test workspace restriction, personal providers keep their own reason', () => {
@@ -154,7 +182,7 @@ test('send boundary: allowlist revocation during the token await stops the send 
       if (String(u).includes('oauth2') || String(u).includes('token')) {
         // the operator narrows the allowlist while the send path waits on the token
         db.prepare('DELETE FROM sequence_settings WHERE tenant_id = ?').run(T)
-        return json({ access_token: 'at-1' })
+        return json({ access_token: fixtureAccessToken })
       }
       return json({}, 404)
     }) as unknown as typeof fetch
@@ -173,7 +201,7 @@ test('sequence step: allowlist revocation during the token await stops the step 
   migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db); migrateSequences(db); seedOffers(db, [T])
   const state = new URL(startOAuth(db, T, { env: oauthEnv, now: NOW })).searchParams.get('state')!
   const idToken = 'x.' + Buffer.from(JSON.stringify({ email: 'me@acme.example', email_verified: true })).toString('base64url') + '.y'
-  await completeOAuth(db, T, 'c', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'rt', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: idToken })) as unknown as typeof fetch })
+  await completeOAuth(db, T, 'c', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => json({ refresh_token: fixtureRefreshToken, scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: idToken })) as unknown as typeof fetch })
   saveSettings(db, T, { sender_name: 'Pat', postal_address: '1 King St W, Toronto ON M5H 1A1' })
   acceptReadConsent(db, T)
   const sent: string[] = []
@@ -183,7 +211,7 @@ test('sequence step: allowlist revocation during the token await stops the step 
     if (url.includes('oauth2')) {
       tokenCalls++
       if (tokenCalls === 2) db.prepare('DELETE FROM sequence_settings WHERE tenant_id = ?').run(T)
-      return json({ access_token: 'at' })
+      return json({ access_token: fixtureAccessToken })
     }
     if (url.includes('/threads/')) return json({ messages: [] })
     if (url.includes('messages?q=')) return json({ messages: [] })
@@ -221,7 +249,7 @@ async function calibrationFixture(mailbox: string) {
   db.exec('DROP TRIGGER IF EXISTS leads_only_while_running')
   const state = new URL(startOAuth(db, T, { env: oauthEnv, now: NOW })).searchParams.get('state')!
   const idToken = 'x.' + Buffer.from(JSON.stringify({ email: mailbox, email_verified: true })).toString('base64url') + '.y'
-  await completeOAuth(db, T, 'c', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'rt', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: idToken })) as unknown as typeof fetch })
+  await completeOAuth(db, T, 'c', state, { env: oauthEnv, master, now: NOW, fetchImpl: (async () => json({ refresh_token: fixtureRefreshToken, scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: idToken })) as unknown as typeof fetch })
   saveSettings(db, T, { sender_name: 'Pat', postal_address: '1 King St W, Toronto ON M5H 1A1' })
   enable(db, T, { version: CONSENT_VERSION, attestations: [...ATTESTATIONS], daily_cap: 20 })
   const job = createJob(db, T, { business_name: 'Acme', industry: 'x', location: 'y' })
@@ -232,7 +260,7 @@ async function calibrationFixture(mailbox: string) {
   assert.deepEqual(acceptLaunchPolicy(db, T, pol as never, NOW), { ok: true })
   const sent: string[] = []
   const to = () => sent.map(r => /^To: (.*)$/m.exec(Buffer.from(r, 'base64url').toString())?.[1])
-  const fetchImpl = (async (u: unknown) => (String(u).includes('oauth2') || String(u).includes('token') ? json({ access_token: 'at' }) : json({}, 404))) as unknown as typeof fetch
+  const fetchImpl = (async (u: unknown) => (String(u).includes('oauth2') || String(u).includes('token') ? json({ access_token: fixtureAccessToken }) : json({}, 404))) as unknown as typeof fetch
   const d = { flags: { AUTOPILOT_AVAILABLE: '1', AUTOPILOT_ENABLED: '1' }, env: oauthEnv, master, now: NOW, baseUrl: 'https://app.test', fetchImpl, sendFn: (async (_t: string, raw: string) => { sent.push(raw); return { id: 'g' + sent.length } }) as never }
   return { db, sent, to, d }
 }
@@ -278,7 +306,7 @@ test('calibration: allowlist revocation during the token await stops the launch 
   const revokingFetch = (async (u: unknown) => {
     if (String(u).includes('oauth2') || String(u).includes('token')) {
       db.prepare('DELETE FROM sequence_settings WHERE tenant_id = ?').run(T)
-      return json({ access_token: 'at' })
+      return json({ access_token: fixtureAccessToken })
     }
     return json({}, 404)
   }) as unknown as typeof fetch
@@ -322,7 +350,7 @@ test('follow-up: allowlist revocation during the token await stops the send and 
     if (String(u).includes('oauth2') || String(u).includes('token')) {
       // the operator narrows the allowlist while the send path waits on the token
       db.prepare('DELETE FROM sequence_settings WHERE tenant_id = ?').run(T)
-      return json({ access_token: 'at' })
+      return json({ access_token: fixtureAccessToken })
     }
     return json({}, 404)
   }) as unknown as typeof fetch

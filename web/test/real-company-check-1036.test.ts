@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { setTestAddresses } from '../lib/outreach/sequences.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { FixtureError } from '../lib/outreach/test-fixture.ts'
 import type { Get } from '../lib/connectors/sitecrawl.ts'
 import { findWorkEmail } from '../lib/people/work-email.ts'
@@ -17,17 +17,17 @@ import { CALIBRATION_CANDIDATES_SQL } from '../lib/outreach/calibration.ts'
 
 const T = 'real-check-tenant'
 const STAGING = { DAZL_ENV: 'staging' }
-const PROSE = '<p>Bluebonnet Realty is a boutique real estate firm servicing the Greater Austin area. We help buyers and sellers with every step of the process, and we care about the neighborhoods we work in and the people who live there.</p>'
+const PROSE = '<p>Sample Harbor Realty is a boutique real estate firm servicing the Greater Example area. We help buyers and sellers with every step of the process, and we care about the neighborhoods we work in and the people who live there.</p>'
 const card = (name: string, email: string, role: string) => `<div class="team-member__container" data-search-string="${name} ${email}" data-tags="[]" > <a class="team-member__link" href="/agent/x"> <div class="team-member__info"> <span class="team-member__name">${name}</span> <span class="team-member__role">${role}</span> </div> </a> </div>`
 const html = (b: string) => `<html><body>${b}</body></html>`
 const PAGES: Record<string, string> = {
   '/robots.txt': 'User-agent: *\nAllow: /',
-  '/': html(`${PROSE}<p>Bluebonnet Realty, 100 Example Ave, Cedar Park, TX 78613</p><a href="/team">Our Team</a><a href="/contact">Contact</a>`),
-  '/team': html(`${PROSE}${card('Maya Thornton', 'maya@bluebonnetrealty.com', 'Real Estate Broker | Owner')}${card('Owen Pike', 'owen@bluebonnetrealty.com', 'Real Estate Agent')}`),
-  '/contact': html(`${PROSE}<a href="mailto:office@bluebonnetrealty.com">Email the office</a>`),
+  '/': html(`${PROSE}<p>Sample Harbor Realty, 100 Example Ave, Example City, TX 00000</p><a href="/team">Our Team</a><a href="/contact">Contact</a>`),
+  '/team': html(`${PROSE}${card('Avery Fixture', 'avery.fixture@sampleharborrealty.example', 'Real Estate Broker | Owner')}${card('Casey Fixture', 'casey.fixture@sampleharborrealty.example', 'Real Estate Agent')}`),
+  '/contact': html(`${PROSE}<a href="mailto:office@sampleharborrealty.example">Email the office</a>`),
 }
 const get: Get = async url => { const p = PAGES[new URL(url).pathname]; return p !== undefined ? { status: 200, body: p, finalUrl: url } : { status: 404, body: '', finalUrl: url } }
-const INPUT = { company: 'Bluebonnet Realty', url: 'https://bluebonnetrealty.com/', who: 'Broker; Owner' }
+const INPUT = { company: 'Sample Harbor Realty', url: 'https://sampleharborrealty.example/', who: 'Broker; Owner' }
 function setup() { const db = new Database(':memory:'); migrateAllSqlite(db); process.env.OUTREACH_TEST_TENANT_ID = T; setTestAddresses(db, T, [TEST_INBOX]); return db }
 
 test('#1036 real-company check: staging test tenant only; input validated (http(s) host, 1-4 roles, no IP / port)', async () => {
@@ -37,7 +37,7 @@ test('#1036 real-company check: staging test tenant only; input validated (http(
   await assert.rejects(runRealCompanyCheck(db, 'other', INPUT, { env: STAGING, get, gapMs: 0 }), (e: unknown) => e instanceof FixtureError && e.code === 'test_tenant_only')
   assert.equal((db.prepare('SELECT count(*) AS n FROM leads').get() as { n: number }).n, 0, 'nothing created by a refusal')
   assert.deepEqual(parseRealCheckInput(INPUT), INPUT)
-  assert.equal(parseRealCheckInput({ ...INPUT, url: 'http://bluebonnetrealty.com/' })?.url, 'https://bluebonnetrealty.com/', 'http is read as https (the crawler reads https only)')
+  assert.equal(parseRealCheckInput({ ...INPUT, url: 'http://sampleharborrealty.example/' })?.url, 'https://sampleharborrealty.example/', 'http is read as https (the crawler reads https only)')
   for (const bad of [null, {}, { ...INPUT, url: 'ftp://x.com' }, { ...INPUT, url: 'http://10.0.0.1/' }, { ...INPUT, url: 'https://x.com:8080/' }, { ...INPUT, url: 'https://user:pw@x.com/' }, { ...INPUT, who: '' }, { ...INPUT, who: 'a;b;c;d;e' }, { ...INPUT, company: 'x' }])
     assert.equal(parseRealCheckInput(bad), null, JSON.stringify(bad))
 })
@@ -45,13 +45,13 @@ test('#1036 real-company check: staging test tenant only; input validated (http(
 test('#1036 real-company check end to end: real crawl settles the site and names the buyer; one click gives the published work email', async () => {
   const db = setup(); const calls: string[] = []
   const r = await runRealCompanyCheck(db, T, INPUT, { env: STAGING, get, gapMs: 0, now: Date.parse('2026-11-13T12:00:00Z') })
-  assert.equal(r.site, 'bluebonnetrealty.com'); assert.deepEqual(r.people, ['Maya Thornton, Real Estate Broker | Owner'])
+  assert.equal(r.site, 'sampleharborrealty.example'); assert.deepEqual(r.people, ['Avery Fixture, Real Estate Broker | Owner'])
   const lead = db.prepare('SELECT company, contact, source_kind, signal FROM leads WHERE id = ?').get(r.leadId) as { company: string; contact: string | null; source_kind: string; signal: string }
-  assert.deepEqual([lead.company, lead.contact, lead.source_kind], ['Bluebonnet Realty', null, 'staging_check']); assert.match(lead.signal, /Not a scan finding/)
-  const w = await findWorkEmail(db, T, r.leadId, 'Maya Thornton|Real Estate Broker | Owner', { env: STAGING, now: 1_794_000_000, fetchImpl: (async (u: RequestInfo | URL) => { calls.push(String(u)); throw new Error('no provider call') }) as typeof fetch })
+  assert.deepEqual([lead.company, lead.contact, lead.source_kind], ['Sample Harbor Realty', null, 'staging_check']); assert.match(lead.signal, /Not a scan finding/)
+  const w = await findWorkEmail(db, T, r.leadId, 'Avery Fixture|Real Estate Broker | Owner', { env: STAGING, now: 1_794_000_000, fetchImpl: (async (u: RequestInfo | URL) => { calls.push(String(u)); throw new Error('no provider call') }) as typeof fetch })
   assert.equal(w.status, 'published', JSON.stringify(w))
   const row = (w as { row: Parameters<typeof workEmailCopy>[0] }).row
-  assert.deepEqual([row.address, row.source_url], ['maya@bluebonnetrealty.com', 'https://bluebonnetrealty.com/team']); assert.equal(workEmailCopy(row).headline, 'Work email')
+  assert.deepEqual([row.address, row.source_url], ['avery.fixture@sampleharborrealty.example', 'https://sampleharborrealty.example/team']); assert.equal(workEmailCopy(row).headline, 'Work email')
   assert.deepEqual(calls, [])
   assert.deepEqual(deleteRealCompanyChecks(db, T), { deleted: 1 })
   for (const t of ['leads', 'work_email_lookups', 'email_candidates']) assert.equal((db.prepare(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n, 0, t)
@@ -87,7 +87,7 @@ test('#1036 review R4: removing checks is refused while a crawl or a lookup runs
   const r = await runRealCompanyCheck(db, T, INPUT, { env: STAGING, get, gapMs: 0 })
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('other-job', 'other-tenant', ?, 'staging check', 'staging check', 'done')").run('dazl real-company Find work email check (staging test)')
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('real-play', ?, 'Austin brokerages', 'real estate', 'Austin', 'done')").run(T)
-  db.prepare("INSERT INTO work_email_lookups (tenant_id, lead_id, target, status, updated_at) VALUES (?, ?, 'Maya Thornton|Real Estate Broker | Owner', 'pending', ?)").run(T, r.leadId, now())
+  db.prepare("INSERT INTO work_email_lookups (tenant_id, lead_id, target, status, updated_at) VALUES (?, ?, 'Avery Fixture|Real Estate Broker | Owner', 'pending', ?)").run(T, r.leadId, now())
   assert.throws(() => deleteRealCompanyChecks(db, T), (e: unknown) => e instanceof FixtureError && e.code === 'check_in_flight')
   db.prepare('DELETE FROM work_email_lookups').run()
   db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES ('crawling', ?, 'dazl real-company Find work email check (staging test)', 'staging check', 'staging check', 'running')").run(T)

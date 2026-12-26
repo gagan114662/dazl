@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { fixtureAvailable, FixtureError } from '../outreach/test-fixture.ts'
-import { TEST_INBOX } from '../outreach/service.ts'
+import { approvedFixtureInbox, fixtureAvailable, FixtureError } from '../outreach/test-fixture.ts'
 import { tableExists } from '../outreach/send-budget.ts'
 
 // Test-only FIRST-TOUCH fixture for the operator-designated test tenant (#411 live journey).
@@ -44,7 +43,9 @@ export function firstTouchFixtureExists(db: Database.Database, tenantId: string)
 }
 
 export function createFirstTouchFixture(db: Database.Database, tenantId: string, now = Math.floor(Date.now() / 1000)): FirstTouchFixture {
-  if (typeof tenantId !== 'string' || !tenantId || !fixtureAvailable(db, tenantId)) throw new FixtureError('test_tenant_only')
+  if (typeof tenantId !== 'string' || !tenantId) throw new FixtureError('test_tenant_only')
+  const inbox = approvedFixtureInbox(db, tenantId)
+  if (!inbox) throw new FixtureError('test_tenant_only')
   return db.transaction((): FirstTouchFixture => {
     const existing = fixtureLead(db, tenantId)
     if (existing) return { ...existing, created: false }
@@ -56,7 +57,7 @@ export function createFirstTouchFixture(db: Database.Database, tenantId: string,
     db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status) VALUES (?, ?, ?, 'test only', 'test only', 'running')").run(jobId, tenantId, FIRST_TOUCH_FIXTURE_JOB)
     db.prepare(`INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, evidence_excerpt, confidence, score, fit, intent, action, review_reason, source_kind, created_at)
       VALUES (?, ?, '', ?, ?, ?, ?, ?, 90, 90, 4, 3, 3, 'quote_unconfirmed', 'test', ?)`)
-      .run(leadId, jobId, FIRST_TOUCH_FIXTURE_COMPANY, TEST_INBOX, FIRST_TOUCH_FIXTURE_SIGNAL, FIRST_TOUCH_FIXTURE_SRC, FIRST_TOUCH_FIXTURE_EXCERPT, now)
+      .run(leadId, jobId, FIRST_TOUCH_FIXTURE_COMPANY, inbox, FIRST_TOUCH_FIXTURE_SIGNAL, FIRST_TOUCH_FIXTURE_SRC, FIRST_TOUCH_FIXTURE_EXCERPT, now)
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ? AND status = 'running'").run(jobId)
     return { jobId, leadId, created: true }
   }).immediate()

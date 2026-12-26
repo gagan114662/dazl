@@ -11,7 +11,7 @@ import { migrateReplies } from '../lib/outreach/replies.ts'
 import { migrateSequences, sequenceStatusByLead } from '../lib/outreach/sequences.ts'
 import { createRankingFixture } from '../lib/scan/ranking-fixture.ts'
 import { lookalikeSignals } from '../lib/scan/lookalike.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 
 // Contract test for the GET /api/leads read slice. The SQLite adapter must
 // return results identical to the existing sync store calls on the same

@@ -130,6 +130,10 @@ assert_state() {
   g=$(val DAZL_COMMIT_SHA "$RELEASE_ENV"); [ -z "$g" ] || [ "$g" = "$EXPECT_BUILD" ] || fail "[$where] $RELEASE_ENV: DAZL_COMMIT_SHA=$g, expected $EXPECT_BUILD"
   for f in "$ENV_FILE" "$RELEASE_ENV"; do g=$(val DB_PATH "$f"); [ -z "$g" ] || [ "$g" = "$STAGING_DB" ] || fail "[$where] $f sets DB_PATH=$g: a conflicting override of $STAGING_DB"; done
   for f in "$ENV_FILE" "$RELEASE_ENV"; do g=$(val DAZL_STAGING_REAL_GMAIL "$f"); [ -z "$g" ] || [ "$g" = 0 ] || fail "[$where] $f: DAZL_STAGING_REAL_GMAIL=$g (must be unset or 0)"; done
+  FIXTURE_INBOX=$(val OUTREACH_TEST_INBOX "$RELEASE_ENV")
+  if ! grep -Eq '^(export )?OUTREACH_TEST_INBOX=' "$RELEASE_ENV"; then
+    FIXTURE_INBOX=$(val OUTREACH_TEST_INBOX "$ENV_FILE")
+  fi
   pid=$(sv MainPID); [ "$pid" -gt 0 ] 2>/dev/null || fail "[$where] no main pid"; MAINPID=$pid       # the RUNNING service's own environment, not just the files
   [ -r "/proc/$pid/environ" ] || fail "[$where] cannot read /proc/$pid/environ"
   tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DAZL_STAGING_REAL_GMAIL=1' && fail "[$where] the running service has DAZL_STAGING_REAL_GMAIL=1"
@@ -164,7 +168,7 @@ if [ "$MODE" != preflight ]; then
 fi
 [ "$MODE" != preflight ] || { [ -d "$OUT_ROOT" ] && [ "$(stat -c '%U:%a' -- "$OUT_ROOT")" = "$RUN_AS:700" ] || note "NOTE: $OUT_ROOT will be created $RUN_AS:700 at plan/apply time"; }
 
-TOOL() { runuser -u "$RUN_AS" -- env DAZL_ENV=staging DB_PATH="$STAGING_DB" DAZL_STAGING_REAL_GMAIL=0 DAZL_FIXTURE_DB_IDENTITY="$S_ID" DAZL_FIXTURE_PROD_DB_IDENTITY="$P_ID" \
+TOOL() { runuser -u "$RUN_AS" -- env DAZL_ENV=staging DB_PATH="$STAGING_DB" DAZL_STAGING_REAL_GMAIL=0 OUTREACH_TEST_INBOX="$FIXTURE_INBOX" DAZL_FIXTURE_DB_IDENTITY="$S_ID" DAZL_FIXTURE_PROD_DB_IDENTITY="$P_ID" \
   "$NODE" --preserve-symlinks --preserve-symlinks-main --experimental-strip-types --no-warnings "$HERE/scripts/$1" "${@:2}"; }
 # The tool resolves better-sqlite3 from a node_modules next to it; that is a symlink INSIDE A TEMPORARY OPERATOR RUN DIRECTORY (below, under /run), never in the release.
 RUNDIR=$(mktemp -d /run/fixture-988.XXXXXX) || fail "cannot create a run directory"; chmod 0755 "$RUNDIR"

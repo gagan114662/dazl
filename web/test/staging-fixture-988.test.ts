@@ -5,16 +5,17 @@ import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb } from '../lib/db/client.ts'
 import { createQueryJob, finishJob, type LeadRow } from '../lib/scan/store-db.ts'
-import { apply as applyBound, checkBinding, checkDbFile, plan, fixtureLeads, FixtureRefused, JOB_ID, QA_EMAIL, FIXTURE_TAG, STAGING_DB_PATH, type Env } from '../scripts/staging-fixture-988.mts'
+import { apply as applyBound, checkBinding, checkDbFile, plan, fixtureLeads, FixtureRefused, JOB_ID, FIXTURE_TAG, STAGING_DB_PATH, type Env } from '../scripts/staging-fixture-988.mts'
 import { backupTo, compareAfter, prepare, restoreCheck, takeSnapshot } from '../scripts/staging-fixture-988-checks.mts'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+const QA_EMAIL = 'qa-owner@example.test'
 const NOW = 1_800_000_000
 // the suites below exercise the data rules against in-memory databases (no file identity exists); the binding itself has its own tests further down
 const apply = (db: Database.Database, env: Env, tenant: string | undefined, now: number) => applyBound(db, env, tenant, now, 'unbound-test-only')
-const STAGING: Env = { DAZL_ENV: 'staging', DB_PATH: '/var/lib/dazl-staging/app.db' }
+const STAGING: Env = { DAZL_ENV: 'staging', DB_PATH: '/var/lib/dazl-staging/app.db', OUTREACH_TEST_INBOX: QA_EMAIL }
 const user = (db: Database.Database, id: string, email: string) => db.prepare('INSERT INTO users (id, email, name, business_name, password_hash, salt) VALUES (?, ?, ?, ?, ?, ?)').run(id, email, 'Owner', 'Biz', 'not-a-real-hash', 'salt')
 async function world() {
   const db = new Database(':memory:'); db.pragma('foreign_keys = ON'); migrateAllSqlite(db)
@@ -33,6 +34,18 @@ const dump = (db: Database.Database) => {
   return out
 }
 const count = (db: Database.Database, t: string, where = '1=1') => (db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE ${where}`).get() as { n: number }).n
+
+test('#2729 staging selects the configured inbox and refuses missing or malformed settings', async () => {
+  const db = await world()
+  try {
+    assert.equal(plan(db, { ...STAGING, OUTREACH_TEST_INBOX: QA_EMAIL.toUpperCase() }, NOW).tenant, 'QA1')
+    for (const OUTREACH_TEST_INBOX of [undefined, `${QA_EMAIL},other@example.test`]) {
+      assert.throws(() => plan(db, { ...STAGING, OUTREACH_TEST_INBOX }, NOW), { reason: 'test_inbox_unavailable' })
+    }
+    assert.throws(() => plan(db, { ...STAGING, OUTREACH_TEST_INBOX: 'absent@example.test' }, NOW), { reason: 'tenant_missing' })
+    assert.equal(count(db, 'scan_jobs', `id = '${JOB_ID}'`), 0)
+  } finally { db.close() }
+})
 const refused = (fn: () => unknown, reason: string) => assert.throws(fn, (e: unknown) => e instanceof FixtureRefused && e.reason === reason, reason)
 
 test('#988 fixture: dry-run (the default) writes nothing and names the exact expected changes', async () => {
@@ -96,7 +109,7 @@ test('#988 fixture: refuses any other tenant: wrong or missing --tenant-id, a mi
   const bare = new Database(':memory:'); migrateAllSqlite(bare); user(bare, 'OTHER', 'someone-else@example.test')
   refused(() => apply(bare, STAGING, 'OTHER', NOW), 'tenant_missing'); assert.equal(count(bare, 'users'), 1, 'no user was created'); assert.equal(count(bare, 'scan_jobs'), 0)
   user(bare, 'QA1', QA_EMAIL)
-  let dup = true; try { user(bare, 'QA2', 'Instinct114114@Gmail.com') } catch { dup = false }   // the column may already forbid a case-variant duplicate
+  let dup = true; try { user(bare, 'QA2', QA_EMAIL.toUpperCase()) } catch { dup = false }   // the column may already forbid a case-variant duplicate
   if (dup) refused(() => apply(bare, STAGING, 'QA1', NOW), 'ambiguous_tenant')
   assert.equal(count(bare, 'scan_jobs'), 0, 'nothing written')
   bare.close(); db.close()
