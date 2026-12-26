@@ -2,7 +2,7 @@
 
 These rules apply to changes anywhere in this repository. Read `docs/NEVER-AGAIN.md` and the repository release and review instructions before changing or deploying code.
 
-**The goal (owner, 2026-12-24):** ship dazl. TrajectDB decides what we fix. No fix to search or leads starts without trace evidence. This replaces "fix every open issue" and any older work order; where another document disagrees with this file, this file wins.
+**The goal (owner, 2026-12-24):** ship dazl. TrajectDB decides what we fix. No fix to search or leads starts without trace evidence. Every open issue is to be finished with live proof (owner, 2026-12-26), in the order issue #2722 gives; where another document disagrees with this file, this file wins.
 
 ## The loop
 
@@ -14,7 +14,21 @@ These rules apply to changes anywhere in this repository. Read `docs/NEVER-AGAIN
 6. Compare with the last release. Keep it if the score improves and nothing else gets worse. Otherwise revert it.
 7. If two fixes do not move the score, stop and tell the owner whether it is a code problem or the data does not exist.
 
-Before starting a task, after each deploy and once a day, run `npm run why -- --agents` in `web/`. It shows where agents lost work: merged but not live, PRs nobody finished, stalled tasks, causes and checks that keep failing. Do its next step before starting anything new. When a cause or check repeats, fix it once with a test or a rule. Never weaken a check, a spending limit or the Ready rule to clear a line.
+**Fixing our own mistakes.** After each deploy and every three hours, the recurring task runs `npm run why -- --agents` in `web/`. It ends with two steps: `Mistake to fix`, the error agents repeat most, and `Next`, the work nobody finished. The run does both.
+
+- A run ends with a pull request, or with an open issue and who is on it now. A report, a card or a handover is not an end. It does not wait for the owner to read anything.
+- Fix what lets the mistake happen: a rule here, a skill, a script or a check. In the same pull request set that line's `zeroFrom` in `web/lib/evals/agent-why.ts`. From that day the page counts it again, and a mistake that comes back is first in line.
+- "Who writes this fix?" has a name. A pull request belongs to the agent whose task opened it. If the owner's account opened it with no task, the lead agent gives it to a builder within the hour and says so on the pull request.
+- Never weaken a check, a spending limit or the Ready rule to clear a line.
+
+### Commands that fail in the app
+
+Each of these failed in many tasks. Do the second part from the start.
+
+- `infinitary-task-axi` and the other `infinitary-…-axi` commands are shell commands. Run them with the shell tool. They are not tools of their own.
+- `reviewer-opus`, `reviewer-sonnet` and `reviewer-haiku` do not exist as agent types in an Infinitary session. Start a `general-purpose` agent with the `model` set to that model, and the text of `.claude/agents/<name>.md` first in its brief.
+- A worktree in the app has no GitHub remote. Run `export GH_REPO=gagan114662/dazl` before the first `gh` command.
+- `npm run why` needs the trace key. On the VPS, run it through the app's Secrets reference `trajectdb-key`. Without the key it answers HTTP 401 or 403.
 
 Scores per search: `ready_count`, `accepted_count`, `named_person_rate`, `reachable_rate`, `minutes_to_30_leads`, `failed_steps`. A missing value is "unknown", never 0. Never store lead names, emails or page text in traces, datasets or experiments.
 
