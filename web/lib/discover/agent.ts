@@ -10,6 +10,7 @@ import { markdownSections, type HeadingSection } from '../section-evidence.ts'
 import { withEarlierCopy } from './page-copies.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { accountSite } from '../scan/company-identity.ts'
+import { atsPostingRef } from '../sources/ats-posting.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
@@ -122,6 +123,16 @@ Use "note" for one sentence when you found fewer leads than asked for, saying wh
 
 const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '')
 const httpUrl = (v: unknown): string | null => { const s = str(v, 500); try { const u = new URL(s); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null } catch { return null } }
+function citationUrl(v: unknown): string | null {
+  const raw = typeof v === 'string' ? v.trim() : ''
+  const parsed = URL.parse(raw)
+  if (parsed?.hostname === 'jobs.ashbyhq.com') {
+    if (raw.length > 500 || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return null
+    // Keep malformed paths intact so they cannot gain posting proof through URL normalization.
+    return atsPostingRef(raw) ? parsed.href : raw
+  }
+  return httpUrl(v)
+}
 const day = (v: unknown): string | null => { const s = str(v, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) ? s : null }
 export const publishedEmail = (v: unknown, source: unknown): { email: string | null; email_source_url: string | null } => {
   const e = str(v, 254).toLowerCase(), src = httpUrl(source)
@@ -161,7 +172,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
   const parse_counts = parseDropCounts(items.length)
   for (const item of items) {
     const l = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-    const company = str(l.company, 150), signal = str(l.signal, 500), evidence_url = httpUrl(l.evidence_url)
+    const company = str(l.company, 150), signal = str(l.signal, 500), evidence_url = citationUrl(l.evidence_url)
     if (!company || !signal || !evidence_url) {
       parse_counts[missingParserField(company, signal)]++
       continue
@@ -174,7 +185,7 @@ export function parseLeads(text: string, max: number): { leads: DiscoveredLead[]
     const person = str(l.person, 120) || null
     const linkedin = httpUrl(l.linkedin_url)
     const alternate = l.alternate_evidence as { url?: unknown; quote?: unknown; date?: unknown } | null | undefined
-    const alternateUrl = httpUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
+    const alternateUrl = citationUrl(alternate?.url), alternateQuote = str(alternate?.quote, 300)
     const eventKind = EVENT_KINDS.find(kind => kind === l.event_kind)   // one of the five words, or nothing
     const lead: DiscoveredLead = {
       company, signal, evidence_url, domain, signal_date: day(l.signal_date), evidence_quote: str(l.evidence_quote, 300) || null,

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import type { DiscoverResult, DiscoveredLead } from '../lib/discover/agent.ts'
 import { isShown } from '../lib/discover/check.ts'
@@ -17,8 +18,8 @@ const careers = 'https://ferndental.example/careers/receptionist'
 const ats = 'https://job-boards.greenhouse.io/ferndental/jobs/123'
 const record = 'https://boards-api.greenhouse.io/v1/boards/ferndental/jobs/123'
 
-async function scan({ source, status, alternate = careers, page, apiDay, seen = true, onSecondPass = false, returnedAlternate = true, extraPages = [] }: {
-  source: string; status: number; alternate?: string; page: string; apiDay?: string; seen?: boolean; onSecondPass?: boolean; returnedAlternate?: boolean;
+async function scan({ source, status, alternate = careers, page, api, seen = true, onSecondPass = false, returnedAlternate = true, extraPages = [] }: {
+  source: string; status: number; alternate?: string; page: string; api?: { url: string; body: object }; seen?: boolean; onSecondPass?: boolean; returnedAlternate?: boolean;
   extraPages?: DiscoverResult['seen']
 }) {
   const lead: DiscoveredLead = {
@@ -44,7 +45,7 @@ async function scan({ source, status, alternate = careers, page, apiDay, seen = 
       reads.push(url)
       if (url === source) return new Response('Sign in to see the posting', { status })
       if (url === alternate) return new Response(`<html><body>${page}</body></html>`)
-      if (url === record && apiDay) return Response.json({ first_published: apiDay })
+      if (api && url === api.url) return Response.json(api.body)
       return new Response(null, { status: 404 })
     },
   })
@@ -60,11 +61,29 @@ test('an unreadable Indeed posting falls back to the matching employer posting a
 })
 
 test('a forbidden ZipRecruiter listing can use the exact ATS posting record on the second pass', async () => {
-  const result = await scan({ source: zip, status: 403, alternate: ats, page: `<p>${quote}.</p>`, apiDay: posted, onSecondPass: true })
+  const result = await scan({ source: zip, status: 403, alternate: ats, page: `<p>${quote}.</p>`, api: { url: record, body: { first_published: posted } }, onSecondPass: true })
   assert.equal(result.passes, 2)
   assert.deepEqual([result.lead.evidence_url, result.lead.date, result.lead.date_source, result.lead.date_on_page, isShown(result.lead)],
     [ats, posted, 'page', true, true])
   assert.deepEqual(result.reads, [zip, ats, record])
+})
+
+test('#2738 the employer fallback keeps the exact spaced Ashby posting’s date', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('./fixtures/research-ats-boards.json', import.meta.url), 'utf8')) as {
+    ashby: { token: string; body: { jobs: { id?: string; jobUrl: string }[] } }
+  }
+  const { token, body: { jobs: [posting, sibling] } } = fixture.ashby
+  const board = 'Fern%20%20Dental'
+  const url = posting.jobUrl.replace(`/${token}/`, `/${board}/`)
+  const api = { url: `https://api.ashbyhq.com/posting-api/job-board/${board}`, body: { jobs: [
+    { ...sibling, jobUrl: url, title: 'Dental Receptionist', isListed: true, publishedAt: indexDay },
+    { ...posting, id: undefined, jobUrl: url, title: 'Dental Receptionist', isListed: true, publishedAt: posted },
+  ] } }
+  const options = { source: zip, status: 403, page: `<p>${quote}.</p>`, api }
+  const { lead } = await scan({ ...options, alternate: url })
+  assert.deepEqual([lead.evidence_url, lead.date, lead.date_on_page], [url, posted, true])
+  const malformed = await scan({ ...options, alternate: url.replace(`/${board}/`, `/other/%2e%2e/${board}/`) })
+  assert.deepEqual([malformed.lead.evidence_url, malformed.lead.date, malformed.reads], [zip, null, [zip]])
 })
 
 test('a Talent sign-in page can use a dated, matching employer posting', async () => {
