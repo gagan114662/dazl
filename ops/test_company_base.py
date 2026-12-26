@@ -105,6 +105,16 @@ class Categories(unittest.TestCase):
 
 
 class Questions(unittest.TestCase):
+    def test_primary_category_exclusions_are_validated_separately(self):
+        known = base.tree_names(TREE)
+        default = base.clean_spec(question(), known)
+        filtered = base.clean_spec(question(exclude_categories=['property_management'], exclude_primary_categories=['caterer', 'hotel', 'made_up']), known)
+        self.assertNotIn('exclude_primary_categories', default)
+        self.assertEqual(filtered['exclude_categories'], ['property_management'])
+        self.assertEqual(filtered['exclude_primary_categories'], ['caterer'])
+        with self.assertRaisesRegex(base.Unusable, 'invalid_exclude_primary_categories'):
+            base.clean_spec(question(exclude_primary_categories='caterer'), known)
+
     def test_a_question_is_checked_and_unknown_kinds_are_refused(self):
         known = base.tree_names(TREE)
         self.assertEqual(base.clean_spec(question(categories=['hotel', 'made_up']), known)['categories'], ['hotel'])
@@ -285,6 +295,15 @@ class Service(unittest.IsolatedAsyncioTestCase):
 
 
 class Store(unittest.IsolatedAsyncioTestCase):
+    async def test_the_category_response_advertises_primary_path_exclusions(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'categories.json').write_text(json.dumps({'release': RELEASE, 'tree': TREE}))
+            async with TestClient(TestServer(base.app(base.Base(folder)))) as client:
+                response = await client.get('/companies/categories')
+                self.assertEqual(response.status, 200)
+                self.assertIs((await response.json())['primary_category_exclusions'], True)
+
     async def test_a_lists_rows_carry_the_contacts_their_own_cached_pages_publish_and_nothing_else(self):
         # #2550: a search's list rows and its download carry the contacts the company's own pages print, from the page cache the
         # search's page reading fills (raw HTML per page, keyed by company and address); never an address on another firm's domain.
@@ -482,6 +501,14 @@ class Store(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(HAS_DUCKDB, 'needs duckdb with its spatial extension installed')
 class RealQuery(unittest.TestCase):
+    def test_classifier_exclusions_only_use_primary_paths_but_rivals_use_alternates_too(self):
+        parent = 'services_and_business'
+        rows = [place('rejected', 'Rejected Primary', category='caterer', kinds=[parent, 'caterer']),
+                place('kept', 'Retained Primary', category='property_management', kinds=[parent, 'property_management'], also=['caterer']),
+                place('rival', 'Seller Rival', category='property_management', kinds=[parent, 'property_management'], also=['hotel'])]
+        _, got = built(rows, categories=[parent], exclude_primary_categories=['caterer'], exclude_categories=['hotel'])
+        self.assertEqual(sorted(got), ['kept'])
+
     def test_only_open_businesses_of_the_kind_inside_the_boundary_are_read(self):
         rows = [place('in', 'In', x=4, y=5), place('corner', 'Corner', x=9.5, y=9.5), place('outside', 'Outside', x=12, y=5), place('abroad', 'Abroad', country='FR'),
                 place('no_country', 'No Country', x=4, y=4, country=None), place('closed', 'Closed', status='permanently_closed'),

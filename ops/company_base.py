@@ -344,9 +344,13 @@ def clean_spec(raw, known):
         if shape is not None and (not isinstance(shape, dict) or shape.get('type') not in ('Polygon', 'MultiPolygon')):
             raise Unusable('invalid_places')
         cleaned.append({'box': box, 'country': country, 'shape': shape})
-    return {'categories': categories, 'exclude_categories': [c for c in texts('exclude_categories', 60) if c in known and c not in categories],
+    spec = {'categories': categories, 'exclude_categories': [c for c in texts('exclude_categories', 60) if c in known and c not in categories],
             'exclude_hosts': texts('exclude_hosts', 200, 253), 'exclude_names': texts('exclude_names', 500, 300),
             'independent_only': raw.get('independent_only') is True, 'places': cleaned}
+    primary = [c for c in texts('exclude_primary_categories', 60) if c in known and c not in categories]
+    if primary:
+        spec['exclude_primary_categories'] = primary
+    return spec
 
 
 def connect(network=False):
@@ -383,9 +387,11 @@ def read_places(c, table, spec):
             select {n} as place, id, name, category, kinds, website, email, phone, address, city, region, coalesce(country, $country) as country,
               confidence, brand, coalesce(list_sort(list_filter(sources, lambda s_: s_ <> '')), []) as sources
             from (select * from {table} where (country = $country or country is null) and x between $west and $east and y between $south and $north
-              and list_has_any(kinds, $categories) and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals)) near
+              and list_has_any(kinds, $categories) and not list_has_any(kinds, $excluded_primary)
+              and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals)) near
             where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))""",
                   {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
+                   'excluded_primary': spec.get('exclude_primary_categories', []),
                    'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None})
     # a business inside two of the places is listed once
     c.execute("""create table listing as select row_number() over () as i, * exclude (place) from found
@@ -603,7 +609,7 @@ def app(base=None):
 
     async def categories(_request):
         data = await asyncio.to_thread(base.release)
-        return {'release': data['release'], 'tree': data['tree'], 'source': NOTICE_TEXT}
+        return {'release': data['release'], 'tree': data['tree'], 'source': NOTICE_TEXT, 'primary_category_exclusions': True}
 
     async def build(request):
         try:

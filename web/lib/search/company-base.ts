@@ -240,7 +240,7 @@ export interface CompanySearch { query: string; offer?: string | null; location?
 export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: string) => Promise<unknown>; signal?: AbortSignal; fetch?: typeof fetch; jobId?: string }): Promise<{ list: CompanyList; best: ListedCompany[] } | null> {
   const ask = deps.fetch ?? fetch, began = Date.now()
   const none = (reason: string) => { console.info(JSON.stringify({ type: 'company_list_none', job_id: deps.jobId, reason, ms: Date.now() - began })); return null }
-  const kinds = await ask(`${searchHost()}/companies/categories`, { signal: bounded(5000, deps.signal) }).then(r => r.ok ? r.json() : null, () => null) as { tree?: unknown } | null
+  const kinds = await ask(`${searchHost()}/companies/categories`, { signal: bounded(5000, deps.signal) }).then(r => r.ok ? r.json() : null, () => null) as { tree?: unknown; primary_category_exclusions?: unknown } | null
   if (typeof kinds?.tree !== 'string' || !kinds.tree) return none('no_company_data')
   const chosen = chosenKinds(await deps.ask(kindsPrompt(input, kinds.tree)), kinds.tree)
   if (!chosen.buyers.length) return none('no_kind_of_business')
@@ -254,10 +254,11 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   }
   if (!places.length) return none('place_not_found')
   const asked = Date.now()
-  const read = async (categories: string[], excluded = chosen.rivals) => {
+  const read = async (categories: string[], excludedPrimary: string[] = []) => {
     const response = await ask(`${searchHost()}/companies`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: bounded(90_000, deps.signal),
-      body: JSON.stringify({ categories, exclude_categories: excluded, independent_only: chosen.independent, places, first: FOR_RESEARCH,
+      body: JSON.stringify({ categories, exclude_categories: chosen.rivals,
+        ...(excludedPrimary.length ? { exclude_primary_categories: excludedPrimary } : {}), independent_only: chosen.independent, places, first: FOR_RESEARCH,
         exclude_names: texts(input.exclude, 500, 300), exclude_hosts: [...new Set((input.excludeSites ?? []).flatMap(s => accountHost(s) ?? []))].slice(0, 200) }),
     })
     return response.ok ? await response.json() as Record<string, unknown> : `host_${response.status}`
@@ -275,22 +276,23 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   if (kept) {
     const refused = samples.map(s => s.kind).filter(kind => !kept.has(kind))
     let checked = buyers.filter(kind => !refused.includes(kind))
-    const excluded = new Set(chosen.rivals)
+    const excludedPrimary: string[] = []
     const parents = kindParents(kinds.tree)
     for (const kind of refused) {
       const ancestors = kindPath(kind, parents).slice(1)
       if (!checked.some(candidate => ancestors.includes(candidate))) continue
-      // A kept parent would otherwise read the refused branch again. If we cannot exclude it without also removing an explicitly
-      // kept child, or would exceed the host's exclusion limit, use the narrower retained kinds alone.
-      if (excluded.size >= MAX_EXCLUDED_KINDS || checked.some(candidate => kindPath(candidate, parents).includes(kind))) {
+      // A kept parent would otherwise read the refused branch again. Use narrower retained kinds when an older host cannot
+      // filter primary paths or when refusing the whole branch would also remove an explicitly kept child.
+      if (kinds.primary_category_exclusions !== true || excludedPrimary.length >= MAX_EXCLUDED_KINDS
+          || checked.some(candidate => kindPath(candidate, parents).includes(kind))) {
         checked = checked.filter(candidate => !ancestors.includes(candidate))
       } else {
-        excluded.add(kind)
+        excludedPrimary.push(kind)
       }
     }
     if (!checked.length) return none('no_kind_is_the_customer')
     if (checked.length < buyers.length) {
-      buyers = checked; body = await read(buyers, [...excluded])
+      buyers = checked; body = await read(buyers, excludedPrimary)
       if (typeof body === 'string') return none(body)
     }
   }
