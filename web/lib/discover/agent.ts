@@ -10,6 +10,7 @@ import { markdownSections, type HeadingSection } from '../section-evidence.ts'
 import { withEarlierCopy } from './page-copies.ts'
 import { classifyProviderFailure } from '../llm/provider-refusal.ts'
 import { accountSite } from '../scan/company-identity.ts'
+import { atsPostingRef } from '../sources/ats-posting.ts'
 import type { SearchMarket } from '../scan/search-market.ts'
 import { newLeaderPlan, requestAsksForNewLeader } from './new-leader-plan.ts'
 import { profileMarketLines } from './profile-market.ts'
@@ -124,10 +125,11 @@ const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.repl
 const httpUrl = (v: unknown): string | null => { const s = str(v, 500); try { const u = new URL(s); return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null } catch { return null } }
 function citationUrl(v: unknown): string | null {
   const raw = typeof v === 'string' ? v.trim() : ''
-  // Ashby validates the original path, which URL parsing can rewrite.
   const parsed = URL.parse(raw)
   if (parsed?.hostname === 'jobs.ashbyhq.com') {
-    return raw.length <= 500 && (parsed.protocol === 'https:' || parsed.protocol === 'http:') ? raw : null
+    if (raw.length > 500 || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return null
+    // Keep malformed paths intact so they cannot gain posting proof through URL normalization.
+    return atsPostingRef(raw) ? parsed.href : raw
   }
   return httpUrl(v)
 }

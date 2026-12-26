@@ -2,6 +2,7 @@
 // public API record is the proof page's own data (no third party), so it counts; nothing else may be guessed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { atsDate, atsPosting } from '../lib/discover/ats-dates.ts'
 import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead } from '../lib/discover/check.ts'
@@ -90,6 +91,21 @@ test('#2738 the normal verifier dates the exact listed job on an Ashby board wit
   const refused = await verify(url.replace(`/${board}/`, `/other/%2e%2e/${board}/`), malformed.f)
   assert.equal(refused.date, null)
   assert.ok(!malformed.seen.includes(api))
+})
+
+test('#2738 equivalent Ashby citations leave room for the next distinct lead', () => {
+  const { ashby: { token, body: { jobs: [posting, sibling] } } } = JSON.parse(
+    readFileSync(new URL('./fixtures/research-ats-boards.json', import.meta.url), 'utf8'),
+  ) as { ashby: { token: string; body: { jobs: { jobUrl: string; title: string }[] } } }
+  const board = 'Expressable%20Careers'
+  const url = posting.jobUrl.replace(`/${token}/`, `/${board}/`)
+  const nextUrl = sibling.jobUrl.replace(`/${token}/`, `/${board}/`)
+  const first = { company: 'Expressable Careers', signal: posting.title, evidence_url: url }
+  const { leads } = parseLeads(JSON.stringify({ leads: [
+    { ...first, evidence_url: url.replace('%20', ' ') }, first,
+    { ...first, signal: sibling.title, evidence_url: nextUrl },
+  ] }), 2)
+  assert.deepEqual(leads.map(lead => lead.evidence_url), [url, nextUrl])
 })
 
 test('DATES nothing is invented: missing, unreadable, future and stale dates all give nothing', async () => {
