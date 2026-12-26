@@ -167,12 +167,10 @@ export function chosenKinds(reply: unknown, tree: string): { buyers: string[]; r
 
 /** How many of a kind's first businesses the check of the kind question sees. */
 const KIND_SAMPLE = 8
+// The directory host accepts at most 60 exclusion categories.
+const MAX_EXCLUDED_KINDS = 60
 
-/**
- * Each chosen kind with the first businesses of the list filed under it, best first. A business filed under a kind below a chosen one
- * counts for the chosen one, as the list matched it (read_places in ops/company_base.py). A kind with none of them is left out.
- */
-export function kindSamples(rows: ListedCompany[], kinds: string[], tree: string): { kind: string; businesses: ListedCompany[] }[] {
+function kindParents(tree: string): Map<string, string> {
   const above = new Map<string, string>(), open: string[] = []
   let last = ''
   for (const [token] of tree.matchAll(/[a-z0-9_]+|[(),]/g)) {
@@ -180,12 +178,27 @@ export function kindSamples(rows: ListedCompany[], kinds: string[], tree: string
     else if (token === ')') open.pop()
     else if (token !== ',') { last = token; if (open.length) above.set(token, open[open.length - 1]) }
   }
+  return above
+}
+
+function kindPath(kind: string | null, parents: Map<string, string>): string[] {
+  const path: string[] = []
+  for (let current = kind; current && !path.includes(current); current = parents.get(current) ?? null) path.push(current)
+  return path
+}
+
+/**
+ * Sample each chosen kind as the directory matches it, including businesses under its descendants. A business can count for both
+ * a chosen parent and a chosen child. A kind with no sample is left out.
+ */
+export function kindSamples(rows: ListedCompany[], kinds: string[], tree: string): { kind: string; businesses: ListedCompany[] }[] {
+  const parents = kindParents(tree)
   const under = new Map(kinds.map(kind => [kind, [] as ListedCompany[]]))
   for (const row of rows) {
-    let kind = row.category
-    while (kind && !under.has(kind)) kind = above.get(kind) ?? null
-    const sample = kind ? under.get(kind) : undefined
-    if (sample && sample.length < KIND_SAMPLE) sample.push(row)
+    for (const kind of kindPath(row.category, parents)) {
+      const sample = under.get(kind)
+      if (sample && sample.length < KIND_SAMPLE) sample.push(row)
+    }
   }
   return [...under].flatMap(([kind, businesses]) => businesses.length ? [{ kind, businesses }] : [])
 }
@@ -241,10 +254,10 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   }
   if (!places.length) return none('place_not_found')
   const asked = Date.now()
-  const read = async (categories: string[]) => {
+  const read = async (categories: string[], excluded = chosen.rivals) => {
     const response = await ask(`${searchHost()}/companies`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: bounded(90_000, deps.signal),
-      body: JSON.stringify({ categories, exclude_categories: chosen.rivals, independent_only: chosen.independent, places, first: FOR_RESEARCH,
+      body: JSON.stringify({ categories, exclude_categories: excluded, independent_only: chosen.independent, places, first: FOR_RESEARCH,
         exclude_names: texts(input.exclude, 500, 300), exclude_hosts: [...new Set((input.excludeSites ?? []).flatMap(s => accountHost(s) ?? []))].slice(0, 200) }),
     })
     return response.ok ? await response.json() as Record<string, unknown> : `host_${response.status}`
@@ -260,10 +273,24 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   const kept = checkedKinds(answer, samples)
   if (samples.length && !kept) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
   if (kept) {
-    const checked = buyers.filter(kind => kept.has(kind) || !samples.some(s => s.kind === kind))
+    const refused = samples.map(s => s.kind).filter(kind => !kept.has(kind))
+    let checked = buyers.filter(kind => !refused.includes(kind))
+    const excluded = new Set(chosen.rivals)
+    const parents = kindParents(kinds.tree)
+    for (const kind of refused) {
+      const ancestors = kindPath(kind, parents).slice(1)
+      if (!checked.some(candidate => ancestors.includes(candidate))) continue
+      // A kept parent would otherwise read the refused branch again. If we cannot exclude it without also removing an explicitly
+      // kept child, or would exceed the host's exclusion limit, use the narrower retained kinds alone.
+      if (excluded.size >= MAX_EXCLUDED_KINDS || checked.some(candidate => kindPath(candidate, parents).includes(kind))) {
+        checked = checked.filter(candidate => !ancestors.includes(candidate))
+      } else {
+        excluded.add(kind)
+      }
+    }
     if (!checked.length) return none('no_kind_is_the_customer')
     if (checked.length < buyers.length) {
-      buyers = checked; body = await read(buyers)
+      buyers = checked; body = await read(buyers, [...excluded])
       if (typeof body === 'string') return none(body)
     }
   }

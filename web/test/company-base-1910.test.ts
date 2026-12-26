@@ -84,17 +84,23 @@ const saasRows = [...Array.from({ length: 40 }, (_, i) => business('information_
 // answers: the model's answer to each question in turn, or what it does instead. first: how many of its rows the search host sends
 // with a list (FOR_RESEARCH in company-base.ts asks it for 400).
 async function findChecked(answers: unknown[], { first = 400, signal = undefined as AbortSignal | undefined } = {}) {
-  const asked: string[] = [], hostAsked: string[][] = []
+  const asked: string[] = [], hostAsked: string[][] = [], hostExcluded: string[][] = []
   const got = await quiet(() => findCompanies(SAAS, { signal, ask: async prompt => { asked.push(prompt); const a = answers[asked.length - 1]; return typeof a === 'function' ? a() : a }, fetch: async (url, init) => {
     const u = new URL(String(url))
     if (u.hostname.includes('nominatim')) return Response.json([place])
     if (u.pathname === '/companies/categories') return Response.json({ release: '2026-12-16.0', tree: SAAS_TREE })
-    const categories = JSON.parse(String(init!.body)).categories as string[]
+    const { categories, exclude_categories } = JSON.parse(String(init!.body)) as { categories: string[]; exclude_categories: string[] }
     hostAsked.push(categories)
-    const kept = saasRows.filter(r => categories.includes(String(r.category)))
+    hostExcluded.push(exclude_categories)
+    const kept = saasRows.filter(row => {
+      const path = row.category === 'information_technology_company'
+        ? ['services_and_business', 'corporate_or_business_office', row.category]
+        : ['services_and_business', 'technical_service', row.category]
+      return path.some(kind => categories.includes(kind)) && !path.some(kind => exclude_categories.includes(kind))
+    })
     return Response.json({ id: String(hostAsked.length).repeat(24), release: '2026-12-16.0', total: kept.length, kept: kept.length, with_website: kept.length, with_email: 0, rows: kept.slice(0, first) })
   } }))
-  return { got, asked, hostAsked }
+  return { got, asked, hostAsked, hostExcluded }
 }
 const chosenLive = { buyer_categories: ['information_technology_company', 'software_development'], seller_categories: [], independent_only: false, places: ['Toronto, Ontario, Canada'] }
 
@@ -143,6 +149,22 @@ test('a kind none of whose businesses the host sent with the list stays chosen, 
   assert.deepEqual(JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]).map((s: { kind: string }) => s.kind), ['information_technology_company'])
   assert.deepEqual(hostAsked, [chosenLive.buyer_categories, ['software_development']])
   assert.equal(got!.list.total, 12)
+})
+
+test('a refused directory kind cannot return through a retained parent (#2672)', async () => {
+  const parent = 'corporate_or_business_office', child = 'information_technology_company', software = 'software_development'
+  const initial = { ...chosenLive, buyer_categories: [parent, child, software] }
+  const { got, asked, hostAsked, hostExcluded } = await findChecked([initial, { ...chosenLive, buyer_categories: [parent, software] }])
+  const samples = JSON.parse(/\nKINDS: (.*)$/.exec(asked[1])![1]) as { kind: string }[]
+  assert.deepEqual(samples.map(sample => sample.kind), [parent, child, software])
+  assert.deepEqual(hostAsked, [[parent, child, software], [parent, software]])
+  assert.deepEqual(hostExcluded, [[], [child]])
+  assert.deepEqual(new Set(got!.best.map(row => row.category)), new Set([software]))
+
+  const keptChild = await findChecked([initial, { ...chosenLive, buyer_categories: [child, software] }])
+  assert.deepEqual(keptChild.hostAsked, [[parent, child, software], [child, software]])
+  assert.deepEqual(keptChild.hostExcluded, [[], []], 'a refused parent must not exclude an explicitly retained child')
+  assert.equal(keptChild.got!.list.total, saasRows.length)
 })
 
 test('a business filed under a kind below a chosen one is checked as one of the chosen kind (#2672)', () => {
