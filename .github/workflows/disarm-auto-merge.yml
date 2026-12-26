@@ -1,0 +1,23 @@
+name: disarm-auto-merge
+# The lead agent turns auto-merge on once the exact head is approved (AGENTS.md, "Shipping without waiting", step 2). GitHub keeps it on
+# when someone pushes again, so a commit nobody reviewed would merge by itself as soon as its checks pass. A push turns it off here,
+# minutes before the required checks can finish. The new head needs its own approval first.
+on:
+  pull_request:
+    types: [synchronize]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  disarm:
+    if: github.event.pull_request.auto_merge != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr merge "$PR" --disable-auto
+          echo "::notice::Auto-merge is off: a new commit arrived after the approval. Review it, then turn auto-merge on again."
