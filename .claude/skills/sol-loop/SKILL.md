@@ -22,7 +22,7 @@ author's (yours):
 
 Find your model from the harness (in a Claude Code cloud session, `get_session` reports it; otherwise your system
 prompt names it). If you cannot tell which model you are, run the `council` instead: it always includes a reviewer
-that is not you. Do not substitute another reviewer silently; record which one you used.
+that is not you. A builder under `full-stop` uses one reviewer agent instead (its step 3). Do not substitute another reviewer silently; record which one you used.
 
 ## Budget
 

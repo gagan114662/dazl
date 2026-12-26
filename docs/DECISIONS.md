@@ -6,7 +6,7 @@ Newest first. A decision changes only when the owner says so.
 ## 2026-12-25: the crew reviews and merges; the first mate is the final authority
 
 Owner decision 2026-12-25: Instinct is removed from dazl's roles. Agents that did not write a change review it; the first
-mate has the final say on merging and deploying a PR its reviewers approved, and cannot overrule a reviewer's open blocker.
+mate has the final say on merging and deploying a PR its reviewers approved, and cannot overrule a reviewer's open blocker or should.
 Nobody merges a change they wrote. Billing, database
 changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first; `AGENTS.md` has the full list.
 This replaces the 2026-11-12 delegation to make owner decisions.

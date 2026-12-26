@@ -20,7 +20,9 @@ that is ready for the lead agent. Your updates may go unread until you stop, so 
 2. **Prove it.** Get proof for every change you made. See "Proof".
 3. **Review it with the `sol-loop` skill** (one reviewer, not your own model). Fix what it rightly finds. This is
    preparation: the review that counts is started by the lead agent after you hand off (`AGENTS.md`, "Shipping without
-   waiting"), so do not run the full council yourself.
+   waiting"), so do not run the full council yourself. If you cannot tell which model you are, use one reviewer agent from
+   `.claude/agents`, not the council that `sol-loop` suggests; say which one in your hand-off, never in the PR, which names
+   no model.
 4. **File the PR with the `file-pr` skill.** Bring `main` in first (see "Updating from main"). Put the review
    result and one line on how you proved the change in the description.
 5. **Babysit the PR with the `babysit-pr` skill.** Fix real CI failures and review findings. Prove each fix
