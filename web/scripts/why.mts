@@ -80,11 +80,13 @@ async function agents(): Promise<string> {
   const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${recent} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
   const live = await liveCommit()
-  const open = await pages('pulls?state=open', 10, a => a), closed = await github<unknown[]>('pulls?state=closed&sort=updated&direction=desc&per_page=100')
+  const open = await pages('pulls?state=open', 10, a => a)
+  // A closed PR can explain an unreleased commit even if it predates the reporting window.
+  const closed = await pages('pulls?state=closed&sort=updated&direction=desc', 30, a => a)
   const ahead = live ? await pages<{ sha?: unknown }>(`compare/${live}...main`, 20, a => (a as { commits?: unknown } | null)?.commits) : null
   return agentReport({
     events, recent: failures, errors: new Map(errors.map(e => [String(e.name), Number(e.n)])), seen,
-    pulls: open && Array.isArray(closed) ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
+    pulls: open && closed ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
   })
 }
 

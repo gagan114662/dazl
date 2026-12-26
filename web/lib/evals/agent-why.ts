@@ -11,7 +11,7 @@ export interface Agents {
   recent: readonly SpanRow[]; errors: ReadonlyMap<string, number>
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
-  /** every open pull request and the closed ones changed lately; null when GitHub could not be read in full */
+  /** the open and closed pull requests; null when GitHub could not be read in full */
   pulls: ReadonlyMap<number, PullRequest> | null
   /** commits on main that the live site does not serve yet; null when that could not be read */
   waiting: ReadonlySet<string> | null
@@ -93,7 +93,7 @@ export function agentReport(d: Agents): string {
 
   // From GitHub and the live site alone, so it holds however old the task is and whatever the agents recorded.
   const late = d.waiting ? pulls.filter(p => p.mergedAt !== null && d.waiting!.has(p.mergeCommit ?? '') && (d.now - p.mergedAt) / MIN > QUIET_MIN) : []
-  // GitHub's list of closed PRs is the newest hundred: work that waits but matches none of them must not read as none
+  // Main can advance without a PR merge, so unmatched commits can still need a release.
   const unplaced = d.waiting?.size && !pulls.some(p => p.mergedAt !== null && d.waiting!.has(p.mergeCommit ?? '')) ? d.waiting.size : 0
   const quiet = pulls.filter(p => p.open && (d.now - p.updatedAt) / MIN > QUIET_MIN)
   const open = quiet.filter(p => owner.has(p.number) && still(owner.get(p.number)!)), nobody = quiet.filter(p => !owner.has(p.number))

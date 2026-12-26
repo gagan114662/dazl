@@ -128,7 +128,7 @@ test('GitHub and store rows are read as they come, with times as numbers or date
   assert.equal(tasksOf(dated, 'DAZL').get('DAZL-1')!.ended, true)
 })
 
-async function run(args: string[], o: { github?: number; endless?: boolean; env?: Record<string, string> } = {}) {
+async function run(args: string[], o: { github?: number; endless?: boolean; closed?: 'two-pages' | 'failed' | 'endless'; env?: Record<string, string> } = {}) {
   const sha = 'a'.repeat(40), asked: string[] = [], tokens: unknown[] = [], now = Date.now()
   const server = createServer((req, res) => {
     const url = req.url ?? ''
@@ -140,6 +140,15 @@ async function run(args: string[], o: { github?: number; endless?: boolean; env?
       if (url.includes('/compare/')) return void res.end(JSON.stringify({ commits: page === 1 ? [{ sha: 'm1' }] : [] }))
       // more than one page of open PRs: the oldest must not fall off
       if (url.includes('state=open')) return void res.end(JSON.stringify(Array.from({ length: page === 1 ? 100 : o.endless ? 100 : 1 }, (_, i) => ({ number: 1000 * page + i, state: 'open', updated_at: new Date(now).toISOString() }))))
+      if (o.closed && (page === 1 || o.closed === 'endless')) {
+        return void res.end(JSON.stringify(Array.from({ length: 100 }, (_, i) => ({
+          number: page * 100 + i, state: 'closed', merged_at: null, updated_at: new Date(now).toISOString(),
+        }))))
+      }
+      if (o.closed === 'failed') {
+        res.statusCode = 503
+        return void res.end('{}')
+      }
       return void res.end(JSON.stringify([{ number: 10, state: 'closed', merged_at: new Date(now - 3 * 3_600_000).toISOString(), merge_commit_sha: 'm1', updated_at: new Date(now).toISOString() }]))
     }
     let body = ''
@@ -163,6 +172,21 @@ async function run(args: string[], o: { github?: number; endless?: boolean; env?
     return { code: await new Promise<number | null>(r => child.on('close', r)), out, asked, tokens }
   } finally { server.close() }
 }
+
+test('npm run why -- --agents finds an unreleased merge on the second closed PR page', async () => {
+  const r = await run(['--agents'], { closed: 'two-pages' })
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /Next: Ask Instinct to deploy what is merged.*DAZL-1 \(#10\)/)
+})
+
+test('npm run why -- --agents reports unknown when closed PR pages fail or hit the cap', async () => {
+  for (const closed of ['failed', 'endless'] as const) {
+    const r = await run(['--agents'], { closed })
+    assert.equal(r.code, 0, r.out)
+    assert.match(r.out, /GitHub could not be read in full/)
+    assert.doesNotMatch(r.out, /No lost work is recorded/)
+  }
+})
 
 test('npm run why -- --agents prints the page and only reads', async () => {
   const r = await run(['--agents'])
