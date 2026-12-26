@@ -131,6 +131,34 @@ class Questions(unittest.TestCase):
 
 
 class CategoryMembership(unittest.TestCase):
+    def test_the_deepest_selected_primary_category_decides_across_real_paths(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest('needs duckdb')
+        rows = [
+            place('1', 'Rejected alternate path', kinds=['other_parent', 'rejected']),
+            place('2', 'Explicitly retained child', kinds=['other_parent', 'rejected', 'kept_child']),
+            place('3', 'Retained sibling', kinds=['other_parent', 'sibling'], also=['rejected']),
+            place('4', 'Rejected common path', kinds=['common_parent', 'rejected']),
+            place('5', 'Rival alternate', kinds=['other_parent', 'sibling'], also=['rival']),
+        ]
+        with duckdb.connect() as c:
+            # Rectangular scope has no geography calls. A non-null shape would fail this fixture.
+            c.execute("create macro ST_GeomFromGeoJSON(s) as s; create macro ST_Point(x, y) as [x,y]; create macro ST_Contains(s,p) as error('unexpected shape')")
+            columns = ', '.join(f'unnest(${n + 1})::{t} as {k}' for n, (k, t) in enumerate(zip(COLUMNS, TYPES)))
+            c.execute(f'create table places as select {columns}', [[r[k] for r in rows] for k in COLUMNS])
+            spec = base.clean_spec(question(categories=['other_parent', 'common_parent', 'kept_child'],
+                exclude_primary_categories=['rejected'], exclude_categories=['rival'], primary_category_precedence=True),
+                {'other_parent', 'common_parent', 'kept_child', 'rejected', 'rival'})
+            self.assertTrue(spec['primary_category_precedence'])
+            self.assertEqual(base.read_places(c, 'places', spec), 2)
+            self.assertEqual(c.execute('select id from listing order by id').fetchall(), [('2',), ('3',)])
+            c.execute('drop table listing')
+            del spec['primary_category_precedence']
+            self.assertEqual(base.read_places(c, 'places', spec), 1)
+            self.assertEqual(c.execute('select id from listing').fetchall(), [('3',)])
+
     def test_a_selected_parent_matches_a_pruned_primary_category_but_not_an_alternate(self):
         try:
             import duckdb
@@ -318,6 +346,7 @@ class Store(unittest.IsolatedAsyncioTestCase):
                 response = await client.get('/companies/categories')
                 self.assertEqual(response.status, 200)
                 self.assertIs((await response.json())['primary_category_exclusions'], True)
+                self.assertIs((await response.json())['primary_category_precedence'], True)
 
     async def test_a_lists_rows_carry_the_contacts_their_own_cached_pages_publish_and_nothing_else(self):
         # #2550: a search's list rows and its download carry the contacts the company's own pages print, from the page cache the

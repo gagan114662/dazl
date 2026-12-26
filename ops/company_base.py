@@ -351,6 +351,8 @@ def clean_spec(raw, known):
     primary = [c for c in texts('exclude_primary_categories', 60) if c in known and c not in categories]
     if primary:
         spec['exclude_primary_categories'] = primary
+        if raw.get('primary_category_precedence') is True:
+            spec['primary_category_precedence'] = True
     return spec
 
 
@@ -388,11 +390,16 @@ def read_places(c, table, spec):
             select {n} as place, id, name, category, kinds, website, email, phone, address, city, region, coalesce(country, $country) as country,
               confidence, brand, coalesce(list_sort(list_filter(sources, lambda s_: s_ <> '')), []) as sources
             from (select * from {table} where (country = $country or country is null) and x between $west and $east and y between $south and $north
-              and list_has_any(kinds, $categories) and not list_has_any(kinds, $excluded_primary)
+              and list_has_any(kinds, $categories)
+              and (not list_has_any(kinds, $excluded_primary) or (
+                $primary_category_precedence and list_contains($categories,
+                  list_last(list_filter(kinds, lambda kind_: list_contains($categories, kind_) or list_contains($excluded_primary, kind_))))
+              ))
               and not list_has_any(kinds, $rivals) and not list_has_any(also, $rivals)) near
             where $shape is null or ST_Contains(ST_GeomFromGeoJSON($shape), ST_Point(x, y))""",
                   {'west': west, 'east': east, 'south': south, 'north': north, 'categories': spec['categories'], 'rivals': spec['exclude_categories'],
                    'excluded_primary': spec.get('exclude_primary_categories', []),
+                   'primary_category_precedence': spec.get('primary_category_precedence', False),
                    'country': p['country'], 'shape': json.dumps(p['shape']) if p['shape'] else None})
     # a business inside two of the places is listed once
     c.execute("""create table listing as select row_number() over () as i, * exclude (place) from found
@@ -610,7 +617,7 @@ def app(base=None):
 
     async def categories(_request):
         data = await asyncio.to_thread(base.release)
-        return {'release': data['release'], 'tree': data['tree'], 'source': NOTICE_TEXT, 'primary_category_exclusions': True}
+        return {'release': data['release'], 'tree': data['tree'], 'source': NOTICE_TEXT, 'primary_category_exclusions': True, 'primary_category_precedence': True}
 
     async def build(request):
         try:
