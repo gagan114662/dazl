@@ -10,7 +10,7 @@ const beforeRollout = Date.parse('2026-12-27T00:00:00Z')
 const report = (calls: [task: string, output: string][], now = afterRollout) => {
   const errors: ToolError[] = calls.map(([task, output]) => ({ name: 'tool Bash', output, task, at: now - 60_000 }))
   return agentReport({
-    events: [], recent: [], errors, seen: new Map([['TEST-1', now]]), pulls: new Map(), waiting: new Set(), now, hours: 48, project: 'TEST',
+    events: [], recent: [], errors, outside: 0, seen: new Map([['TEST-1', now]]), pulls: new Map(), waiting: new Set(), now, hours: 48, project: 'TEST',
   })
 }
 const resetCalls: [task: string, output: string][] = [
@@ -20,7 +20,7 @@ const resetCalls: [task: string, output: string][] = [
 test('#2722 review: before rollout the reset row gives guidance without assigning the fix again', () => {
   const text = report(resetCalls, beforeRollout)
   assert.match(text, /^ +3 +2 +1 min ago +a Python HTTP read ended with an unhandled peer reset: a fix is on its way to the agents\. Stop the read and report an unknown result\. Check the service before trying again\.$/m)
-  assert.match(text, /^Mistake to fix: none was repeated\.$/m)
+  assert.match(text, /^Mistake to fix: Repeated mistakes are deferred\b/m)
 })
 
 test('#2722: a Python peer reset calls for stopping the read and checking the service first', () => {
