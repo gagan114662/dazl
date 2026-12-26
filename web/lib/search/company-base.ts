@@ -212,7 +212,14 @@ KINDS: ${JSON.stringify(samples.map(s => ({ kind: s.kind, businesses: s.business
   return prompt
 }
 
-const readable = (answer: unknown) => !!answer && typeof answer === 'object' && Array.isArray((answer as Record<string, unknown>).buyer_categories)
+function checkedKinds(answer: unknown, samples: { kind: string }[]): Set<string> | null {
+  if (!answer || typeof answer !== 'object') return null
+  const categories = (answer as { buyer_categories?: unknown }).buyer_categories
+  const sampled = new Set(samples.map(sample => sample.kind))
+  if (!Array.isArray(categories) || !categories.every(category => typeof category === 'string' && sampled.has(category))) return null
+  // An explicit empty choice rejects all sampled kinds. Invalid choices preserve the initial list.
+  return new Set(categories)
+}
 
 export interface CompanySearch { query: string; offer?: string | null; location?: string | null; market?: Partial<SearchMarket>; skip?: string[]; exclude?: string[]; excludeSites?: (string | null | undefined)[] }
 
@@ -250,9 +257,9 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
   // so does every kind when the check fails or its answer is unreadable: the list is then the one the search had before the check.
   const samples = kindSamples(listed(body.rows), buyers, kinds.tree)
   const answer = samples.length ? await deps.ask(kindsCheckPrompt(input, samples)).catch(error => { if (deps.signal?.aborted) throw error; return null }) : null
-  if (samples.length && !readable(answer)) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
-  if (readable(answer)) {
-    const kept = new Set(chosenKinds(answer, kinds.tree).buyers)
+  const kept = checkedKinds(answer, samples)
+  if (samples.length && !kept) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
+  if (kept) {
     const checked = buyers.filter(kind => kept.has(kind) || !samples.some(s => s.kind === kind))
     if (!checked.length) return none('no_kind_is_the_customer')
     if (checked.length < buyers.length) {

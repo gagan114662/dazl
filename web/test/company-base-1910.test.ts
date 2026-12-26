@@ -123,7 +123,13 @@ test('no list is shown when no chosen kind is the customer asked for, and a kept
 })
 
 test('a check that fails or answers what is not a choice leaves the list as chosen, and a stopped search stays stopped (#2672)', async () => {
-  for (const answer of ['not an answer', { buyer_categories: 'software_development' }, () => { throw new Error('model_response_invalid') }]) {
+  for (const answer of [
+    'not an answer',
+    { buyer_categories: 'software_development' },
+    { buyer_categories: [null] },
+    { buyer_categories: ['general_dentistry'] },
+    () => { throw new Error('model_response_invalid') },
+  ]) {
     const { got, hostAsked } = await findChecked([chosenLive, answer])
     assert.deepEqual(hostAsked, [chosenLive.buyer_categories])
     assert.deepEqual(got!.list.kinds, chosenLive.buyer_categories)
