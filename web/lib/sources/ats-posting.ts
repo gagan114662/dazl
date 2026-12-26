@@ -11,6 +11,7 @@ import { stripHtml } from '../page-markup.ts'
 // createdAt; never updated_at), so a hiring candidate cited to this URL can be dated by it (lib/scan/runner.ts).
 // A posting the board no longer lists is "not found" (a closed posting), never a guess.
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const ASHBY_BOARD_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?: +[A-Za-z0-9_.-]+)*$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export type AtsKind = 'ashby' | 'greenhouse' | 'lever'
 export interface AtsPostingRef { kind: AtsKind; org: string; id: string }
@@ -26,7 +27,16 @@ export function atsPostingRef(raw: string): AtsPostingRef | null {
   try { u = new URL(raw) } catch { return null }
   if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null
   const host = u.hostname.toLowerCase(), parts = u.pathname.split('/').filter(Boolean)
-  if (host === 'jobs.ashbyhq.com' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'application')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'ashby', org: parts[0], id: parts[1].toLowerCase() }
+  if (host === 'jobs.ashbyhq.com') {
+    // Check the original path, before URL normalizes dot segments or backslashes.
+    const original = /^https:\/\/[^/?#\\]+(\/[^?#]*)/i.exec(raw.trim())?.[1]
+    if (!original || /[\x00-\x1f\x7f\\]/.test(original)) return null
+    const posting = /^\/([^/]+)\/([^/]+)(?:\/application)?\/?$/.exec(original)
+    if (!posting || !UUID.test(posting[2])) return null
+    const org = posting[1].replace(/%20/g, ' ')
+    if (org.length > 64 || !ASHBY_BOARD_NAME.test(org)) return null
+    return { kind: 'ashby', org, id: posting[2].toLowerCase() }
+  }
   if (/^(?:boards|job-boards)\.greenhouse\.io$/.test(host) && parts.length === 3 && parts[1] === 'jobs' && TOKEN.test(parts[0]) && /^\d{1,15}$/.test(parts[2])) return { kind: 'greenhouse', org: parts[0], id: parts[2] }
   if (host === 'jobs.lever.co' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'apply')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'lever', org: parts[0], id: parts[1].toLowerCase() }
   return null
@@ -55,7 +65,7 @@ export function atsPublisherRef(raw: string): Pick<AtsPostingRef, 'kind' | 'org'
 // The board's public API URL for the record (the hosts lib/legal/policy.ts lists as public sources). Ashby has no
 // single-posting endpoint: its board endpoint lists the postings and the record is picked by id.
 export function atsRecordUrl(r: AtsPostingRef): string {
-  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${r.org}`
+  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(r.org)}`
   if (r.kind === 'greenhouse') return `https://boards-api.greenhouse.io/v1/boards/${r.org}/jobs/${r.id}`
   return `https://api.lever.co/v0/postings/${r.org}/${r.id}?mode=json`
 }
