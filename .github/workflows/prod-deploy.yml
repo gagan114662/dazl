@@ -29,7 +29,30 @@ concurrency:
   group: prod-deploy
   cancel-in-progress: false
 jobs:
+  # Before any server is touched: the commit is green and built, its check list exists, and it is not live already. It waits up to
+  # 20 minutes for a build or main's checks to finish. The same version again ends here, green, with nothing deployed.
+  ready:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      go: ${{ steps.ready.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+        run: node ops/release/ready.mjs
   deploy:
+    needs: ready
+    if: needs.ready.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     # A job-level block replaces the workflow-level one, so the two read permissions are repeated. id-token is what
