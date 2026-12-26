@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
+import { confirmLeadReview } from '../../lib/scan/review-confirm.ts'
 import { saveKey } from '../../lib/llm/key-store.ts'
 import { createQueryJob, finishJob } from '../../lib/scan/store-db.ts'
 import { sqliteDb } from '../../lib/db/client.ts'
@@ -21,7 +22,7 @@ const source = JSON.parse(readFileSync(new URL('../fixtures/lead-dates-2250/own-
 const quote = `${source.company} has launched several AI tools for website builders`
 const sourceUrl = new URL(source.url)
 assert.ok(source.text.includes(quote))
-const host = sourceUrl.hostname
+const host = sourceUrl.hostname.replace(/^www\./, '')
 const eventDay = sourceUrl.pathname.split('/').slice(1, 4).join('-')
 const now = Math.floor(Date.now() / 1000)
 const day = new Date(now * 1000).toISOString().slice(0, 10)
@@ -50,7 +51,7 @@ try {
   page.on('pageerror', error => exits.push(error.message))
   page.on('request', request => {
     if (request.method() === 'POST' && request.url().startsWith(server.base + '/api/')) {
-      actions.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), key: request.headers()['idempotency-key'] })
+      actions.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), key: request.headers()['idempotency-key'], workspace: request.headers()['x-dazl-search-workspace'] })
     }
   })
   const shots = process.env.SHOTS
@@ -89,6 +90,7 @@ try {
   await panel.getByText('This search is queued.').waitFor()
   assert.deepEqual(actions.map(a => a.path), ['/api/settings/profile', '/api/scan'])
   assert.deepEqual(actions[1].body, { offer, query, reviewed: true, icp: { summary: query } })
+  assert.deepEqual(actions.map(a => a.workspace), [owner, owner], 'both reviewed writes carry their original workspace')
   assert.match(actions[1].key, /^[a-f0-9]{32}$/)
   assert.equal(raw.prepare('SELECT count(*) FROM scan_jobs WHERE user_id = ? AND operation_key = ?').pluck().get(owner, actions[1].key), 1)
 
@@ -116,18 +118,20 @@ try {
   raw.exec('BEGIN IMMEDIATE')
   try {
     const { owned } = await finishJob(db, { id: job, user_id: owner, attempts: 1 }, { status: 'done', error: null, candidates: 1,
-      leads: [{ name: '', company: source.company, company_domain: host, signal: quote, source_url: source.url, evidence_excerpt: quote,
+      leads: [{ name: '', company: source.company, signal: quote, source_url: source.url, evidence_excerpt: quote,
         dedup_key: source.url, score: 80, fit: 4, intent: 4, action: 4, why: quote, confidence: 90, contact: null,
         event_date: eventDay, date_status: 'unverified', event_date_proof: 'page_bound', source_kind: 'company_site', retrieved_at: now }],
     })
     assert.equal(owned, true)
     const lead = raw.prepare('SELECT id FROM leads WHERE scan_job_id = ?').pluck().get(job)
     const email = `dana@${host}`
-    const facts = [...ownSiteBuyerRows(host, { at: now }),
+    raw.prepare('UPDATE leads SET company_domain = ? WHERE id = ? AND scan_job_id = ?').run(host, lead, job)
+    const facts = [...ownSiteBuyerRows(host, { at: now, title: 'Founder' }),
       { connector: 'sitecrawl', kind: 'email', value: email, label: null, source_url: `https://${host}/contact`, source_date: day, retrieved_at: now },
       acceptedMailbox(email, now)]
     for (const [i, fact] of facts.entries()) raw.prepare('INSERT INTO lead_enrichments(id,lead_id,tenant_id,connector,kind,value,label,source_url,source_date,retrieved_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
       .run(`${lead}-${i}`, lead, owner, fact.connector, fact.kind, fact.value, fact.label, fact.source_url, fact.source_date, fact.retrieved_at)
+    assert.equal(await confirmLeadReview(db, owner, lead, now), true)
     raw.prepare('UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = NULL WHERE id = ?').run(Math.floor(Date.now() / 1000), job)
     raw.exec('COMMIT')
   } finally { if (raw.inTransaction) raw.exec('ROLLBACK') }
@@ -147,7 +151,7 @@ try {
   const proof = panel.getByText('Show proof', { exact: false })
   await proof.focus(); await page.keyboard.press('Enter')
   assert.equal(await panel.getByRole('link', { name: 'Open source' }).getAttribute('href'), source.url)
-  assert.equal((await panel.locator('blockquote').innerText()).trim(), `“${quote}”`)
+  assert.equal((await panel.locator('blockquote').innerText()).trim(), `Unconfirmed quote: “${quote}”`)
   await capture('pill-proof-mobile')
   await panel.getByRole('link', { name: 'Open Leads' }).click()
   await page.waitForURL(`**/app/leads?job_id=${job}`)
@@ -169,11 +173,35 @@ try {
   await page.getByRole('button', { name: 'Start search', exact: true }).click()
   await page.getByTestId('search-refused').waitFor()
   assert.equal(await home.inputValue(), query)
+  const workspaceRead = '**/api/workspace'
+  const unavailable = route => route.fulfill({ status: 503, json: { error: 'unavailable' } })
+  await page.route(workspaceRead, unavailable)
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  const checkWorkspace = page.getByRole('button', { name: 'Check workspace' })
+  await checkWorkspace.waitFor()
+  const startHome = page.getByRole('button', { name: 'Start search', exact: true })
+  assert.ok(await startHome.isDisabled())
+  assert.equal(await home.inputValue(), query)
+  await page.unroute(workspaceRead, unavailable)
+  await checkWorkspace.click()
+  await checkWorkspace.waitFor({ state: 'detached' })
+  assert.ok(await startHome.isEnabled())
+  assert.equal(await home.inputValue(), query)
   const proofTab = await context.newPage()
   await proofTab.goto(`${server.base}/app?job_id=${job}`)
   const retainedProof = proofTab.getByTestId('home-search-results')
   await retainedProof.getByRole('heading', { name: source.company, exact: true }).waitFor()
+  const staleWelcome = await context.newPage()
+  await staleWelcome.goto(`${server.base}/app/welcome`)
+  await staleWelcome.locator('#welcome-site').fill(`${offer}; find ${query}`)
+  await staleWelcome.getByRole('button', { name: 'Review first search' }).click()
+  await staleWelcome.getByRole('heading', { name: 'Your first search' }).waitFor()
   const settings = await context.newPage()
+  await settings.goto(`${server.base}/app`)
+  await settings.route('**/api/scan', route => route.fulfill({ status: 409, json: { error: 'scan_active' } }))
+  await settings.locator('#app-search-query').fill(query)
+  await settings.getByRole('button', { name: 'Start search', exact: true }).click()
+  await settings.getByTestId('search-refused').waitFor()
   await settings.goto(`${server.base}/app/settings#team`)
   const workspace = settings.getByLabel('Workspace', { exact: true })
   await workspace.waitFor()
@@ -181,6 +209,16 @@ try {
   await workspace.selectOption(other)
   assert.equal((await switched).status(), 200)
   await retainedProof.waitFor({ state: 'detached' })
+  const profileRefusal = staleWelcome.waitForResponse(r => r.url() === server.base + '/api/settings/profile' && r.request().method() === 'POST')
+  await staleWelcome.getByRole('button', { name: 'Start search', exact: true }).click()
+  assert.equal((await profileRefusal).status(), 409)
+  await staleWelcome.getByRole('link', { name: 'Review workspace' }).waitFor()
+  const newProfile = await (await context.request.get(`${server.base}/api/settings/profile`)).json()
+  assert.equal(newProfile.sells, 'Inventory planning tools')
+  await staleWelcome.close()
+  await settings.goto(`${server.base}/app`)
+  await settings.getByRole('link', { name: /Edit what you sell/ }).waitFor()
+  assert.equal(await settings.locator('#app-search-query').inputValue(), '', 'Home was unmounted when the old draft’s workspace changed')
   for (const tab of [page, proofTab]) {
     await tab.getByRole('link', { name: /Edit what you sell/ }).getByText('Inventory planning tools', { exact: false }).waitFor()
     assert.equal(await tab.locator('#app-search-query').inputValue(), '')

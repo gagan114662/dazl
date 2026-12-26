@@ -1,3 +1,4 @@
+import { SEARCH_WORKSPACE_HEADER } from '@/lib/search-entry'
 import { getMasterKey } from '@/lib/secrets'
 import { verifyWebsiteApproval, WEBSITE_PROFILE_REVIEW_MODE } from '@/lib/scan/website-profile-provenance'
 import { decisionRows } from '@/lib/scan/intelligence'
@@ -51,7 +52,7 @@ export async function POST(req: NextRequest) {
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const no = denied(user, 'operate'); if (no) return no
   // A retained Home tab must not submit its draft under a different active workspace.
-  const workspace = req.headers.get('X-Dazl-Search-Workspace')
+  const workspace = req.headers.get(SEARCH_WORKSPACE_HEADER)
   if (workspace !== null && workspace !== user.tenantId) return NextResponse.json({ error: 'workspace_changed' }, { status: 409 })
 
   // GetFoolish/dazl-qa#43: a request that names itself (Idempotency-Key, or operation_key in the body) is answered with the job

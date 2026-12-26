@@ -47,12 +47,12 @@ async function open(path, api = {}) {
   return { page, posts, close: () => context.close() }
 }
 const refusal = { status: 403, body: { error: 'waiting_list' } }
-const profile = { body: { sells: CUT, website: '', skip_kinds: '' } }
+const profile = { body: { workspace_id: 'setup-workspace', sells: CUT, website: '', skip_kinds: '' } }
 const suggestion = { body: { sells: 'Exterior building care', icp: { summary: 'Owners without their own staff.', who: ['Homeowners in Hamilton, Ontario', 'Property managers in Hamilton, Ontario'], industries: [], sizes: [], where: ['Hamilton, Ontario'], signals: [], exclude: [] } } }
 
 const cases = {
   async setup() {
-    const { page, posts, close } = await open('/app/welcome', { 'POST /api/scan/icp-from-url': suggestion, 'GET /api/settings/profile': { body: { sells: '', website: '' } }, 'POST /api/settings/profile': d => ({ body: { ...d, ok: true } }), 'POST /api/scan': refusal })
+    const { page, posts, close } = await open('/app/welcome', { 'POST /api/scan/icp-from-url': suggestion, 'GET /api/settings/profile': { body: { workspace_id: 'setup-workspace', sells: '', website: '' } }, 'POST /api/settings/profile': d => ({ body: { ...d, ok: true } }), 'POST /api/scan': refusal })
     await page.locator('#welcome-site').fill(THREE)
     assert.match(await page.getByTestId('welcome-count').innerText(), new RegExp(`^${THREE.length} / 600$`))
     await page.getByTestId('welcome-next').click()

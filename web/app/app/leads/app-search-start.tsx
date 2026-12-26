@@ -39,6 +39,9 @@ export const SELLS_SETTINGS_HREF = '/app/settings#account'
 // shows its results, and its box only says what is missing and links to the setup: a person opening Leads stays on Leads.
 export default function AppSearchStart({ billing, planInterest, onPlanInterest, sendToSetup = false }: { billing: boolean; planInterest: PlanInterestState | null; onPlanInterest: (next: PlanInterestState) => void; sendToSetup?: boolean }) {
   const [offer, setOffer] = useState('')
+  const [query, setQuery] = useState('')
+  const [workspacePending, setWorkspacePending] = useState(false)
+  const workspaceCheck = useRef<AbortController | null>(null)
   const [example, setExample] = useState('')
   const [profile, setProfile] = useState<'loading' | 'ready' | 'failed'>('loading')
   const profileReady = profile === 'ready'
@@ -53,7 +56,12 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
       if (controller.signal.aborted || current !== generation.current.id) return
       // Only a successful read of an empty offer means this is a new seller.
       if (typeof saved?.sells !== 'string' || (sendToSetup && (typeof saved.workspace_id !== 'string' || !saved.workspace_id))) { setProfile('failed'); return }
-      scope.current = sendToSetup ? saved.workspace_id : null
+      scope.current = typeof saved.workspace_id === 'string' ? saved.workspace_id : null
+      try {
+        const draft = takeSearchDraft(sessionStorage, scope.current)
+        if (draft) setQuery(current => current || draft)
+      } catch { /* storage disabled */ }
+      setWorkspacePending(false)
       // Never use a visitor's draft to overwrite a returning workspace.
       if (sendToSetup && saved.sells.trim().length >= 3) {
         try { takeIntroduction(sessionStorage) } catch { /* storage disabled */ }
@@ -67,18 +75,10 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     }).catch(() => { if (!controller.signal.aborted && current === generation.current.id) setProfile('failed') })
     return () => controller.abort()
   }, [profile, profileRevision, sendToSetup])
-  const [query, setQuery] = useState('')
   const id = useSearchParams()?.get('job_id')
   const job = sendToSetup && isSearchJob(id) ? id : null
   const [jobQuery, setJobQuery] = useState<{ job: string; text: string } | null>(null)
   const readJobQuery = useCallback((text: string) => { if (job) setJobQuery({ job, text }) }, [job])
-  // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
-  useEffect(() => {
-    try {
-      const draft = takeSearchDraft(sessionStorage)
-      if (draft) queueMicrotask(() => setQuery(current => current || draft))
-    } catch { /* storage disabled */ }
-  }, [])
   const [reviewNeeded, setReviewNeeded] = useState(false)
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
@@ -86,22 +86,29 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   const [refused, setRefused] = useState<StartRefusal | null>(null)
   const invalidateWorkspace = useCallback(() => {
     generation.current.id++
+    workspaceCheck.current?.abort()
+    workspaceCheck.current = null
     scope.current = null
     submitting.current = false
     showJob(null)
     setQuery(''); setJobQuery(null); setOffer(''); setExample(''); setBusy(false)
     setError(''); setRefused(null); setReviewNeeded(false)
     setProfile('loading'); reloadProfile(n => n + 1)
-    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
   }, [])
   const recheckWorkspace = useCallback(async () => {
     if (!scope.current) return
-    const current = generation.current.id
+    workspaceCheck.current?.abort()
+    const controller = new AbortController()
+    workspaceCheck.current = controller
+    setWorkspacePending(true)
     try {
-      const response = await fetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+      const response = await fetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]) })
       const currentScope = response.ok ? (await response.json())?.current?.tenant_id : null
-      if (current === generation.current.id && currentScope !== scope.current) invalidateWorkspace()
-    } catch { if (current === generation.current.id) invalidateWorkspace() }
+      if (controller.signal.aborted || typeof currentScope !== 'string' || !currentScope) return
+      if (currentScope !== scope.current) invalidateWorkspace()
+      else setWorkspacePending(false)
+    } catch { /* Keep the draft, but do not start until its workspace can be confirmed. */ }
+    finally { if (workspaceCheck.current === controller) workspaceCheck.current = null }
   }, [invalidateWorkspace])
   useEffect(() => {
     if (!sendToSetup) return
@@ -114,6 +121,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     const epoch = generation.current
     return () => {
       epoch.id++
+      workspaceCheck.current?.abort()
       window.removeEventListener('storage', switched)
       window.removeEventListener('pageshow', restored)
       document.removeEventListener('visibilitychange', visible)
@@ -122,7 +130,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   // A refusal's next step can leave this page (Settings, Leads, linking Google). What was typed is shown again on the next search box.
   useEffect(() => {
     if (!refused) return
-    try { saveSearchDraft(sessionStorage, query) } catch { /* storage disabled */ }
+    try { saveSearchDraft(sessionStorage, scope.current, query) } catch { /* storage disabled */ }
   }, [refused, query])
   const needsOffer = profileReady && offer.length < 3
   // An account that has not said what it sells starts with the setup (website or introduction, suggested first search), from Home.
@@ -130,7 +138,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   async function start(e: React.FormEvent) {
     e.preventDefault()
     const workspace = scope.current
-    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job || (sendToSetup && !workspace)) return
+    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job || workspacePending || workspaceCheck.current || (sendToSetup && !workspace)) return
     const current = generation.current.id
     if (query.trim().length < 3) {
       setError('Describe the people or companies you want to find.')
@@ -139,15 +147,18 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     }
     submitting.current = true
     setError(''); setRefused(null); setBusy(true)
-    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
+    try { takeSearchDraft(sessionStorage, workspace) } catch { /* storage disabled */ }
     try {
       const body = { offer, query: query.trim() }
-      if (sendToSetup) {
-        const answer = await submitPillSearch(body, workspace ?? undefined)
+      if (sendToSetup && workspace) {
+        const answer = await submitPillSearch(body, workspace)
         if (current !== generation.current.id) return
         if (answer.kind === 'started') { setQuery(''); showJob(answer.job) }
         else if (answer.kind === 'unconfirmed') setReviewNeeded(true)
-        else if (answer.status === 409 && answer.answer?.error === 'workspace_changed') invalidateWorkspace()
+        else if (answer.status === 409 && answer.answer?.error === 'workspace_changed') {
+          invalidateWorkspace()
+          setRefused(startRefusal(answer.status, answer.answer, billing))
+        }
         else setRefused(startRefusal(answer.status, answer.answer, billing))
         return
       }
@@ -173,10 +184,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     </a>}
     {!job && query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
     {!job && (reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
-      <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter" aria-busy={busy}>
+      <button className="btn-primary" disabled={busy || !profileReady || needsOffer || workspacePending} aria-keyshortcuts="Control+Enter Meta+Enter" aria-busy={busy}>
         {busy ? 'Starting…' : 'Start search'}
         {sendToSetup && !busy && <Icon name="arrow" className="search-pill-arrow" />}
       </button>)}
+    {workspacePending && profileReady && <p className="text-sm" role="status">Waiting to confirm your workspace. <button type="button" className="underline underline-offset-2" onClick={() => void recheckWorkspace()}>Check workspace</button></p>}
     {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
     {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
   </>

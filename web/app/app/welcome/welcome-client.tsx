@@ -1,4 +1,5 @@
 'use client'
+import { SEARCH_WORKSPACE_HEADER } from '@/lib/search-entry'
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Icon } from '../ui/icons'
@@ -17,6 +18,10 @@ import { typedFirstSearch } from './typed-first-search'
 
 type Step = 'site' | 'reading' | 'review' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
+async function readProfile() {
+  const response = await fetch('/api/settings/profile', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+  return response.ok ? response.json() : null
+}
 
 export default function WelcomeClient() {
   const active = useRef(false)
@@ -28,6 +33,8 @@ export default function WelcomeClient() {
   const [query, setQuery] = useState('')
   const [explicit, setExplicit] = useState(false)
   const [savedWebsite, setSavedWebsite] = useState('')
+  const [workspace, setWorkspace] = useState<string | null>(null)
+  const [reviewedWorkspace, setReviewedWorkspace] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [keep, setKeep] = useState({ signals: false, exclude: false })
   const [error, setError] = useState('')
@@ -45,7 +52,12 @@ export default function WelcomeClient() {
   }, [])
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
-  useEffect(() => { void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (typeof j?.website === 'string') setSavedWebsite(j.website) }).catch(() => {}) }, [])
+  useEffect(() => {
+    void readProfile().then(profile => {
+      if (typeof profile?.website === 'string') setSavedWebsite(profile.website)
+      if (typeof profile?.workspace_id === 'string' && profile.workspace_id) setWorkspace(profile.workspace_id)
+    }).catch(() => {})
+  }, [])
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
   useEffect(() => {
     if (step !== 'reading' && step !== 'starting') return
@@ -77,6 +89,14 @@ export default function WelcomeClient() {
     const entered = typed ? typedFirstSearch(seller.description) : null
     if (entered) {
       if ('error' in entered) { setError(entered.error); return }
+      active.current = true
+      try {
+        const scope = workspace ?? (await readProfile())?.workspace_id
+        if (typeof scope !== 'string' || !scope) throw new Error('Workspace unconfirmed')
+        setReviewedWorkspace(scope)
+      } catch {
+        setError('Could not confirm your workspace. Try reviewing the search again.'); return
+      } finally { active.current = false }
       setError(''); setRefused(null); setExplicit(true); setRead(entered.read); setQuery(entered.query)
       setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
       return
@@ -107,7 +127,7 @@ export default function WelcomeClient() {
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
       setRead(typed ? { ...draft, sells: seller.description.length <= OFFER_LINE_MAX ? seller.description : draft.sells, source } : { ...draft, source })
-      setExplicit(false); setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
+      setReviewedWorkspace(workspace); setExplicit(false); setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
   }
@@ -118,7 +138,7 @@ export default function WelcomeClient() {
   }
 
   async function finish() {
-    if (step !== 'review' || !read || active.current) return
+    if (step !== 'review' || !read || active.current || (explicit && !reviewedWorkspace)) return
     const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
     const brief = firstSearchBrief(read, search, keep)
@@ -126,12 +146,16 @@ export default function WelcomeClient() {
     active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('starting')
     const { sells, source } = read
-    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
+    try { takeSearchDraft(sessionStorage, reviewedWorkspace) } catch { /* storage disabled */ }
     let saved = false
     try {
       const profile = { sells, website: source, buyer: welcomeBuyer(read, search, keep) }
-      const save = await fetch('/api/settings/profile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(profile) })
+      const headers = { 'content-type': 'application/json', ...(explicit && reviewedWorkspace ? { [SEARCH_WORKSPACE_HEADER]: reviewedWorkspace } : {}) }
+      const save = await fetch('/api/settings/profile', { method: 'POST', headers, body: JSON.stringify(profile) })
       const result = await save.json().catch(() => null)
+      if (save.status === 409 && result?.error === 'workspace_changed') {
+        setRefused({ status: save.status, body: result }); setStep('review'); return
+      }
       if (!save.ok || result?.ok !== true || result.sells !== sells || result.website !== source || !savedWelcomeBuyer(result.buyer, profile.buyer)) {
         setError(save.status === 403 ? 'You need permission to edit this business profile.' : 'I couldn’t confirm your profile was saved. No search started.')
         setStep('review'); return
@@ -141,8 +165,8 @@ export default function WelcomeClient() {
       // Send the confirmed audience separately from the reviewed filters. A place or title
       // in an exclusion must never steer the existing search engine toward that buyer.
       const body = { offer: sells, query: search, icp: profile.buyer, reviewed: true as const }
-      if (explicit) {
-        const answer = await submitPillSearch(body)
+      if (explicit && reviewedWorkspace) {
+        const answer = await submitPillSearch(body, reviewedWorkspace)
         if (answer.kind === 'started') { go(`/app?job_id=${answer.job}`); return }
         if (answer.kind === 'unconfirmed') return checkLeads()
         setRefused({ status: answer.status, body: answer.answer })
@@ -154,7 +178,7 @@ export default function WelcomeClient() {
         setRefused({ status: res.status, body: j })
       }
       // The next step can lead to another page: its search box shows this search again.
-      try { saveSearchDraft(sessionStorage, search) } catch { /* storage disabled */ }
+      try { saveSearchDraft(sessionStorage, reviewedWorkspace, search) } catch { /* storage disabled */ }
     } catch {
       if (saved) return checkLeads()
       setError('I couldn’t confirm your profile was saved. No search started.')

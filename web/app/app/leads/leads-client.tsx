@@ -378,7 +378,7 @@ export default function LeadsClient() {
   const [heldView, setHeldView] = useState<{ jobId: string; items: { id: string; company: string; source_url: string; signal: string | null; event_date: string | null; hold_reason: string }[] } | null>(null)
   // a new scan never shows the previous scan's held candidates: the list is tied to the job it was read for
   const heldCandidates = heldView?.jobId === jobId ? heldView.items : []
-  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; workspace: string | null; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
   const currentView = resultView?.jobId === jobId ? resultView : null
   const leads = currentView ? leadRows : []
   const [, setCost] = useState<{ estimate: { total: { min: number; max: number }; trial_cap_line?: string | null }; actual: { summary: string; model_usd: number | null; within: string } | null; per_verification_pass?: CostPerVerificationPass; model_scope?: string } | null>(null)
@@ -857,7 +857,7 @@ export default function LeadsClient() {
         const decisions = decisionUpdates.current
         setLeads(decisions.size ? j.leads.map((l: Lead) => ({ ...l, ...decisions.get(l.id) })) : j.leads)
         setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null); setLinkedinDrafts(j.linkedin_drafts === true)
-        setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
+        setResultView({ jobId, showHidden, partial, workspace: typeof j.workspace_id === 'string' ? j.workspace_id : null, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
         trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
         return true
       } catch {
@@ -1694,13 +1694,13 @@ export default function LeadsClient() {
         {(() => {
           const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
-          const widen = wn.widen
+          const widen = resultView?.jobId === jobId && resultView.workspace ? wn.widen : null
           return (
             <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
               <p>{wn.text}</p>
               {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
               {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, resultView?.workspace ?? null, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
                 <span>{widen.note}</span>
               </p>}
             </div>

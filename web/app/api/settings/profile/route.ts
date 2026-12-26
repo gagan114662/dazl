@@ -1,3 +1,4 @@
+import { SEARCH_WORKSPACE_HEADER } from '@/lib/search-entry'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireUser } from '@/lib/scan/service'
 import { readBusinessName, readBuyerProfile, readSellerProfile, readSkipKinds, readUserTimezone, writeBusinessName, writeBuyerProfile, writeSellerProfile, writeSkipKinds, writeUserTimezone } from '@/lib/auth-db'
@@ -32,6 +33,8 @@ export async function POST(req: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const no = denied(user, 'configure'); if (no) return no
+  const workspace = req.headers.get(SEARCH_WORKSPACE_HEADER)
+  if (workspace !== null && workspace !== user.tenantId) return NextResponse.json({ error: 'workspace_changed' }, { status: 409 })
   if (!(await rateLimit(`profile:${user.tenantId}`, 20, 60_000)).ok) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   const body = await req.json().catch(() => null)
   const db = await getDb()
