@@ -1,7 +1,7 @@
 'use client'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { WORKSPACE_SWITCHED_KEY } from '@/lib/search-entry'
+import { SEARCH_WORKSPACE_HEADER, WORKSPACE_SWITCHED_KEY } from '@/lib/search-entry'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
@@ -55,8 +55,8 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     void fetch('/api/settings/profile', { cache: 'no-store', signal: controller.signal }).then(r => r.ok ? r.json() : null).then(saved => {
       if (controller.signal.aborted || current !== generation.current.id) return
       // Only a successful read of an empty offer means this is a new seller.
-      if (typeof saved?.sells !== 'string' || (sendToSetup && (typeof saved.workspace_id !== 'string' || !saved.workspace_id))) { setProfile('failed'); return }
-      scope.current = typeof saved.workspace_id === 'string' ? saved.workspace_id : null
+      if (typeof saved?.sells !== 'string' || typeof saved.workspace_id !== 'string' || !saved.workspace_id) { setProfile('failed'); return }
+      scope.current = saved.workspace_id
       try {
         const draft = takeSearchDraft(sessionStorage, scope.current)
         if (draft) setQuery(current => current || draft)
@@ -90,11 +90,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     workspaceCheck.current = null
     scope.current = null
     submitting.current = false
-    showJob(null)
+    if (sendToSetup) showJob(null)
     setQuery(''); setJobQuery(null); setOffer(''); setExample(''); setBusy(false)
     setError(''); setRefused(null); setReviewNeeded(false)
     setProfile('loading'); reloadProfile(n => n + 1)
-  }, [])
+  }, [sendToSetup])
   const recheckWorkspace = useCallback(async () => {
     if (!scope.current) return
     workspaceCheck.current?.abort()
@@ -138,7 +138,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   async function start(e: React.FormEvent) {
     e.preventDefault()
     const workspace = scope.current
-    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job || workspacePending || workspaceCheck.current || (sendToSetup && !workspace)) return
+    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job || workspacePending || workspaceCheck.current || !workspace) return
     const current = generation.current.id
     if (query.trim().length < 3) {
       setError('Describe the people or companies you want to find.')
@@ -150,7 +150,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     try { takeSearchDraft(sessionStorage, workspace) } catch { /* storage disabled */ }
     try {
       const body = { offer, query: query.trim() }
-      if (sendToSetup && workspace) {
+      if (sendToSetup) {
         const answer = await submitPillSearch(body, workspace)
         if (current !== generation.current.id) return
         if (answer.kind === 'started') { setQuery(''); showJob(answer.job) }
@@ -162,8 +162,10 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
         else setRefused(startRefusal(answer.status, answer.answer, billing))
         return
       }
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json', [SEARCH_WORKSPACE_HEADER]: workspace }, body: JSON.stringify(body) })
       const j = await r.json().catch(() => null)
+      if (current !== generation.current.id) return
+      if (r.status === 409 && j?.error === 'workspace_changed') invalidateWorkspace()
       if (r.ok && isSearchJob(j?.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       if (r.ok || !j || (r.status >= 500 && !j.error)) { setReviewNeeded(true); return }
       setRefused(startRefusal(r.status, j, billing))

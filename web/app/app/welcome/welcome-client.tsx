@@ -126,8 +126,10 @@ export default function WelcomeClient() {
       }
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
+      const scope = r.headers.get(SEARCH_WORKSPACE_HEADER)
+      if (!scope) { setError('Could not confirm your workspace. Try reviewing the search again.'); setStep('site'); return }
       setRead(typed ? { ...draft, sells: seller.description.length <= OFFER_LINE_MAX ? seller.description : draft.sells, source } : { ...draft, source })
-      setReviewedWorkspace(workspace); setExplicit(false); setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
+      setReviewedWorkspace(scope); setExplicit(false); setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
   }
@@ -138,7 +140,7 @@ export default function WelcomeClient() {
   }
 
   async function finish() {
-    if (step !== 'review' || !read || active.current || (explicit && !reviewedWorkspace)) return
+    if (step !== 'review' || !read || active.current || !reviewedWorkspace) return
     const search = welcomeSearch(query)
     if (search.length < 3) { setError('Use at least three characters for the search.'); return }
     const brief = firstSearchBrief(read, search, keep)
@@ -150,7 +152,7 @@ export default function WelcomeClient() {
     let saved = false
     try {
       const profile = { sells, website: source, buyer: welcomeBuyer(read, search, keep) }
-      const headers = { 'content-type': 'application/json', ...(explicit && reviewedWorkspace ? { [SEARCH_WORKSPACE_HEADER]: reviewedWorkspace } : {}) }
+      const headers = { 'content-type': 'application/json', [SEARCH_WORKSPACE_HEADER]: reviewedWorkspace }
       const save = await fetch('/api/settings/profile', { method: 'POST', headers, body: JSON.stringify(profile) })
       const result = await save.json().catch(() => null)
       if (save.status === 409 && result?.error === 'workspace_changed') {
@@ -165,13 +167,13 @@ export default function WelcomeClient() {
       // Send the confirmed audience separately from the reviewed filters. A place or title
       // in an exclusion must never steer the existing search engine toward that buyer.
       const body = { offer: sells, query: search, icp: profile.buyer, reviewed: true as const }
-      if (explicit && reviewedWorkspace) {
+      if (explicit) {
         const answer = await submitPillSearch(body, reviewedWorkspace)
         if (answer.kind === 'started') { go(`/app?job_id=${answer.job}`); return }
         if (answer.kind === 'unconfirmed') return checkLeads()
         setRefused({ status: answer.status, body: answer.answer })
       } else {
-        const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        const res = await fetch('/api/scan', { method: 'POST', headers, body: JSON.stringify(body) })
         const j = await res.json().catch(() => null)
         if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
         if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
