@@ -56,8 +56,8 @@ Times are US Eastern unless marked Z.
   on the issue as it is when the check runs, and anything it cannot read counts as no proof. Closing as "not planned"
   or "duplicate", or a `wontfix` / `duplicate` / `not-planned` label, is exempt. Logic and tests:
   `.github/scripts/live-check-gate.mjs`, `.github/scripts/live-check-gate.test.mjs`. Limit: the builder posts as the
-  same GitHub account as the owner, so a false PASS comment would pass this gate. The backstop is that the builder
-  never posts it: the first mate, or for its own change the crewmate it hands it to, runs the live check and posts the
+  same GitHub account as the owner, so a false PASS comment would pass this gate. The backstop is a rule, not automated: the builder
+  never posts it; the first mate, or for its own change the crewmate it hands it to, runs the live check and posts the
   line (`AGENTS.md`, step 3).
 
 ## 4. False "fixed" / "READY" claims

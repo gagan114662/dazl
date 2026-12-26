@@ -267,6 +267,7 @@ Each step's time is recorded in the report to measure the RTO.
 | A first isolated drill on the host, then a replacement-host drill, each report attached to #360 | the first mate (the owner approves the replacement instance's cost first) | free on the existing host; a temporary replacement instance costs its hourly price for the hours it runs |
 
 **Off-host destination.** Decision (Hermes, under delegation, 2026-11-03): Cloudflare R2 through rclone (`OFFHOST_DEST=rclone:r2:dazl-backups`), on the free tier (10 GB-month, no egress fees: the database with this retention stays far below it, so no spend). The first mate creates the bucket and a bucket-scoped token on the dazl Cloudflare account; if that account is not available, the owner approves the next choice, a new account: Backblaze B2's free 10 GB, then S3 (paid). Nothing below is set up.
+The owner's 2026-11-23 S3 choice ([`ops/backup/README.md`](../ops/backup/README.md)) replaces this decision, so the first mate does not set up R2; the `r2:` commands in the live drill show the shape of a check, not a destination to create.
 
 **Off-host options.** List prices change, so check before choosing.
 - **Free:**

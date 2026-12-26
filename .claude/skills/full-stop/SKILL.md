@@ -5,7 +5,7 @@ description: The default way to finish a change in dazl. Trigger this if the use
 
 > Vendored from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT, see `../LICENSE-tstack`) and adapted for
 > dazl. In tstack, full-stop defers to full-send; here it holds the workflow itself, because in dazl nobody but
-> the lead agent merges. See `../README.md` for every change from upstream.
+> the lead agent, or for its own change the crewmate it hands it to, merges. See `../README.md` for every change from upstream.
 
 # Full Stop (the dazl default)
 
