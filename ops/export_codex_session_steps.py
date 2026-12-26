@@ -20,7 +20,6 @@ def mac_sessions(db, root):
     # Release the database statement before the caller starts sending spans.
     files = db.execute('''
         SELECT s.file, s.task_id, t.key FROM task_sessions s LEFT JOIN tasks t ON t.id = s.task_id
-        WHERE s.provider = 'openai-codex'
     ''').fetchall()
     for file, task, key in files:
         if file:
@@ -38,7 +37,7 @@ def linux_sessions(root):
             yield Session(path, task, task)
 
 
-def export_sessions(sessions, checkpoint, *, span, clean, error_type, send):
+def export_sessions(sessions, checkpoint, *, span, error_type, send):
     """Deliver through the caller's existing transport; keep a separate Codex checkpoint.
 
     Callers supply only sessions within their configured retention window. They
@@ -55,7 +54,7 @@ def export_sessions(sessions, checkpoint, *, span, clean, error_type, send):
         size = path.stat().st_size
         offset = prior['offsets'].get(key, 0)
         rows, offsets[key] = read_codex(path, offset if offset <= size else 0, task_id=task_id, run=run,
-                                        span=span, clean=clean, error_type=error_type)
+                                        span=span, error_type=error_type)
         seen = delivered.setdefault(task_id, set(prior['delivered'].get(task_id, [])))
         fresh = []
         for row in rows:

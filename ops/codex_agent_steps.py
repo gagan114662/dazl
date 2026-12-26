@@ -1,7 +1,7 @@
 """Read Codex tool steps for the existing Infinitary session-step exporter.
 
 The caller owns session discovery, its task identity, the cursor and delivery.
-Use the same span factory and scrubber as the caller's Claude session reader.
+Reuse the caller's span factory, but export only bounded metadata.
 """
 
 import json
@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 SERVICE = 'infinitary-agents'
-OUTPUT_LIMIT = 2000
-ERROR_LIMIT = 600
 # Custom integration labels may contain account names. Only publish built-in labels.
-TOOLS = {name.lower(): name for name in ('Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'Agent')}
+TOOLS = {name.lower(): name for name in ('Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'Agent', 'Find', 'Ls')}
+# Infinitary saves this prefix as a synthetic toolResult with isError, not an actual failure.
+SAVED_INTERRUPTION = 'No result was saved for this call: the app stopped while it was running, so its outcome is unknown.'
 EXIT = re.compile(r'exit ([0-9]{1,3})$')
 BACKGROUND = re.compile(r'Still running as background job [\w-]+; you will receive the result when it exits\.')
 INTERRUPTED = re.compile(r'(?:Tool execution (?:was )?(?:aborted|interrupted|cancelled|canceled)|(?:The operation was|This operation was) aborted)[.!]?', re.IGNORECASE)
@@ -28,9 +28,8 @@ class Call(NamedTuple):
     at: float
 
 
-def _diagnostic(call, message, error_type):
-    # Shell, file and browser results can contain arbitrary names and page text.
-    # Copy only protocol-level diagnostics; a text scrubber cannot recognize every name.
+def _outcome(call, message, error_type):
+    # Runtime output can contain private text the scrubber cannot recognize. Use it only to classify.
     content = message.get('content')
     body = '\n'.join(part['text'] for part in content if isinstance(part, dict)
                      and part.get('type') == 'text' and isinstance(part.get('text'), str)) if isinstance(content, list) else ''
@@ -38,23 +37,23 @@ def _diagnostic(call, message, error_type):
     error_flag = message.get('isError')
     shell = call.tool == 'Bash'
     if shell and BACKGROUND.match(first_line):
-        return 'background job accepted', '', '', True
-    if (shell and first_line == 'exit by signal') or (error_flag is True and INTERRUPTED.fullmatch(first_line)):
-        return 'tool call interrupted', '', '', True
-    status = EXIT.fullmatch(first_line) if shell else None
-    failed = error_flag is True or (status is not None and status[1] != '0')
-    unknown = status is None and not failed and (shell or error_flag is not False)
-    signals = [f'exit {status[1]}'] if status else []
-    category = ''
+        return 0, {'outcome_reason': 'background'}
+    if ((shell and first_line == 'exit by signal')
+            or (error_flag is True and (first_line.startswith(SAVED_INTERRUPTION) or INTERRUPTED.fullmatch(first_line)))):
+        return 0, {'outcome_reason': 'interrupted'}
+    match = EXIT.fullmatch(first_line) if shell else None
+    exit_code = int(match[1]) if match else None
+    failed = error_flag is True or exit_code not in (None, 0)
+    fields = {'shell.exit_code': exit_code} if exit_code not in (0, None) else {}
     if failed:
         if http := HTTP.search(body):
-            signals.append(f'HTTP {http[1]}')
+            fields['http.response.status_code'] = int(http[1])
         if error_type(body) == 'usage_limit':
-            category = 'usage_limit'
-            signals.append('usage limit reached')
-    summary = '\n'.join(signals)
-    output = '\n'.join((*signals, f'<output not copied, {len(body)} characters>'))
-    return output, (summary or 'tool returned an error') if failed else '', category, unknown
+            fields['error_type'] = 'usage_limit'
+        return 2, fields
+    if exit_code is None and (shell or error_flag is not False):
+        return 0, fields
+    return 1, fields
 
 
 def _entry(line):
@@ -65,7 +64,7 @@ def _entry(line):
     return entry if isinstance(entry, dict) else {}
 
 
-def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None):
+def read_codex(path, offset, *, task_id, run, span, error_type, now=None):
     """Return spans and the next byte offset from a Pi session JSONL file.
 
     A caller must only persist the offset after sending the spans. A repeated
@@ -77,13 +76,11 @@ def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None)
     base = {'run': run, 'source': 'agent-session', 'gen_ai.provider.name': 'openai-codex'}
     rows, pending, pos = {}, {}, offset
 
-    def add(call, output, error='', category='', unknown=False, *, end=None):
+    def add(call, code, fields, *, end=None):
         if call.key in rows:
             return
-        attrs = {**base, 'output': clean(output, OUTPUT_LIMIT), 'error': clean(error, ERROR_LIMIT), 'error_type': category}
-        result = span(SERVICE, trace, call.key, f'tool {call.tool}', call.at, attrs, attrs['error'], end)
-        if unknown:
-            result['span']['status'] = {'code': 0}
+        result = span(SERVICE, trace, call.key, f'tool {call.tool}', call.at, {**base, **fields}, '', end)
+        result['span']['status'] = {'code': code}
         rows[call.key] = result
 
     with open(path, 'rb') as session:
@@ -122,12 +119,12 @@ def read_codex(path, offset, *, task_id, run, span, clean, error_type, now=None)
             elif message.get('role') == 'toolResult':
                 call_id = message.get('toolCallId')
                 if isinstance(call_id, str) and (call := pending.pop(call_id, None)):
-                    add(call, *_diagnostic(call, message, error_type), end=at)
+                    add(call, *_outcome(call, message, error_type), end=at)
 
     keep = []
     for call in pending.values():
         if now - call.at < 3600:
             keep.append(call.start)
         else:
-            add(call, '<no result recorded>', unknown=True)
+            add(call, 0, {'outcome_reason': 'no_result'})
     return list(rows.values()), min(keep, default=pos)

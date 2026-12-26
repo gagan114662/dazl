@@ -13,6 +13,9 @@ from export_codex_session_steps import export_sessions, linux_sessions, mac_sess
 
 AT = 1_798_310_000_000
 HEADER = b'{"type":"session","version":3,"id":"445a45fa-6fb9-485c-a6a8-07a62d0521e0"}\n'
+# Infinitary 0.8.21, unansweredCalls.ts: the persisted stand-in sets isError even though the outcome is unknown.
+SAVED_INTERRUPTION = ('No result was saved for this call: the app stopped while it was running, so its outcome is unknown. '
+                      'It may have taken effect. Check whether it did before repeating it.')
 
 
 def saved(entry_id, message):
@@ -37,10 +40,10 @@ class AgentStepsTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / '2026-12-26T18-33-20-000Z_session.jsonl'
         self.span = Mock(side_effect=lambda *args: {'span': {}})
-        self.clean = Mock(side_effect=lambda value, maximum: value[:maximum])
+
 
     def read(self, offset=0, now=AT / 1000 + 2):
-        return read_codex(self.path, offset, task_id='e6df149d', run='DAZL-123', span=self.span, clean=self.clean,
+        return read_codex(self.path, offset, task_id='e6df149d', run='DAZL-123', span=self.span,
                           error_type=lambda text: '', now=now)
 
     def test_2722_completed_calls_use_task_trace_and_protocol_status_without_raw_text(self):
@@ -56,14 +59,11 @@ class AgentStepsTest(unittest.TestCase):
         self.assertEqual(bash[:2], ('infinitary-agents', 'task e6df149d'))
         self.assertEqual(bash[3:5], ('tool Bash', 1_798_310_000.0))
         self.assertEqual(bash[5], {'run': 'DAZL-123', 'source': 'agent-session', 'gen_ai.provider.name': 'openai-codex',
-                                   'output': 'exit 1\nHTTP 401\n<output not copied, 62 characters>',
-                                   'error': 'exit 1\nHTTP 401', 'error_type': ''})
-        self.assertEqual(bash[6:], ('exit 1\nHTTP 401', 1_798_310_001.5))
+                                   'shell.exit_code': 1, 'http.response.status_code': 401})
+        self.assertEqual(bash[6:], ('', 1_798_310_001.5))
         self.assertEqual(read[3], 'tool Read')
-        self.assertEqual(read[6], '')
-        self.assertEqual(failure[6], 'tool returned an error')
-        self.assertEqual(self.clean.call_args_list[2].args, (bash[5]['output'], 2000))
-        self.assertEqual(self.clean.call_args_list[3].args, ('exit 1\nHTTP 401', 600))
+        self.assertEqual(failure[6], '')
+        self.assertEqual([row['span']['status'] for row in rows], [{'code': 1}, {'code': 2}, {'code': 2}])
 
     def test_2722_revisit_partial_pairs_without_counting_a_call_twice(self):
         prompt = saved('6dcd26bd', {'role': 'user', 'timestamp': AT, 'content': 'Read the diff'})
@@ -94,7 +94,9 @@ class AgentStepsTest(unittest.TestCase):
         self.assertEqual(rows[0]['span'].get('status'), {'code': 0})
         args = self.span.call_args.args
         self.assertEqual(args[3], 'tool Bash')
-        self.assertEqual(args[5]['output'], 'background job accepted')
+        self.assertEqual(args[5]['outcome_reason'], 'background')
+        self.assertNotIn('http.response.status_code', args[5])
+        self.assertNotIn('output', args[5])
         self.assertEqual(args[6], '')
         self.assertEqual(offset, self.path.stat().st_size)
 
@@ -102,11 +104,12 @@ class AgentStepsTest(unittest.TestCase):
         self.path.write_bytes(
             assistant(('call_signal|fc_1', 'bash'), ('call_cancel|fc_2', 'read'))
             + result('51fce03e', 'call_signal|fc_1', 'exit by signal\nHTTP 401')
-            + result('9f7d162e', 'call_cancel|fc_2', 'Tool execution was aborted', failed=True))
+            + result('9f7d162e', 'call_cancel|fc_2', SAVED_INTERRUPTION, failed=True))
         rows, _ = self.read()
         self.assertEqual([row['span'].get('status') for row in rows], [{'code': 0}, {'code': 0}])
         for recorded in self.span.call_args_list:
-            self.assertEqual(recorded.args[5]['output'], 'tool call interrupted')
+            self.assertEqual(recorded.args[5]['outcome_reason'], 'interrupted')
+            self.assertNotIn('output', recorded.args[5])
             self.assertEqual(recorded.args[6], '')
         self.assertEqual(self.span.call_args.args[3], 'tool Read')
 
@@ -130,13 +133,21 @@ class AgentStepsTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(self.span.call_args.args[2], first_key)
 
+    def test_review_2739_find_and_ls_keep_distinct_labels(self):
+        self.path.write_bytes(HEADER + assistant(('call_find|fc_1', 'find'), ('call_ls|fc_2', 'ls'))
+                              + result('29f16ea2', 'call_find|fc_1', 'file exists')
+                              + result('7f1be2f9', 'call_ls|fc_2', 'one entry'))
+        rows, _ = self.read()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([record.args[3] for record in self.span.call_args_list], ['tool Find', 'tool Ls'])
+
     def test_2722_ignore_other_provider_and_mark_an_abandoned_call_unknown(self):
         older = assistant(('call_elsewhere', 'read'), provider='anthropic') + result('6ac2ea0b', 'call_elsewhere', 'read')
         self.path.write_bytes(older + assistant(('call_lost', 'bash')))
         rows, offset = self.read(now=AT / 1000 + 3601)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['span']['status'], {'code': 0})
-        self.assertEqual(self.span.call_args.args[5]['output'], '<no result recorded>')
+        self.assertEqual(self.span.call_args.args[5]['outcome_reason'], 'no_result')
         self.assertEqual(offset, self.path.stat().st_size)
 
 
@@ -152,8 +163,8 @@ class HostWiringTest(unittest.TestCase):
         self.delivered = []
 
     def export(self, sources, checkpoint, send=None):
-        return export_sessions(sources, self.root / checkpoint, span=recorded_span, clean=lambda s, n: s[:n],
-                               error_type=lambda text: '', send=send if send is not None else self.delivered.extend)
+        return export_sessions(sources, self.root / checkpoint, span=recorded_span, error_type=lambda text: '',
+                               send=send if send is not None else self.delivered.extend)
 
     def test_review_2739_both_jobs_discover_local_sessions_and_skip_recovered_calls(self):
         call = 'call_Qm3t|fc_0a1b'
@@ -168,7 +179,8 @@ class HostWiringTest(unittest.TestCase):
         self.addCleanup(db.close)
         db.executescript('CREATE TABLE tasks (id TEXT, key TEXT); CREATE TABLE task_sessions (task_id TEXT, file TEXT, provider TEXT);')
         db.execute('INSERT INTO tasks VALUES (?, ?)', ('e6df149d', 'DAZL-123'))
-        db.executemany('INSERT INTO task_sessions VALUES (?, ?, ?)', [('e6df149d', str(p), 'openai-codex') for p in paths])
+        # The current provider is mutable; the saved assistant messages own the history.
+        db.executemany('INSERT INTO task_sessions VALUES (?, ?, ?)', [('e6df149d', str(p), 'anthropic') for p in paths])
         self.assertEqual(self.export(mac_sessions(db, mac), 'mac.json'), 1)
         self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 1)
         first, second = [row['span'] for row in self.delivered]
