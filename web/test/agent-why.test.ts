@@ -124,6 +124,12 @@ test('a check is counted once per PR version, however often it was polled, and p
   assert.match(next(report({ recent: rows })), /Find why static-quality failed on 2 PR versions/)
 })
 
+test('#2712 review: a recurring public test-postgres failure keeps its label and next action', () => {
+  const text = report({ recent: [red('DAZL-1', 19, 'head-a', 10, 'test-postgres (run 100)'), red('DAZL-1', 19, 'head-b', 11, 'test-postgres (run 101)')] })
+  assert.equal(line(text, 'test-postgres'), '2  test-postgres')
+  assert.match(next(text), /Find why test-postgres failed on 2 PR versions/)
+})
+
 test('unrecognized trace labels are grouped without reading out their text', () => {
   const recent = [red('DAZL-1', 12, 'h1', 50, 'static-quality', 'fixture-internal-check-label'), red('DAZL-1', 12, 'h2', 40, 'fixture-internal-check-two')]
   const text = report({ recent, errors: new Map([['tool Bash', 1], ['fixture-internal-tool-label', 2], ['fixture-internal-tool-two', 3]]) })
@@ -168,7 +174,7 @@ test('GitHub and store rows are read as they come, with times as numbers or date
   assert.equal(tasksOf(dated, 'DAZL').get('DAZL-1')!.ended, true)
 })
 
-async function run(args: string[], o: { github?: number; endless?: boolean; closed?: 'two-pages' | 'failed' | 'endless'; queryFailure?: 'bad-json' | 'http'; env?: Record<string, string> } = {}) {
+async function run(args: string[], o: { github?: number; endless?: boolean; missingPrNumber?: boolean; closed?: 'two-pages' | 'failed' | 'endless'; queryFailure?: 'bad-json' | 'http'; env?: Record<string, string> } = {}) {
   const sha = 'a'.repeat(40), asked: string[] = [], tokens: unknown[] = [], now = Date.now()
   const server = createServer((req, res) => {
     const url = req.url ?? ''
@@ -177,7 +183,10 @@ async function run(args: string[], o: { github?: number; endless?: boolean; clos
       res.statusCode = o.github ?? 200
       tokens.push(req.headers.authorization)
       const page = Number(new URL(url, 'http://x').searchParams.get('page') ?? 1)
-      if (url.includes('/compare/')) return void res.end(JSON.stringify({ commits: page === 1 ? [{ sha: 'm1' }] : [] }))
+      if (url.includes('/compare/')) return void res.end(JSON.stringify({ commits: page === 1 && !o.missingPrNumber ? [{ sha: 'm1' }] : [] }))
+      if (o.missingPrNumber) return void res.end(JSON.stringify(url.includes('state=open')
+        ? [{ state: 'open', updated_at: new Date(now - 90 * MIN).toISOString(), merged_at: null }]
+        : []))
       // more than one page of open PRs: the oldest must not fall off
       if (url.includes('state=open')) return void res.end(JSON.stringify(Array.from({ length: page === 1 ? 100 : o.endless ? 100 : 1 }, (_, i) => ({ number: 1000 * page + i, state: 'open', updated_at: new Date(now).toISOString() }))))
       if (o.closed && (page === 1 || o.closed === 'endless')) {
@@ -201,7 +210,7 @@ async function run(args: string[], o: { github?: number; endless?: boolean; clos
       // like the store, only rows of the names the query asks for come back; DAZL-2 is a task the host closed after it failed
       const events = [{ name: 'pr_opened', run: 'DAZL-1', input: '{"prNumber":10}' }, { name: 'dispatched', run: 'DAZL-2', input: '{}' }, { name: 'failed', run: 'DAZL-2', input: '{"status":"dropped"}' }]
       res.end(JSON.stringify({ rows: query.includes("'dispatched'") ? events.filter(e => query.includes(`'${e.name}'`)).map(e => ({ name: e.name, start_time: last, run: e.run, input: e.input }))
-        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
+        : query.includes('GROUP BY attributes.run') ? [{ task: 'DAZL-1', last }, { task: 'DAZL-2', last: o.missingPrNumber ? (now - 5 * MIN) * 1e6 : last }] : query.includes("'ERROR'") ? [{ name: 'tool Bash', n: 4 }] : [] }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -230,6 +239,15 @@ test('npm run why -- --agents finds an unreleased merge on the second closed PR 
   const r = await run(['--agents'], { closed: 'two-pages' })
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /Next: Ask the release owner.*deployment.*DAZL-1 \(#10\)/)
+})
+
+test('#2712 review: npm run why -- --agents reports unknown for a quiet open PR without a number', async () => {
+  const r = await run(['--agents'], { missingPrNumber: true })
+  assert.equal(r.code, 0, r.out)
+  assert.deepEqual([line(r.out, 'PR open with no task'), next(r.out.trim())], [
+    '?  PR open with no task in the last 30 days, quiet for 60 min',
+    'Next: Incomplete pull request records leave the release or review status unknown. Repair that read first.',
+  ])
 })
 
 test('npm run why -- --agents reports unknown when closed PR pages fail or hit the cap', async () => {

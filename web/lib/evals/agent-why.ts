@@ -13,8 +13,8 @@ export interface Agents {
   recent: readonly SpanRow[]; errors: ReadonlyMap<string, number>
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
-  /** the open and closed pull requests; null when GitHub could not be read in full */
-  pulls: ReadonlyMap<number, PullRequest> | null
+  /** null map: GitHub could not be read in full; null entry: an open PR has no usable number */
+  pulls: ReadonlyMap<number | null, PullRequest | null> | null
   /** commits on main that the live site does not serve yet; null when that could not be read */
   waiting: ReadonlySet<string> | null
   now: number; hours: number; project: string
@@ -40,7 +40,7 @@ const OTHER_CHECK = 'other check', OTHER_TOOL = 'other tool'
 const PUBLIC_CHECKS = new Set([
   'acceptance-gate', 'backup-tests', 'browser', 'fast-pr', 'full-suite', 'live-check-gate', 'main-green',
   'migrations', 'never-again-gates', 'no-closing-keywords', 'prod-prebuilt', 'release-gate', 'release-preflight',
-  'staging-prebuilt', 'static-quality', 'tagged-tests', 'team-journey', 'web-ci', 'web-preview',
+  'staging-prebuilt', 'static-quality', 'tagged-tests', 'team-journey', 'test-postgres', 'web-ci', 'web-preview',
 ])
 const PUBLIC_TOOLS = new Set(['tool Bash', 'tool Read', 'tool Edit', 'tool Write', 'tool Glob', 'tool Grep', 'tool Agent'])
 const checkLabel = (raw: string) => {
@@ -116,14 +116,14 @@ export function agentReport(d: Agents): string {
   // A task can open more than one pull request, and two tasks can share one: each is judged once, with the task that moved last.
   const owner = new Map<number, Task>()
   for (const task of tasks) for (const n of task.prs) if (!owner.has(n) || (lastSeen(task) ?? 0) >= (lastSeen(owner.get(n)!) ?? 0)) owner.set(n, task)
-  const pulls = [...(d.pulls?.values() ?? [])], name = (p: PullRequest) => owner.has(p.number) ? `${owner.get(p.number)!.id} (#${p.number})` : `#${p.number}`
+  const pulls = [...(d.pulls?.values() ?? [])].filter(p => p !== null), name = (p: PullRequest) => owner.has(p.number) ? `${owner.get(p.number)!.id} (#${p.number})` : `#${p.number}`
 
   // From GitHub and the live site alone, so it holds however old the task is and whatever the agents recorded.
   const late = pulls.filter(p => typeof p.mergedAt === 'number' && p.mergeCommit !== null && d.waiting?.has(p.mergeCommit) && (d.now - p.mergedAt) / MIN > QUIET_MIN)
   const mergeCommits = new Set(pulls.filter(p => typeof p.mergedAt === 'number').map(p => p.mergeCommit))
   // A commit with no direct match may belong to a known merge's ancestry.
   const unplaced = [...(d.waiting ?? [])].filter(sha => !mergeCommits.has(sha)).length
-  const incompletePrs = pulls.some(p => p.open === null || p.mergedAt === undefined || p.updatedAt === null ||
+  const incompletePrs = d.pulls?.has(null) || pulls.some(p => p.open === null || p.mergedAt === undefined || p.updatedAt === null ||
     (typeof p.mergedAt === 'number' && p.mergeCommit === null))
   const quiet = pulls.filter(p => p.open === true && p.updatedAt !== null && (d.now - p.updatedAt) / MIN > QUIET_MIN)
   const open = quiet.filter(p => owner.has(p.number) && still(owner.get(p.number)!)), nobody = quiet.filter(p => !owner.has(p.number))
@@ -189,10 +189,13 @@ export function agentReport(d: Agents): string {
 }
 
 /** Pull requests as GitHub's own answers give them. */
-export function pullsOf(answers: readonly unknown[]): Map<number, PullRequest> {
-  const out = new Map<number, PullRequest>(), when = (v: unknown) => typeof v === 'string' ? Date.parse(v) : NaN
+export function pullsOf(answers: readonly unknown[]): Map<number | null, PullRequest | null> {
+  const out = new Map<number | null, PullRequest | null>(), when = (v: unknown) => typeof v === 'string' ? Date.parse(v) : NaN
   for (const p of answers as { number?: unknown; state?: unknown; merged_at?: unknown; merge_commit_sha?: unknown; updated_at?: unknown }[]) {
-    if (typeof p?.number !== 'number' || !Number.isSafeInteger(p.number) || p.number < 1) continue
+    if (typeof p?.number !== 'number' || !Number.isSafeInteger(p.number) || p.number < 1) {
+      if (p?.state === 'open') out.set(null, null)
+      continue
+    }
     const at = when(p.merged_at)
     const open = p.state === 'open' ? true : p.state === 'closed' ? false : null
     const updated = when(p.updated_at)
