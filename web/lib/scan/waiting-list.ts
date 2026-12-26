@@ -18,6 +18,13 @@ export async function onWaitingList(db: Db, { actorId, tenantId }: Pick<SessionU
   return !actor || !invited(env).includes(actor.email.trim().toLowerCase())
 }
 
+/** A saved play's scheduled run has nobody signed in, so the account's founder is asked for. A run on the account's own key costs the
+ *  operator nothing and goes on; on the operator's plans every search is the operator's, own key or not (scanModelProviders in
+ *  lib/llm/subscription-provider.ts). The caller leaves the play due, so it runs once the founder is let in. */
+export async function scheduledRunWaits(db: Db, tenantId: string, ownKey: boolean, env: Record<string, string | undefined> = process.env): Promise<boolean> {
+  return (!ownKey || subscriptionLink(env) !== null) && await onWaitingList(db, { actorId: tenantId, tenantId }, env)
+}
+
 const invited = (env: Record<string, string | undefined>): string[] => (env.DAZL_EARLY_ACCESS_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean)
 
 /** New accounts go on the waiting list: what the sign-up page says. */

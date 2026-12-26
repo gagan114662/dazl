@@ -7,6 +7,7 @@ import { getDb } from '@/lib/db/client'
 import { hasKey } from '@/lib/llm/key-store'
 import { kickRunner } from '@/lib/scan/runner'
 import { BATCH_BUDGET_UNKNOWN, BATCH_BUDGET_UNKNOWN_MESSAGE, batchRunBudget, batchStatus, queuePendingRows } from '@/lib/scan/csv-import'
+import { onWaitingList, WAITING_LIST_COPY } from '@/lib/scan/waiting-list'
 import { denied } from '@/lib/workspace-access'
 import type { Action } from '@/lib/workspaces'
 
@@ -37,6 +38,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ bat
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   const rl = (await rateLimit(`csv-resume:${r.user.tenantId}`, 20, 24 * 60 * 60 * 1000))
   if (!rl.ok) return NextResponse.json({ error: 'Too many resumes. Try again tomorrow.' }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterS) } })
+  if (await onWaitingList(await getDb(), r.user)) return NextResponse.json({ error: 'waiting_list', message: WAITING_LIST_COPY }, { status: 403 })
   const db = getScanDb()
   if ((await readPlan(await getDb(), r.user.tenantId)) !== 'pro') return NextResponse.json({ error: 'pro_only' }, { status: 402 })
   if (!hasKey(db, r.user.tenantId)) return NextResponse.json({ error: 'no_api_key' }, { status: 400 })
