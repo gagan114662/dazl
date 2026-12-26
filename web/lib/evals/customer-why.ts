@@ -8,7 +8,9 @@
 // done something.) A teammate who accepted an invitation works in someone else's workspace, so only the founder is counted.
 import type { Db } from '../db/client.ts'
 import { syntheticEmail } from '../growth/funnel.ts'
+import { COPY_OUT_WORDS } from '../outreach/copy-out-text.ts'
 import { PERSON_REPLY, sqlList } from '../outreach/needs-owner.ts'
+import { EXPECTED_SCAN_ENDINGS, FAULT_SCAN_ENDINGS } from '../scan/failure-report.ts'
 import { chatgptTestUser } from '../llm/chatgpt-test.ts'
 import { subscriptionLink } from '../llm/subscription-provider.ts'
 
@@ -37,11 +39,20 @@ export interface Customers {
   testListLoaded: boolean
 }
 
-// A stored reason may be a code or a sentence that holds someone's words: only the code's own shape is ever printed.
-const code = (v: unknown): string => typeof v === 'string' && /^[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?$/.test(v) ? v : v ? 'other' : 'no reason recorded'
-const tally = (rows: readonly { id: string; reason: unknown }[], who: ReadonlySet<string>) => {
+// Stored reasons can contain provider or customer text even when they look like codes.
+const SEARCH_REASONS = new Set([...EXPECTED_SCAN_ENDINGS, ...FAULT_SCAN_ENDINGS, 'provider_failed'])
+const MAIL_REASONS = new Set([
+  ...Object.keys(COPY_OUT_WORDS),
+  'skipped', 'uncertain', 'warmup_manual', 'held_domain_cap', 'send_failed', 'send_interrupted', 'send_outcome_unknown',
+  'gmail_reconnect_needed', 'gmail_unavailable', 'gmail_rate_limited', 'gmail_rejected', 'connection_replaced',
+  'smtp_unavailable', 'smtp_reconnect_needed', 'smtp_rejected', 'no_mailbox', 'policy_stop',
+])
+const tally = (rows: readonly { id: string; reason: unknown }[], who: ReadonlySet<string>, known: ReadonlySet<string>) => {
   const out = new Map<string, number>()
-  for (const r of rows) if (who.has(r.id)) out.set(code(r.reason), (out.get(code(r.reason)) ?? 0) + 1)
+  for (const r of rows) if (who.has(r.id)) {
+    const label = typeof r.reason === 'string' && known.has(r.reason) ? r.reason : r.reason ? 'other' : 'no reason recorded'
+    out.set(label, (out.get(label) ?? 0) + 1)
+  }
   return out
 }
 
@@ -90,11 +101,11 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
   return {
     days: o.days, accounts: customers.length, unconfirmed: users.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
     testListLoaded: (env.DAZL_CHATGPT_TEST_USERS ?? '').split(',').some(id => chatgptTestUser(id.trim(), env)),
-    failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who),
+    failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who, SEARCH_REASONS),
     heldEmails: tally(await scan.all(`SELECT tenant_id AS id,
       CASE WHEN status = 'skipped' THEN coalesce(error, 'skipped') ELSE coalesce(error, hold_reason, status) END AS reason
       FROM outreach_messages WHERE test = 0 AND sent_at IS NULL AND status <> 'sent' AND created_at >= ?
-        AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status IN ('uncertain', 'skipped'))`, [since]), who),
+        AND (hold_reason IS NOT NULL OR error IS NOT NULL OR status IN ('uncertain', 'skipped'))`, [since]), who, MAIL_REASONS),
   }
 }
 
