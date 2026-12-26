@@ -579,7 +579,21 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }
     if(!response?.ok)throw new Error('model_request_failed')
-    const data = await response.json()
+    let data
+    try {
+      data = await response.json()
+      if (subscription && (!data || typeof data !== 'object' || Array.isArray(data))) throw new Error('model_response_invalid')
+    } catch (error) {
+      if (!subscription) throw error
+      // The handover transport may have run either plan. An unreadable
+      // envelope cannot establish what happened, even on the test route.
+      uncertainRuns.add(usage)
+      const settlement = hold?.settle(null)
+      hold?.uncertain()
+      await settlement
+      settled = true
+      throw new Error('accounting_uncertain', { cause: error })
+    }
     const rejected = refused(data)
     if (rejected) refusedRuns.add(usage)
     const raw = data.usage
@@ -602,6 +616,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const charge = subscriptionAnswer && cost !== null ? (rejected || replyRefused || formatError ? null : 0) : cost
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
+    if (subscriptionAnswer && (rejected || replyRefused)) hold?.rejected(response.status)
     const settlement = hold?.settle(charge)
     if (hold && (cost === null || (subscriptionAnswer && formatError))) {
       uncertainRuns.add(usage)

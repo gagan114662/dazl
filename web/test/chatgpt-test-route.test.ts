@@ -129,8 +129,11 @@ test('the scan\'s other model steps take the route too, and only for the test ac
   let codexOnGateway = true
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     if (String(input).endsWith('/health')) return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, subscription_auth: true, codex_test: codexOnGateway })
-    sent.push(JSON.parse(String(init?.body)))
-    return Response.json({ response: 'ok', model: 'chatgpt-codex', usage: { input_tokens: 0, output_tokens: 0 } })
+    const body = JSON.parse(String(init?.body))
+    sent.push(body)
+    return body.transport === 'codex'
+      ? Response.json({ response: 'ok', model: 'chatgpt-codex', usage: { input_tokens: 0, output_tokens: 0 } })
+      : Response.json({ response: 'ok', model: 'claude-sonnet-4-6', usage: { input_tokens: 100, output_tokens: 20 } })
   }) as unknown as typeof fetch
   try {
     const complete = subscriptionProvider.complete!
