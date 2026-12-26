@@ -13,16 +13,30 @@ const row = { id: 't1', job_id: 'j1', attempt: 1, created_at: 1_800_000_000, dec
 test('each decision is a child of the search with its reason', () => {
   const [root, ...rest] = trajectSpans(row, trace)
   const got = rest.map(s => Object.fromEntries(s.attributes.map(a => [a.key, String(Object.values(a.value)[0])])))
-  assert.deepEqual(got.map(a => [a['dazl.decision'], a['dazl.reason']]), [['accepted', undefined], ['rejected', 'fit_filter:outside_service_area'], ['review', 'other']])
+  assert.deepEqual(got.map(a => [a['dazl.decision'], a['dazl.reason']]), [['accepted', 'unknown'], ['rejected', 'fit_filter:outside_service_area'], ['review', 'other']])
   assert.ok(rest.every(s => s.parentSpanId === root.spanId && s.name === 'lead.decision'))
   assert.equal(JSON.stringify(rest).includes('Made Up'), false)
   assert.deepEqual(trajectSpans(row, trace).map(s => s.spanId), [root, ...rest].map(s => s.spanId))
 })
 
-test('leads the search kept or held are decisions too', () => {
-  const t = { ...(trace as object), output: { outcome: 'done', leads: [{ company: 'Made Up Four', source_url: 'https://four.example/', review_reason: null }, { company: 'Made Up Five', source_url: 'https://five.example/', review_reason: 'source_review_required' }] } } as never
-  const got = trajectSpans({ ...(row as object), decisions: [{ url: 'https://two.example/', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, t).slice(1)
-  assert.deepEqual(got.map(s => String(Object.values(s.attributes.find(a => a.key === 'dazl.decision')!.value)[0])), ['accepted', 'review', 'rejected'])
+test('#2687 accepted decisions record Ready or the readiness reason, while review and rejection keep their own reasons', () => {
+  const lead = (url: string, review_reason: string | null, readiness?: { ready: boolean; reason: string | null }) =>
+    ({ company: 'Fixture Company', source_url: url, review_reason, readiness })
+  const t = { ...(trace as object), output: { outcome: 'done', leads: [
+    lead('https://four.example/', null, { ready: true, reason: null }),
+    lead('https://five.example/', null, { ready: false, reason: 'office_phone_only' }),
+    lead('https://six.example/', 'source_review_required'),
+    lead('https://seven.example/', null, { ready: false, reason: 'Private text from a page' }),
+  ] } } as never
+  const [root, ...spans] = trajectSpans({ ...(row as object), decisions: [{ url: 'https://two.example/', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, t)
+  const decisions = spans.filter(s => s.name === 'lead.decision')
+  const fields = decisions.map(s => Object.fromEntries(s.attributes.map(a => [a.key, Object.values(a.value)[0]])))
+  assert.deepEqual(fields.map(a => [a['dazl.decision'], a['dazl.reason']]), [
+    ['accepted', 'ready'], ['accepted', 'office_phone_only'], ['review', 'source_review_required'],
+    ['accepted', 'other'], ['rejected', 'fit_filter:qualify_below_bar'],
+  ])
+  assert.ok(decisions.every(s => s.parentSpanId === root.spanId))
+  assert.doesNotMatch(JSON.stringify(decisions), /Fixture Company|Private text|https?:\/\//)
 })
 
 // #2703: a decision names its company only by a hash of the website host, never the address, and the same host gives the same hash
