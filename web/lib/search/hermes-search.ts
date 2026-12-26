@@ -455,6 +455,8 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const contract = await health.json()
     // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the operator's own plans: Claude first and ChatGPT when Claude is at its limit, or ChatGPT alone on an older link.
     const codex = onChatgptTest()
+    const subscription = !apiKeyAccess() && (contract.subscription_auth === true ||
+      (codex && contract.plan_handover === true && contract.claude_code === true))
     flatPlan = codex
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
     else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
@@ -584,8 +586,44 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
+    const readReply = () => {
+      if (refused(data)) throw new Error('provider_rejected')
+      let reply: unknown
+      // A team read answers in lines, not JSON (team-read.ts).
+      try { reply = responseKind === 'buyer_team_read' ? textReply(data.response ?? data.text) : jsonReply(data.response ?? data.text) } catch(error) {
+        console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
+        throw error
+      }
+      if (refused(reply)) {
+        refusedRuns.add(usage)
+        throw new Error('provider_rejected')
+      }
+      return reply
+    }
+    let subscriptionReply: { value: unknown } | undefined
+    if (subscription && cost !== null && data.model !== CODEX_MODEL) {
+      // Only an accepted reply from a proven subscription settles at zero.
+      // Its list price still counts against the search's model ceiling.
+      try {
+        const value = readReply()
+        const readable = typeof value === 'string'
+          ? responseKind === 'buyer_team_read' && Boolean(value.trim())
+          : value !== null && typeof value === 'object' && !Array.isArray(value)
+        if (!readable) throw new Error('model_response_invalid')
+        subscriptionReply = { value }
+      } catch (error) {
+        if (hold) uncertainRuns.add(usage)
+        const settlement = hold?.settle(null)
+        hold?.uncertain()
+        await settlement
+        settled = true
+        throw error
+      }
+    }
     if (hold && cost === null) uncertainRuns.add(usage)
-    await hold?.settle(cost)
+    const settlement = hold?.settle(subscriptionReply ? 0 : cost)
+    if (subscription && cost === null) hold?.uncertain()
+    await settlement
     settled = true
     if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
     usage.requests++
@@ -596,17 +634,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     release()
     usage.usd += cost ?? 0
     addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
-    if (refused(data)) throw new Error('provider_rejected')
-    let reply: unknown
-    // A team read answers in lines, not JSON (team-read.ts): its text is read as it came.
-    try { reply = responseKind === 'buyer_team_read' ? textReply(data.response ?? data.text) : jsonReply(data.response ?? data.text) } catch(error) {
-      console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
-      throw error
-    }
-    if (refused(reply)) {
-      refusedRuns.add(usage)
-      throw new Error('provider_rejected')
-    }
+    const reply = subscriptionReply ? subscriptionReply.value : readReply()
     if (turn) researchStalls.delete(usage)
     return reply
   } catch (error) {
