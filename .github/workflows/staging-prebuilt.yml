@@ -179,5 +179,6 @@ jobs:
             | "\(.id) \(.name)"
           ' assets.json | while read -r id name; do
             echo "deleting $name"
-            gh api -X DELETE "repos/$REPO/releases/assets/$id"
+            # Two publishes can prune the same old set. "Not Found" means the other one already deleted it: done, not a failure.
+            gone=$(gh api -X DELETE "repos/$REPO/releases/assets/$id" 2>&1) || { [[ $gone == *'(HTTP 404)'* ]] || { echo "$gone"; exit 1; }; }
           done

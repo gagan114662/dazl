@@ -1,4 +1,5 @@
 'use client'
+import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
 import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
@@ -454,7 +455,7 @@ export default function LeadsClient() {
       const j: unknown = await r.json().catch(() => null)
       if (!r.ok) {
         const e = new HttpError(r.status, j)
-        const note = e.message === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : e.message === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : e.message === 'No valid domains found' ? 'No valid domains found - enter one company domain per line.' : actionFailure('the file was imported', e)
+        const note = e.message === 'waiting_list' ? WAITING_LIST_COPY : e.message === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : e.message === 'no_api_key' ? 'Bulk import is not available right now. Try again later.' : e.message === 'No valid domains found' ? 'No valid domains found - enter one company domain per line.' : actionFailure('the file was imported', e)
         setCsvRetry(file)
         setCsvNote(note)
         if (record(j)) setCsvInvalid(invalidImportRows(j.invalid))
@@ -534,7 +535,7 @@ export default function LeadsClient() {
       const body: unknown = await r.json().catch(() => null)
       if (!r.ok) {
         const j = record(body) ? { error: body.error, message: typeof body.message === 'string' ? body.message : '' } : {}
-        setCsvResumeError(j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.')
+        setCsvResumeError(j.error === 'waiting_list' ? WAITING_LIST_COPY : j.error === 'quota_exceeded' ? 'Monthly scans are used up.' : j.error === 'batch_budget_unknown' ? (j.message || 'This batch cannot be resumed. Re-import the file to run the remaining domains.')
           : j.error === 'pro_only' ? `Bulk import is a Pro feature. ${proNote(billing)}` : j.error === 'no_api_key' ? 'Bulk import is not available right now. Try again later.'
             : actionFailure('the import resumed', new HttpError(r.status, body)))
         return

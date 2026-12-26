@@ -5,6 +5,7 @@
 // Decision (Hermes, under delegation, reversible): no new table or migration for a per-device read marker; a new device
 // shows the play's new leads once more. Anything unreadable in storage reads as "never checked" (0), never as a time
 // in the future that would hide new leads.
+import { WAITING_LIST_COPY } from './scan/waiting-list-copy.ts'
 import { whenOf, type PlaysAnswer, type SavedPlay } from './saved-plays.ts'
 import { FREE_SEARCHES_USED_UP, noOtherWay, TRIAL_REFUSAL_COPY } from './trial-copy.ts'
 
@@ -60,6 +61,7 @@ export function runNowMessage(status: number, body: RunNowAnswer, timeZone?: str
   if (body && 'job_id' in body && status === 202) return { ok: true, text: `Started${body.funded_by === 'trial' ? ' on your free searches' : ''}. The new leads show here when this run finishes. Its next scheduled run moved to ${whenOf(body.next_run_at, timeZone)}.` }
   const e = body && 'error' in body ? body.error : ''
   switch (e) {
+    case 'waiting_list': return { ok: false, text: WAITING_LIST_COPY }
     case 'paused': return { ok: false, text: 'This play is paused. Resume it to run it.' }
     // GetFoolish/dazl-qa#2: no AI key can be saved (#1703), so none is asked for; each free-search refusal says its own way forward
     case 'no_api_key': return { ok: false, text: "This play can't be run on demand for this workspace right now." }

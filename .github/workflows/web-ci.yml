@@ -57,6 +57,17 @@ jobs:
     needs: scope
     runs-on: ${{ vars.PR_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
+    # For the busy-machine step, whose two-instance and lease tests need it
+    services:
+      postgres:
+        # Same official postgres:16 digest as green main 0c26dbdb. Retry against the original registry if the cache misses.
+        image: ${{ github.run_attempt == '1' && 'mirror.gcr.io' || 'docker.io' }}/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     defaults:
       run:
         working-directory: web
@@ -86,6 +97,13 @@ jobs:
           done
           if (( ${#files[@]} )); then npx eslint -- "${files[@]}"; fi
           npm run check:unused
+      # 22 of 152 failures on main came from a test that passes only on a fast, idle machine
+      - name: Changed tests also pass on a busy machine
+        if: github.event.pull_request.draft == false && needs.scope.outputs.web != 'false'
+        env:
+          PR_BASE_SHA: ${{ needs.scope.outputs.base }}
+          DAZL_TEST_PG_URL: postgres://postgres:ci@127.0.0.1:5432/postgres
+        run: node ../.github/scripts/overload-tests.mjs "$PR_BASE_SHA" "$GITHUB_SHA"
       - name: Run affected unit tests
         if: "needs.scope.outputs.web == 'false' || (github.event.pull_request.draft == true && !contains(github.event.pull_request.labels.*.name, 'ready-to-merge') && !contains(github.event.pull_request.labels.*.name, 'quest-approved'))"
         env:

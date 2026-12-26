@@ -32,6 +32,7 @@ import { SpendAccountingFailed } from '../lib/llm/spend-guard.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { sqliteDb, type Db, type DbLike } from '../lib/db/client.ts'
 import type { CompletionUsage, Provider } from '../lib/llm/provider.ts'
+import { until } from './helpers/until.ts'
 
 const KEY = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 const MODEL = 'claude-sonnet-4-5'
@@ -89,7 +90,7 @@ bothEngines('matrix: a call in flight holds the owner; the next waits for it to 
   let release!: () => void
   const held = new Promise<void>(r => { release = r })
   const first = call(db, 'C', stub(async () => { await held; return { model: MODEL, usage: CACHE } }), env('C', 0.05))
-  await new Promise(r => setTimeout(r, 50))
+  await until(() => calls === 1, 'the first call to reach the provider')
   assert.deepEqual((await view(db, 'C')).map(r => r[0]), ['d:', 'm:', 'p:open'])
   // Another path, no wait: refused while the first is unsettled; no call.
   await assert.rejects(call(db, 'C', ok, env('C', 0.05, 0)), refused('busy'))
@@ -105,7 +106,7 @@ bothEngines('matrix: a call in flight holds the owner; the next waits for it to 
   let release2!: () => void
   const held2 = new Promise<void>(r => { release2 = r })
   const a = call(db, 'D', stub(async () => { await held2; return { model: MODEL, usage: USAGE } }))
-  await new Promise(r => setTimeout(r, 50))
+  await until(() => calls === 2, 'the held call to reach the provider')
   const b = call(db, 'D', ok, env('D', 5, 5000))
   setTimeout(release2, 100)
   await Promise.all([a, b])

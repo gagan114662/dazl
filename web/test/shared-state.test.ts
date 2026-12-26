@@ -15,6 +15,7 @@ import type { Db } from '../lib/db/client.ts'
 import { runPgMigrations } from '../lib/db/migrate-pg.ts'
 import { bothEngines } from './helpers/engines.ts'
 import { PG_URL, pgSkip, freshSchema } from './helpers/pg-test.ts'
+import { until } from './helpers/until.ts'
 
 const run = promisify(execFile)
 
@@ -190,22 +191,25 @@ test('rate limit (a closed kind): refused through an outage; after recovery only
   } finally { console.error = orig }
 })
 
-// A step far longer than the TTL, with no checkpoint inside it: the heartbeat keeps the lease, so another instance
-// polling all along never gets in; it gets in right after the release.
+// A step far longer than the TTL, with no checkpoint inside it: the heartbeat keeps the lease, so another instance asking all along
+// never gets in; it gets in right after the release. The lease reads a clock that moves only once the heartbeat has renewed at the
+// present time, so a machine too busy to run the heartbeat makes this slower, not red.
 bothEngines('lease: the heartbeat holds the lease through one step three times longer than the TTL', async ({ db }) => {
-  const o = { ttlMs: 1200, stepBudgetMs: 400, renewEveryMs: 100 }
+  let now = Date.now()
+  const o = { ttlMs: 1200, stepBudgetMs: 400, renewEveryMs: 5, clock: () => now }
+  const other = () => tryLease(db, 'tick', { ...o, heartbeat: false })
+  const expiry = async () => Number((await db.get<{ expires_at: number }>("SELECT expires_at FROM app_leases WHERE name = 'tick'"))!.expires_at)
   const a = (await tryLease(db, 'tick', o))!
-  await a.keep()
-  let stolen = 0
-  const until = Date.now() + 3700
-  while (Date.now() < until) { // the "step": 3.7 s of work with no keep() call, while another instance polls
-    if (await tryLease(db, 'tick', { ...o, heartbeat: false })) stolen++
-    await new Promise(r => setTimeout(r, 20))
+  for (const end = now + 3 * o.ttlMs; now < end;) { // the "step": no keep() call
+    now += 400
+    await until(async () => await expiry() === now + o.ttlMs, 'the heartbeat to renew')
+    assert.equal(await other(), null)
   }
-  assert.equal(stolen, 0)
   await a.keep() // still the holder after the long step
   await a.release()
-  assert.ok(await tryLease(db, 'tick', { ...o, heartbeat: false }))
+  assert.ok(await other())
+  now += o.ttlMs // that holder has no heartbeat, so the same wait does lose its lease
+  assert.ok(await other())
 })
 
 // Two real app instances: separate Node processes over one store. Each instance takes leases for the same 40 job names
