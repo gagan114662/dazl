@@ -1,8 +1,10 @@
 // The checks a deploy must pass, run on this build before it is merged. NOT part of `npm test`; run after a build:
-//   npm run test:smoke:release-checks
+//   npm run test:smoke:release-checks              the production build, as dazl.ai serves it
+//   npm run test:smoke:release-checks -- staging   the staging build (DAZL_ENV=staging at build time), as staging.dazl.ai serves it
+// They are two builds with different pages, so release-gate.yml runs the first in `browser` and the second in `package-staging`.
 // Sixteen deploys to Dec 26 failed here, after the code was on main: a page's wording or script policy had changed and the check that
 // reads it had not, or the check could not start its browser. These are the deploy's own scripts, not copies:
-// - ops/acceptance/checks/beta-parity.mjs (the pricing page, sign-in redirect, health), as staging and as dazl.ai would serve them;
+// - ops/acceptance/checks/beta-parity.mjs (the pricing page, sign-in redirect, health);
 // - ops/prod/check-hydration.mjs (React attached to the sign-up and sign-in forms) in a real browser.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -35,19 +37,27 @@ const through = servers => async (url, options) => {
   return new Response(res.body, { status: res.status, headers })
 }
 
+const mode = process.argv[2] ?? 'production'
+assert.ok(['production', 'staging'].includes(mode), `not a build: ${mode}`)
 const started = []
 try {
-  const staging = await startServer(); started.push(staging)
-  await verifyParity(STAGING, commit, through({ [STAGING]: staging }))
-  console.log('ok   the staging check passes on this build')
-  const prod = await startServer({ env: live }); started.push(prod)
-  await verifyParity(PROD, commit, through({ [STAGING]: staging, [PROD]: prod }))
-  console.log('ok   the dazl.ai check passes on this build')
-  // The checks can fail: another page's text in place of the pricing page is refused.
-  const swapped = through({ [STAGING]: staging })
-  await assert.rejects(verifyParity(STAGING, commit, (url, o) => swapped(String(url).replace('/pricing', '/sign-in'), o)), /unexpected public pricing/)
-  console.log('ok   a changed pricing page is refused')
-  const hydrated = spawnSync(process.execPath, [path.join(root, '../ops/prod/check-hydration.mjs'), staging.base], { encoding: 'utf8', timeout: 150_000 })
+  let server
+  if (mode === 'staging') {
+    server = await startServer({ env: { DAZL_ENV: 'staging', PUBLIC_BASE_URL: STAGING } }); started.push(server)
+    await verifyParity(STAGING, commit, through({ [STAGING]: server }))
+    // The check can fail: another page's text in place of the pricing page is refused.
+    const swapped = through({ [STAGING]: server })
+    await assert.rejects(verifyParity(STAGING, commit, (url, o) => swapped(String(url).replace('/pricing', '/sign-in'), o)), /unexpected public pricing/)
+  } else {
+    server = await startServer({ env: live }); started.push(server)
+    // For dazl.ai the check also asks staging. Here that is this build without live billing; the real staging build has its own run.
+    const beside = await startServer(); started.push(beside)
+    await verifyParity(PROD, commit, through({ [STAGING]: beside, [PROD]: server }))
+    const swapped = through({ [STAGING]: beside, [PROD]: beside })
+    await assert.rejects(verifyParity(PROD, commit, swapped), /unexpected public pricing at https:\/\/dazl\.ai/)
+  }
+  console.log(`ok   the ${mode} deploy check passes on this build, and refuses a changed pricing page`)
+  const hydrated = spawnSync(process.execPath, [path.join(root, '../ops/prod/check-hydration.mjs'), server.base], { encoding: 'utf8', timeout: 150_000 })
   assert.equal(hydrated.status, 0, `${hydrated.stdout}${hydrated.stderr}`)
   console.log('ok   the sign-up and sign-in forms work in a real browser')
 } finally { for (const s of started) s.stop() }

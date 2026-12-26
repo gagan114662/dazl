@@ -42,6 +42,24 @@ test('it reads the newest main-green status and only a finished upload of this c
   assert.equal(decide(await answer([built], [{ context: 'main-green', state: 'failure' }, { context: 'main-green', state: 'success' }])).act, 'stop')
 })
 
+test('GitHub not answering for the check list is asked again; a missing or broken list stops the deploy', async () => {
+  const run = async lists => {
+    const asked = [...lists]
+    const read = reader({ sha, repo: 'o/r', manifest: 'x.json', token: 't' }, async url => {
+      if (url.includes('/contents/')) { const [status, body] = asked.length > 1 ? asked.shift() : asked[0]; return new Response(body, { status }) }
+      return Response.json(url.endsWith('/api/health') ? { commit: other } : url.includes('/statuses') ? [{ context: 'main-green', state: 'success' }]
+        : url.includes('/assets') ? [{ name: `prod-prebuilt-${sha}.json`, state: 'uploaded' }] : { id: 1 })
+    })
+    let slept = 0
+    const { act } = await untilReady(read, { sleep: async () => { slept++ }, log: () => {}, tries: 4 })
+    return [act, slept]
+  }
+  assert.deepEqual(await run([[502, 'bad gateway'], [200, '[{"issue":1}]']]), ['go', 1])
+  assert.deepEqual(await run([[404, '{}']]), ['stop', 0])
+  assert.deepEqual(await run([[200, 'not json']]), ['stop', 0])
+  assert.deepEqual(await run([[200, '[]']]), ['stop', 0])
+})
+
 test('the deploy job cannot start without it', () => {
   const wf = readFileSync(new URL('../workflows/prod-deploy.yml', import.meta.url), 'utf8')
   assert.match(wf, /^  deploy:\n    needs: ready\n    if: needs\.ready\.outputs\.go == 'true'\n/m)

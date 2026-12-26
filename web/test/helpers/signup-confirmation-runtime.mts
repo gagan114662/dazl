@@ -117,7 +117,7 @@ test('sign-up: one answer for a new address and for confirmed, unconfirmed and G
   console.log('SIGNUP SAME ANSWER ok')
 })
 
-test('sign-up takes about the same time for a new and an existing address (interleaved, medians)', async () => {
+test('sign-up takes about the same time for a new and an existing address (interleaved, fastest of each)', async () => {
   const N = 9
   for (let i = 0; i < N; i++) await existing(`T${i}`, `taken${i}@example.test`, i % 3 !== 0)
   const known: number[] = [], unknown: number[] = []
@@ -128,9 +128,10 @@ test('sign-up takes about the same time for a new and an existing address (inter
     assert.deepEqual(seen(a), seen(b))
     known.push(a.ms); unknown.push(b.ms)
   }
-  const median = (xs: number[]) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length / 2)]
-  const mk = median(known), mu = median(unknown)
-  console.log(`SIGNUP TIMING median known=${mk.toFixed(1)}ms unknown=${mu.toFixed(1)}ms`)
+  // Load can only add time, so the fastest run of each is closest to what the code costs. Work done for one kind of address and not the
+  // other (a password hash is about 50 ms) is in every run, the fastest included.
+  const mk = Math.min(...known), mu = Math.min(...unknown)
+  console.log(`SIGNUP TIMING fastest known=${mk.toFixed(1)}ms unknown=${mu.toFixed(1)}ms`)
   assert.ok(Math.abs(mk - mu) <= Math.max(15, 0.3 * Math.min(mk, mu)), `known ${mk.toFixed(1)}ms vs unknown ${mu.toFixed(1)}ms`)
 })
 
