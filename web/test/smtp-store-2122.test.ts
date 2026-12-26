@@ -172,7 +172,9 @@ test('#2122 the saved incoming server is kept for the same address only: another
   await saveSmtpMailbox(db, 'a', { ...box, username: 'owner@other.example' }, master)
   assert.equal(await imapMailboxStatus(db, 'a'), null)
   const route = readFileSync(new URL('../app/api/settings/smtp/route.ts', import.meta.url), 'utf8')
-  assert.match(route, /typed \?\? \(await savedIncoming\(await getDb\(\), user\.tenantId, mailbox\.username\)\)/)
+  assert.match(route, /connectMailbox\(await getDb\(\), user\.tenantId, body\)/)
+  const connect = readFileSync(new URL('../lib/email/connect-mailbox.ts', import.meta.url), 'utf8')
+  assert.match(connect, /typed \?\? \(await savedIncoming\(db, workspaceId, mailbox\.username\)\)/)
 })
 
 test('#2122 two processes adding the read-position columns at the same time both start', async () => {

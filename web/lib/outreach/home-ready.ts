@@ -16,7 +16,7 @@ import { AMBIGUOUS_COMPANY, CompanyIdentities } from '@/lib/scan/company-identit
 import { companyKey } from '@/lib/scan/evidence'
 import { RESULTS_WINDOW_DAYS } from '@/lib/outreach/home-results'
 import { companyFirstShown, gateHoldReason, heldByChecksOf } from '@/lib/outreach/campaigns'
-import { discoverContact, emailOnCompanySite, isDiscoverLead, discoverHeat } from '@/lib/discover/card'
+import { discoverContact, discoverProviderEmail, discoverProviderNote, emailOnCompanySite, isDiscoverLead, discoverHeat } from '@/lib/discover/card'
 import { buyerRolesOf, leadPerson } from '@/lib/people/lead-person'
 import { identityOf } from '@/lib/scan/opportunity'
 import { recordedDeliverability } from '@/lib/outreach/contact-route'
@@ -41,6 +41,8 @@ interface ReadyLeadDetails {
   email: string | null
   email_routing_only?: true
   company_inbox?: true
+  // the paid lookup found the address and no page printed it: what the list says beside it
+  email_note?: string
   // #1833: the address exists but its recorded deliverability verdict is rejected / no_mx — the row says so
   // instead of showing the address as usable (approval and drafting already refuse it).
   email_undeliverable?: boolean
@@ -74,6 +76,7 @@ function detailsOf(
       }
     } catch { /* Keep the ready details available if the address cannot be checked. */ }
   }
+  const note = discover && email && discoverProviderEmail(lead)?.address === email ? discoverProviderNote(lead) : null
   return {
     signal: lead.signal || null,
     event_date: lead.event_date,
@@ -83,6 +86,7 @@ function detailsOf(
     email,
     ...(routingOnly ? { email_routing_only: true as const } : {}),
     ...(email && contact?.companyInbox ? { company_inbox: true as const } : {}),
+    ...(note ? { email_note: note } : {}),
     ...(emailUndeliverable ? { email_undeliverable: true } : {}),
   }
 }

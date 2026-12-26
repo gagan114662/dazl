@@ -2,7 +2,8 @@ import { NO_CONFIRMED_WORK_EMAIL, personalMailbox } from '../outreach/work-mailb
 import { isGenericInbox, nameBound, tiedToName } from '../outreach/generic-inbox.ts'
 export { tiedToName }
 import { isPersonName } from '../people/job-title-name.ts'
-import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
+import { PROVIDER_CATCH_ALL_SAID, PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
+import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, recordedDeliverability, WORK_EMAIL_UNCONFIRMED } from '../outreach/contact-route.ts'
 import { classifyPurpose } from '../outreach/published-email.ts'
 import { CAUSE_TEXT, uncheckableCause } from '../lead-state.ts'
 import { windowStatus } from '../scan/window.ts'
@@ -62,7 +63,7 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
   // or a colleague's stored beside it, and a person's profile (/in/...), never a company page.
   const c = discoverContact({ ...l, source_kind: 'discover' })
   if (c?.person?.source) out.push({ field: 'person', label: 'Person', url: c.person.source })
-  if (c?.email) out.push({ field: 'email', label: 'Email', url: c.email.source })
+  if (c?.email) out.push({ field: 'email', label: c.email.source === PROVIDER_EMAIL_SOURCE ? 'Email (found by lookup)' : 'Email', url: c.email.source })
   const profile = c?.person?.linkedin?.trim()
   if (profile && PROFILE.test(profile)) out.push({ field: 'linkedin', label: 'LinkedIn', url: profile })
   return out
@@ -72,8 +73,9 @@ export function discoverSources(l: { source_url?: string | null; name?: string |
 // (connector 'discover'); nothing is matched, ranked or inferred here. The person was chosen by the run for this seller's offer.
 // email: the person's or company's own published address. A shared inbox (info@, sales@ ...) is never one (#1250); sharedInbox says one was published.
 // companyInbox: the email is the company's own published inbox (info@, hello@ ...), shown only when no named person's own address is
-// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address, and it never
-// makes the lead Ready or approvable (#2606: a shared inbox reaches a desk, not the person the draft greets).
+// published (product call 2026-12-14, contact depth). The card says so; it is never shown as the person's own address, it never makes
+// the lead Ready (owner 2026-12-25; #2606: it reaches a desk, not a person), and it is approvable only beside a named owner
+// (discoverOwnerInbox, #2704).
 export interface DiscoverContact { person: { name: string; title: string | null; linkedin: string | null; source: string | null } | null; email: { address: string; source: string } | null; sharedInbox: boolean; otherAddress: boolean; companyInbox?: boolean }
 export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 // Owner decision 2026-12-12: an address that does not spell the person's name is still theirs when the page prints it right
@@ -81,11 +83,15 @@ export const PAGE_PROVEN_EMAIL_LABEL = 'email verified on source page'
 // address that carries the name, and it is never a shared inbox.
 export const PAGE_BESIDE_NAME_EMAIL_LABEL = 'email printed beside their name on source page'
 // Product call (Quest for the owner, 2026-12-14, contact depth): for a small local business the inbox it publishes on its own website
-// (info@, hello@, contact@ ...) is shown as the way to reach it when no named person's own address is published; since #2606 it is never
-// a Ready or approvable contact (discoverApprove, stateWith) and never a draft recipient (lib/outreach/service.ts). Stored under this label
+// (info@, hello@, contact@ ...) is shown as the way to reach it when no named person's own address is published; it never makes the
+// lead Ready (stateWith), it is an approvable contact (discoverApprove) and a draft recipient (lib/outreach/service.ts) only beside a
+// named owner (discoverOwnerInbox below, #2704), and never one an automatic sender writes to (lib/outreach/send-gate.ts). Stored under this label
 // only from the company's own site read (lib/scan/runner.ts copies the crawl's company route), never guessed, never press or support.
 // Owner ruling (#2251): a mailbox the site prints for two or more named people and in its footer is such an inbox too.
 export const COMPANY_INBOX_LABEL = 'company inbox printed on its own website'
+// Owner decision 2026-12-25: a paid lookup (lib/people/paid-work-email.ts, off by default) may supply the named person's own address when
+// no page prints it. It counts as their work email under every rule below, and it is always said to come from the lookup, never from a page.
+export { PROVIDER_EMAIL_LABEL, PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE }
 const doctorBound = (local: string, name: string, title?: string | null) => (/^dr\.?\s/i.test(name) || /\b(?:dentist|doctor|dds|dmd|[a-z]*odontist)\b/i.test(title ?? '')) && nameBound(local.replace(/^dr[._-]?/, ''), name)
 /** The label a verified discovery email is stored under: name-carrying, or printed beside the name. */
 export function discoverEmailLabel(email: string, person: string | null | undefined, title?: string | null): string {
@@ -110,11 +116,15 @@ export function isPageProvenEmail(row: Row): boolean {
   return (row.label === PAGE_PROVEN_EMAIL_LABEL || row.label === PAGE_BESIDE_NAME_EMAIL_LABEL || row.label === COMPANY_INBOX_LABEL) && hasValidDiscoveryEmailSource(row)
 }
 
+export const isProviderEmail = (row: Row): boolean => row.label === PROVIDER_EMAIL_LABEL && row.source_url === PROVIDER_EMAIL_SOURCE && hasValidDiscoveryEmailSource(row)
+/** An address a lead can be Ready on: printed on a page, or verified by the paid lookup. */
+export const isUsableEmail = (row: Row): boolean => isPageProvenEmail(row) || isProviderEmail(row)
+
 export function discoverContact(l: { source_kind?: string | null; name?: string | null; company_domain?: string | null; enrichments?: Row[] }): DiscoverContact | null {
   if (!isDiscoverLead(l)) return null
   const rows = (l.enrichments ?? []).filter(r => r.connector === 'discover')
   const inboxes = rows.filter(r => r.label === COMPANY_INBOX_LABEL && hasValidDiscoveryEmailSource(r) && emailOnCompanySite(r.value!, r.source_url, l.company_domain))
-  const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === PAGE_BESIDE_NAME_EMAIL_LABEL || r.label === 'published on a public page') && hasValidDiscoveryEmailSource(r))
+  const mails = rows.filter(r => (r.label === PAGE_PROVEN_EMAIL_LABEL || r.label === PAGE_BESIDE_NAME_EMAIL_LABEL || r.label === 'published on a public page' || isProviderEmail(r)) && hasValidDiscoveryEmailSource(r))
   const p = rows.find(r => r.kind === 'person' && r.value)
   const li = rows.find(r => r.kind === 'linkedin' && r.value)
   let person: DiscoverContact['person'] = null
@@ -138,8 +148,9 @@ export function discoverContact(l: { source_kind?: string | null; name?: string 
   // person's name (a mailbox printed for several staff and in the footer) and an earlier save stored it as theirs.
   const companyAddresses = new Set(inboxes.map(r => r.value!.trim().toLowerCase()))
   const named = mails.filter(r => own(r) && !companyAddresses.has(r.value!.trim().toLowerCase()))
-  const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain))
-  const e = local.find(row => isPageProvenEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && positiveMailRoute(discoveryMailbox(l, row.value!)))
+  // An address the company prints comes before one a provider supplied.
+  const local = named.filter(row => emailOnCompanySite(row.value!, row.source_url, l.company_domain)).sort((a, b) => Number(isProviderEmail(a)) - Number(isProviderEmail(b)))
+  const e = local.find(row => isUsableEmail(row) && !personalMailbox(row.value!) && classifyPurpose(row.value!).purpose !== 'non-sales' && positiveMailRoute(discoveryMailbox(l, row.value!)))
     ?? local[0] ?? named[0]
   const sharedInbox = mails.some(r => isGenericInbox(r.value)), otherAddress = mails.some(r => !isGenericInbox(r.value) && !own(r))
   if (e) return { person, email: { address: e.value!.trim().toLowerCase(), source: e.source_url! }, sharedInbox, otherAddress }
@@ -339,7 +350,7 @@ export function discoverApprove(l: ProofLead & { company_domain?: string | null;
   if (discoverRequestReply(l as Parameters<typeof discoverRequestReply>[0])) return { ok: false, reason: 'Reply on the post. This person asked publicly; open the post to answer them.' }
   const c = discoverContact(l)
   if (!c?.email && c?.otherAddress) return { ok: false, reason: `The published address does not carry this person's name, so it is not known to be theirs.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
-  if ((!c?.email && c?.sharedInbox) || c?.companyInbox) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
+  if ((!c?.email && c?.sharedInbox) || (c?.companyInbox && !discoverOwnerInbox(l))) return { ok: false, reason: `Only a shared inbox (such as info@ or sales@) is published for this lead, and that is not a contact.${c.person?.linkedin ? ' Reach them through their LinkedIn profile.' : ''}` }
   if (!c?.email) return { ok: false, reason: c?.person?.linkedin ? 'No email address is published for this lead. Reach them through their LinkedIn profile.' : 'No email address is published for this lead yet.' }
   if (!emailOnCompanySite(c.email.address, c.email.source, l.company_domain)) return { ok: false, reason: 'The address is not at the company\'s own domain and was not found on the company\'s own website, only on another site.' }
   // the server's own verdict on the address (lib/outreach/service.ts discoverRecipientRefusal), sent with the lead: a personal mailbox
@@ -393,6 +404,18 @@ export const GATEKEEPER_LABEL = 'Contact found, an assistant - not the buyer'
 export const gatekeeperTitle = (title: string | null | undefined): boolean =>
   /\b(?:assistant to|executive assistant|personal assistant|administrative assistant|office assistant|receptionist|front desk)\b|^(?:ea|pa)(?:\s+to\b|$)/i.test((title ?? '').trim())
 const notTheBuyer = (lead: DiscoverStateLead): boolean => roleNotConfirmed(lead.enrichments) || gatekeeperTitle(discoverContact(lead)?.person?.title)
+export const discoverNotTheBuyer = notTheBuyer
+// Lead ruling 2026-12-25 (#2704, narrowing #2606): when the company's own site prints only a shared inbox and the search names the
+// owner - a person with a printed title whose buying role is confirmed, never an assistant - a person may approve, write and send to
+// that inbox, and the card says "shared inbox"; an automatic sender never does (lib/outreach/send-gate.ts). Owner, the same day: such
+// an inbox is not a lead's contact, so the lead is not Ready (stateWith) and says it has no confirmed work email.
+// "Only" holds when no other non-shared address was published (otherAddress). The rule reads the stored rows, never a place or industry.
+export const SHARED_INBOX_LABEL = 'shared inbox'
+export function discoverOwnerInbox(lead: Parameters<typeof discoverContact>[0]): string | null {
+  const c = discoverContact(lead)
+  if (!c?.companyInbox || !c.email || !c.person?.title || c.otherAddress) return null
+  return roleNotConfirmed(lead.enrichments) || gatekeeperTitle(c.person.title) ? null : c.email.address
+}
 /** The route to a contact who is not a confirmed buyer (role unconfirmed, or an assistant): its own bucket, never a ready lead. */
 export function discoverRoleUnconfirmed(lead: DiscoverStateLead): 'email' | 'linkedin' | null {
   if (!notTheBuyer(lead)) return null
@@ -413,10 +436,11 @@ function stateWith(lead: DiscoverStateLead, routing: RoutingRule): DiscoverState
   const contact = discoverContact(l)
   const address = contact?.email?.address
   if (address && contact.person && !contact.companyInbox && !personalMailbox(address) && discoverApprove(l).ok && classifyPurpose(address).purpose !== 'non-sales') {
-    const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isPageProvenEmail(row)) ?? []
+    const proof = l.enrichments?.filter(row => row.value?.trim().toLowerCase() === address && isUsableEmail(row)) ?? []
     const verdict = discoveryMailbox(l, address)
     const routed = routing === 'not_refused' ? verdict !== 'refused'
       : positiveMailRoute(verdict) || (routing === 'positive_or_unsaved' && verdict === 'unconfirmed' && !routingSaved(l, address))
+        || (proof.length > 0 && proof.every(isProviderEmail) && lookupCatchAll(l, address))
     if (proof.length && !proof.some(row => row.suppressed === 1) && routed) return 'ready_email'
   }
   return (contact?.person?.title || roleNotConfirmed(l.enrichments)) && discoverLinkedIn(l) ? 'ready_linkedin' : 'no_contact'
@@ -426,6 +450,21 @@ const deliverabilityRows = (lead: { enrichments?: Row[] }) =>
   (lead.enrichments ?? []).flatMap(row => row.value && row.kind === 'deliverability' ? [{ ...row, value: row.value }] : [])
 function discoveryMailbox(lead: { enrichments?: Row[] }, address: string) {
   return mailboxReadiness(address, deliverabilityRows(lead))
+}
+// Owner's rule for the lookup (2026-12-25): an address it found is Ready even when dazl's own mailbox check recorded its domain as
+// catch-all (accepting any address), and the card flags it. Only a person's own click sends to it (lib/outreach/service.ts).
+const lookupCatchAll = (lead: { enrichments?: Row[] }, address: string) => recordedDeliverability(address, deliverabilityRows(lead))?.verdict === 'catch_all'
+/** The card's address when only the paid lookup supplied it, and whether its domain is catch-all; null for any other address. */
+export function discoverProviderEmail(lead: Parameters<typeof discoverContact>[0]): { address: string; catchAll: boolean } | null {
+  const address = discoverContact(lead)?.email?.address
+  const rows = (lead.enrichments ?? []).filter(r => r.value?.trim().toLowerCase() === address)
+  if (!address || !rows.some(isProviderEmail) || rows.some(isPageProvenEmail)) return null
+  return { address, catchAll: lookupCatchAll(lead, address) }
+}
+/** What the card says beside such an address. */
+export function discoverProviderNote(lead: Parameters<typeof discoverContact>[0]): string | null {
+  const found = discoverProviderEmail(lead)
+  return found ? (found.catchAll ? `${PROVIDER_EMAIL_SAID}; ${PROVIDER_CATCH_ALL_SAID}` : PROVIDER_EMAIL_SAID) : null
 }
 // Any stored row, even one mailboxReadiness ignores (an acceptance with no check time), means a check ran: never "not saved yet".
 const routingSaved = (lead: { enrichments?: Row[] }, address: string) => deliverabilityRows(lead).some(row => {
@@ -485,7 +524,9 @@ export function discoverNotReady(lead: DiscoverStateLead): string | null {
   if (s === 'no_contact' || s === 'ready_linkedin') {
     const contact = discoverContact(lead)
     if (s === 'no_contact' && stillResearching(lead.enrichments)) return 'still being researched'
-    if (contact?.email) {
+    // A shared inbox never makes the lead Ready (stateWith), so its mailbox check is not what is missing; the trace's reason
+    // (lib/evals/lead-readiness.ts notReadyCode) skips it the same way.
+    if (contact?.email && !contact.companyInbox) {
       const verdict = discoveryMailbox(lead, contact.email.address)
       if (verdict === 'refused') return EMAIL_CANNOT_RECEIVE_MAIL
       if (verdict === 'unconfirmed') return WORK_EMAIL_UNCONFIRMED

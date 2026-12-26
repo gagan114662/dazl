@@ -3,7 +3,7 @@
 // "Write a message" creates a draft for review (POST /api/outreach), which never sends or approves (#2611); createDraft
 // re-checks every gate on the server. approveState mirrors the conditions under which the existing "Draft email" button
 // appears, plus the window and timing holds, so the card never offers an action the server would refuse for those reasons.
-import { discoverApprove, discoverContact, discoverLinkedIn, isDiscoverLead } from '../discover/card.ts'
+import { discoverApprove, discoverContact, discoverLinkedIn, discoverProviderNote, isDiscoverLead, SHARED_INBOX_LABEL } from '../discover/card.ts'
 import { contactIdentity, opportunityCard, type CardLead } from './opportunity.ts'
 import { classifyPurpose, pickCrawledEmail, publishedContact, publishedEmail, type PublishedEmailLead } from '../outreach/published-email.ts'
 import { contextRestriction, readContextLabel } from '../outreach/contact-context.ts'
@@ -145,8 +145,10 @@ export function leadCardSummary(l: CardLead & { name?: string; published_at?: st
   // the run's buyer checks, including the fallback to a proven company inbox.
   const found = discoverContact(l)
   const email = found ? found.email?.address : publishedEmail(l)
-  // A company's own published inbox (info@ ...) is said as one, never passed off as the named person's address.
-  const inbox = found?.companyInbox ? ' (company inbox)' : ''
+  // A company's own published inbox (info@ ...) is said as one, never passed off as the named person's address (#2704: "shared inbox"),
+  // and an address the paid lookup found says that no page printed it.
+  const lookup = found ? discoverProviderNote(l) : null
+  const inbox = found?.companyInbox ? ` (${SHARED_INBOX_LABEL})` : lookup ? ` (${lookup})` : ''
   const contactNoPerson = email ? email + inbox : found ? null : (l.contact?.trim() || null)
   const contact = card.who ? `${card.who.name}${card.who.title ? `, ${card.who.title}` : ''}${email ? ` - ${email}${inbox}` : ''}` : contactNoPerson
   // #1037: why nobody is named, in the card's own words: every listed title ruled out, or no buyer the company's own site names

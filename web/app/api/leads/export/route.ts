@@ -10,7 +10,7 @@ import { timingUnconfirmedReason, eventDayVerified, surfaceStoredIntent, TIMING_
 import { jobWindowDays } from '@/lib/scan/window'
 import { exportEvidenceOrigin } from '@/lib/scan/evidence-origin'
 import { bestPeople } from '@/lib/people/best-person'
-import { discoverExportFields } from '@/lib/discover/export'
+import { discoverExportFields, withBestPerson } from '@/lib/discover/export'
 import { audit } from '@/lib/audit-route'
 import { hasCompanyFirstBudget } from '@/lib/company-first/product-discovery'
 import { markedCurrentnessHeldDb } from '@/lib/outreach/currentness'
@@ -154,7 +154,7 @@ export async function GET(req: NextRequest) {
     const discoveryContact = found.get(id)
     return {
       ...r, ...person,
-      ...(person?.best_person ? { contact: discoveryContact?.contact ?? r.contact, name: discoveryContact?.name ?? r.name } : discoveryContact),
+      ...withBestPerson(person, discoveryContact, r),
       discovered_via: via.get(id)?.text ?? '',
       discovered_via_link: via.get(id)?.link ?? '',
       evidence_origin_label: exportEvidenceOrigin(r as Parameters<typeof exportEvidenceOrigin>[0]),

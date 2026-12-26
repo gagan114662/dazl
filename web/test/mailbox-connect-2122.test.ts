@@ -101,7 +101,8 @@ test('#2122 an app password copied from the provider page signs in: non-breaking
   assert.equal(cleanAppPassword('abcd efgh ijkl mnop', 'smtp.mailhost.example'), 'abcd efgh ijkl mnop')
   assert.equal(cleanAppPassword('my long pass phrase', 'smtp.gmail.com'), 'my long pass phrase')
   assert.equal(cleanAppPassword('abcd efgh ijkl mnop', 'smtp.gmail.com.evil.example'), 'abcd efgh ijkl mnop')
-  assert.match(read('../app/api/settings/smtp/route.ts'), /cleanAppPassword\(/)
+  assert.match(read('../lib/email/connect-mailbox.ts'), /cleanAppPassword\(/)
+  assert.match(read('../app/api/settings/smtp/route.ts'), /connectMailbox\(/)
 })
 
 test('#2122 an answer about a message that cannot be understood fails the read in view, never skips the message as gone', async () => {

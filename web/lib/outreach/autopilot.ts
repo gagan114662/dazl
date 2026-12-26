@@ -602,7 +602,7 @@ export async function runAutopilot(db: Database.Database, tenantId: string, busi
     const approvedHere = msg.status === 'draft'
     let r: 'sent' | 'uncertain'
     try {
-      if (approvedHere) approve(db, tenantId, id)
+      if (approvedHere) approve(db, tenantId, id, false, { automatic: true })
       // Only from the Gmail account the authority was taken with: the send path refuses at commitment if it changed.
       // authorize: re-read by the send path as its last check, after the token refresh, immediately before Gmail: autopilot's
       // own authority, the draft's fingerprint, this send's reservation, and the volume limits as they are now.
@@ -924,7 +924,7 @@ export async function drainFirstTouch(db: Database.Database, tenantId: string, d
     }
     try {
       if (!drained.ok) throw new OutreachError(drained.code) // classified below, like a refusal from the send path
-      if (m.status === 'draft') approve(db, tenantId, m.id) // a released retry is already approved; approve() is draft-only
+      if (m.status === 'draft') approve(db, tenantId, m.id, false, { automatic: true }) // a released retry is already approved; approve() is draft-only
       const r = await sendMessage(db, tenantId, m.id, { ...d, expectSender: gmailSender(db, tenantId) ?? '', authorize: drainAuthorize(m.lead_id, m.id, domain) })
       if (r === 'sent') {
         out.sent++; audit(db, tenantId, 'sent', undefined, m.lead_id, m.id)

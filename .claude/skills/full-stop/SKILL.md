@@ -37,6 +37,8 @@ Proof is evidence you observed yourself in this session: command output, a repro
 direct proof the change allows:
 
 - Reproduce the original failure, apply the fix, then watch the same reproduction pass.
+- `npm ci` in `web/` turns on the git hooks: types and lint before a commit, the must-update lists before a push. Never skip them with
+  `--no-verify`; fix what they name.
 - Run the checks CI runs: `npx tsc --noEmit`, eslint on the files you touched, and the tests (`npm --prefix web
   test`, with a local Postgres for the Postgres half; see `web/test/helpers/pg-test.ts`).
 - Add one focused test that fails without the fix, when the behavior has none.

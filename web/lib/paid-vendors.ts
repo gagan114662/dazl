@@ -6,6 +6,8 @@
 //   zerobounce     -> no mailbox check: a pattern-derived address stays "unverified", with a free MX lookup of its domain;
 //   openai         -> scans run on Claude (an OpenAI key is not used for scans);
 //   jina           -> our own fetch of the page (lib/scan/fetch-page.ts).
+// Clay is not on this list: it is the owner's one extra paid source (2026-12-25, AGENTS.md), with its own switch (CLAY_API_KEY and
+// DAZL_CLAY_LOOKUP=1) and caps (lib/people/paid-work-email.ts).
 // TinyFish (search / fetch) and the OpenRouter free decider are not on this list: TinyFish runs inside its free allowance and the
 // decider is a free model; both are governed by their own caps.
 export const PAID_VENDORS = ['apollo', 'pdl', 'zerobounce', 'openai', 'jina'] as const

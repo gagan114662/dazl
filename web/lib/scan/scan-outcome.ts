@@ -118,6 +118,12 @@ const sourcesFailed = (j: ScanRecord) => (j.failed_sources ?? []).length > 0
 
 const NEW_SCAN = '/app/leads'
 const TRY_AGAIN = { text: 'Try again', href: NEW_SCAN, rerun: true as const }
+// #2706: a search whose attempt is alive (it keeps renewing its claim, so the stale-claim reaper never ends it) but that saved no
+// lead and changed nothing on its live company list for this long is ended by the runner as 'stalled': done with the leads it
+// saved, failed when it saved none (lib/scan/lifecycle-sql.ts STOP_STALLED_ATTEMPT). Seconds.
+export const STALLED = 'stalled'
+export const STALLED_RUNNING_S = 60 * 60
+const stalledFor = () => { const h = STALLED_RUNNING_S / 3600; return `${h} hour${h === 1 ? '' : 's'}` }
 // rerun: the step runs this same search again. A screen that knows the search starts it right there (POST /api/scan/retry);
 // the address is only where the step leads on a screen that does not. Steps that ask for a change first never carry it.
 // GetFoolish/dazl-qa#48: a search the provider refused before anything ran and that used nothing (the reserve released, the free
@@ -319,6 +325,7 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
         // An outage that names its source keeps that naming (never a bare interruption).
         return sourcesFailed(j) ? { ...o, kind: 'failed', label: `Failed - ${j.failed_sources!.join(', ')} had an error` } : o }
       case 'scan_timeout': return { kind: 'stopped', label: 'Stopped at its time limit - nothing was saved', next: { text: 'Try a narrower search', href: NEW_SCAN } }
+      case STALLED: return { kind: 'stopped', label: `Stopped - no progress for ${stalledFor()}`, detail: `This search made no progress for ${stalledFor()}, so dazl stopped it. ${failedNoCharge(j)} Nothing was concluded about whether leads exist.`, next: TRY_AGAIN }
       case 'cancelled': return { kind: 'stopped', label: 'Cancelled', next: { text: 'Start a new scan', href: NEW_SCAN } }
       // #1435: dazl finds leads with Claude only, so a search needs an Anthropic key. Nothing ran in its place.
       case 'claude_key_required': return { kind: 'failed', says_what_to_do: true, label: 'Not started - Claude search is unavailable for this workspace', detail: CLAUDE_KEY_REQUIRED_COPY, next: { text: 'Review your plan in Settings', href: '/app/settings' } }
@@ -339,6 +346,10 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
   if (j.status === 'done' && j.error === 'stopped_early') {
     const n = j.lead_count ?? 0, cause = 'this search was stopped before it finished - the result may be incomplete.'
     return { kind: 'leads', label: `Stopped early - ${n} lead${n === 1 ? '' : 's'} kept`, detail: `Partial: ${cause}`, next: null, partial: cause }
+  }
+  if (j.status === 'done' && j.error === STALLED) {
+    const n = j.lead_count ?? 0, cause = `This search made no progress for ${stalledFor()}, so dazl stopped it - the result may be incomplete.`
+    return { kind: 'leads', label: `Stopped - no progress for ${stalledFor()} - ${n} lead${n === 1 ? '' : 's'} kept`, detail: `Partial: ${cause}`, next: null, partial: cause }
   }
   const enrich = enrichState(j)
   if (j.status === 'enriching' || enrich === 'running') return { kind: 'enriching', label: 'Finishing - finding contacts and checking fit', next: null }

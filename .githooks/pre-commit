@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gate 1 (Gagan, 2026-11-16): lint, typecheck and compile before every commit.
-# Install once per clone: git config core.hooksPath .githooks   (skip in an emergency: git commit --no-verify)
+# npm ci in web/ turns the hooks on (web/package.json "prepare"), unless a hooks path is already set; by hand: git config core.hooksPath .githooks
 set -euo pipefail
 files=$(git diff --cached --name-only --diff-filter=ACM | grep -E '^web/.*\.(ts|tsx|mts|mjs|js)$' || true)
 [ -z "$files" ] && exit 0

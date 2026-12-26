@@ -77,5 +77,5 @@ test('#2251 a site that prints only these two mailboxes shows the company inbox 
   assert.equal(contact?.companyInbox, true)
   assert.equal(contact?.person, null, 'nobody is made up')
   assert.equal(discoverState(lead as never), 'no_contact', '#2606: a company inbox never makes the lead Ready')
-  assert.equal(leadCardSummary(lead as never).contactNoPerson, `growth@${domain} (company inbox)`)
+  assert.equal(leadCardSummary(lead as never).contactNoPerson, `growth@${domain} (shared inbox)`)
 })

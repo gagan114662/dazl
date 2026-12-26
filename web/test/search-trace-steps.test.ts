@@ -168,8 +168,8 @@ const attr = (s: OtlpSpan, key: string) => {
 test('the TrajectDB copy has a span for the run and one for each step, linked, timed and priced as the steps were', async () => {
   const { w, rows, trace } = await captured()
   assert.ok(trace)
-  // lead decisions are further children of the run, covered by trace-lead-decisions.test.ts
-  const spans = trajectSpans(rows[0], trace).filter(s => s.name !== 'lead.decision')
+  // lead decisions and readiness rows are further children of the run, covered by trace-lead-decisions.test.ts and trace-loop.test.ts
+  const spans = trajectSpans(rows[0], trace).filter(s => s.name !== 'lead.decision' && s.name !== 'lead.readiness')
   const [root, ...steps] = spans
   assert.equal(steps.length, trace.spans.length)
   assert.equal(new Set(spans.map(s => s.spanId)).size, spans.length)
@@ -202,6 +202,18 @@ test('the TrajectDB copy has a span for the run and one for each step, linked, t
     assert.equal(models.filter(m => m.parentSpanId === r.spanId).length, 1, 'its question is inside its research')
   }
   assert.equal(models.filter(m => m.parentSpanId === root.spanId).length, w.calls.filter(c => c.company === null).length, 'the other questions belong to the run')
+})
+
+// The trace loop (trace-loop.test.ts): the live search's own run records each lead it accepted as a readiness row.
+test('the TrajectDB copy of a live search has a readiness row for each lead it accepted', async () => {
+  const { w, rows, trace } = await captured()
+  assert.ok(trace)
+  const spans = trajectSpans(rows[0], trace)
+  const ready = spans.filter(s => s.name === 'lead.readiness')
+  // Each of the world's companies is saved with its office manager's verified address and a signal with no date.
+  assert.deepEqual(ready.map(s => attr(s, 'url.domain')).sort(), w.docs.map(d => d.host).sort())
+  for (const s of ready) assert.deepEqual(['dazl.ready', 'dazl.route', 'dazl.has_date', 'dazl.named', 'dazl.reason'].map(k => attr(s, k)), [false, 'own_email', false, true, 'no_usable_date'])
+  assert.deepEqual(['ready_count', 'accepted_count', 'named_person_rate', 'reachable_rate', 'failed_steps'].map(k => attr(spans[0], `dazl.${k}`)), [0, 3, 1, 1, 0])
 })
 
 test('the TrajectDB copy keeps no page text, prompt, company, person, email address or page address', async () => {
@@ -304,7 +316,7 @@ test('the copy script sends each stored row to TrajectDB with its key and prints
   assert.equal(got.length, 1)
   assert.equal(got[0].path, '/v1/traces')
   assert.equal(got[0].auth, `Bearer ${STORE_KEY}`)
-  assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.filter((s: { name: string }) => s.name !== 'lead.decision').length, trace.spans.length + 1)
+  assert.equal(got[0].body.resourceSpans[0].scopeSpans[0].spans.filter((s: { name: string }) => s.name !== 'lead.decision' && s.name !== 'lead.readiness').length, trace.spans.length + 1)
   assert.match(out, new RegExp(`"rows":2,"copied":1,"steps":${trace.spans.length},"failed_steps":0,"refused":1`))
   assert.ok(!out.includes(STORE_KEY) && !out.includes(trace.input.request), out)
 })

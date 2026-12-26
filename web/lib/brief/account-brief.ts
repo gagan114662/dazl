@@ -4,6 +4,7 @@
 // person and published address of a discovery lead. Grades, match scores, review reasons, timing notes and the user's own
 // notes are internal and are never read here, so no caller can leak them into a file.
 import { discoverContact, isDiscoverLead } from '../discover/card.ts'
+import { PROVIDER_EMAIL_SAID, PROVIDER_EMAIL_SOURCE } from '../people/provider-email.ts'
 import { eventDayVerified } from '../scan/scoreboard.ts'
 import { plainResearchText } from '../../app/app/leads/plain-research-text.ts'
 import { sourceQuoteDisplay } from '../../app/app/leads/source-quote-display.ts'
@@ -84,7 +85,8 @@ export function accountBrief(lead: BriefLead, facts: BriefFact[], opts: { gateHe
     const who = contact.person.title ? `${contact.person.name}, ${contact.person.title}` : contact.person.name
     add('contact', `Named on the source page: ${who}`, contact.person.source)
   }
-  if (contact?.email) add('contact', `${contact.companyInbox ? 'Company inbox' : 'Work email'} printed on the source page: ${contact.email.address}`, contact.email.source)
+  if (contact?.email?.source === PROVIDER_EMAIL_SOURCE) add('contact', `Work email ${PROVIDER_EMAIL_SAID}: ${contact.email.address}`, contact.email.source)
+  else if (contact?.email) add('contact', `${contact.companyInbox ? 'Company inbox' : 'Work email'} printed on the source page: ${contact.email.address}`, contact.email.source)
 
   return { company: lead.company, eventDate, statements, leftOutNoSource: noSource, leftOutUnconfirmed: unconfirmed }
 }

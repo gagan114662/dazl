@@ -27,10 +27,11 @@ test("an incoming server saved for one address, left in the form for another: na
 })
 
 test("the route refuses a carried server before any sign-in, unless the field was typed; the form says which", () => {
-  const route = read("../app/api/settings/smtp/route.ts"), form = read("../app/app/settings/email/smtp-form.tsx")
-  const guard = route.indexOf("carriedIncoming(")
-  assert.ok(guard > 0 && guard < route.indexOf("verifySmtpMailbox(") && guard < route.indexOf("verifyImapMailbox("))
-  assert.match(route, /imapHostConfirmed !== true/)
+  const connect = read("../lib/email/connect-mailbox.ts"), form = read("../app/app/settings/email/smtp-form.tsx")
+  assert.match(read("../app/api/settings/smtp/route.ts"), /connectMailbox\(/)
+  const guard = connect.indexOf("carriedIncoming(")
+  assert.ok(guard > 0 && guard < connect.indexOf("verifySmtpMailbox(") && guard < connect.indexOf("verifyImapMailbox("))
+  assert.match(connect, /imapHostConfirmed !== true/)
   assert.match(form, /name="imapHost"[^>]*onChange=\{event => \{/)
   assert.match(form, /setConfirmation\(username instanceof HTMLInputElement && username\.value && input\.value\s+\? \{ username: username\.value, host: input\.value, snapshot: loaded \} : null\)/)
   assert.ok(form.includes("imapHostConfirmed: confirmation?.snapshot === loaded && confirmation.username === fields.get('username') &&"))

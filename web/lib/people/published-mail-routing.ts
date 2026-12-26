@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3'
 import { enrichmentsForLeadsDb, refreshEnrichmentTx } from '../connectors/store.ts'
 import { sqliteDb, type Db } from '../db/client.ts'
-import { emailOnCompanySite, isDiscoverLead, isPageProvenEmail } from '../discover/card.ts'
+import { emailOnCompanySite, isDiscoverLead, isUsableEmail } from '../discover/card.ts'
 import { legacyPublishedEmails, type LegacyEmailLead } from '../journey.ts'
 import { readContextLabel } from '../outreach/contact-context.ts'
 import { PUBLISHED_EMAIL_RE, classifyPurpose } from '../outreach/published-email.ts'
@@ -46,7 +46,7 @@ async function savePublishedMailRouting(db: Db, { tenantId, jobId, leadIds }: Ro
     const discover = isDiscoverLead(lead)
     // Source review and mail routing are separate. A confirmed mail server must not release a proof hold.
     const published = discover || leadIds
-      ? enrichments.filter(row => discover ? isPageProvenEmail(row) : row.connector === 'sitecrawl' && row.kind === 'email')
+      ? enrichments.filter(row => discover ? isUsableEmail(row) : row.connector === 'sitecrawl' && row.kind === 'email')
         .flatMap(row => {
           const address = row.value.trim().toLowerCase()
           return PUBLISHED_EMAIL_RE.test(address) && !personalMailbox(address) && emailOnCompanySite(address, row.source_url, lead.company_domain) &&

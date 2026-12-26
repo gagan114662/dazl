@@ -59,7 +59,7 @@ export function observedStops(db: Database.Database, tenantId: string): Record<(
 // a pre-approval refusal, sorted into the preflight's three sample checks
 function sampleOf(db: Database.Database, tenantId: string, leadId: string, id: string, claimIssues: string[]): SampleDraft {
   const m = db.prepare('SELECT to_email, body FROM outreach_messages WHERE id = ? AND tenant_id = ?').get(id, tenantId) as { to_email: string; body: string }
-  const code = approveBlockReason(db, tenantId, id, { skipAccount: true }) ?? ''
+  const code = approveBlockReason(db, tenantId, id, { skipAccount: true, automatic: true }) ?? ''
   const dateBad = /date|currentness|window|stale/.test(code)
   const contactBad = !dateBad && /contact|email|domain|identity|role|recipient|suppress/.test(code)
   return { leadId, to: m.to_email, body: m.body, evidenceOk: !code || dateBad || contactBad, dateOk: !dateBad, contactOk: !contactBad, claimIssues }
