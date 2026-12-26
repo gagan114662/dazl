@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { TEST_INBOX } from './service.ts'
-import { testAddresses } from './sequences.ts'
+import { testRecipientApproved } from './service.ts'
+import { configuredTestInbox } from './test-inbox.ts'
 
 // Test-only fixture for the operator-designated own-inbox sequence test.
 //
@@ -44,9 +44,12 @@ export class FixtureError extends Error {
 
 // True when this tenant may see the fixture trigger: operator-designated test tenant that
 // has explicitly allowlisted the designated test inbox.
-export const fixtureAvailable = (db: Database.Database, tenantId: string): boolean =>
-  !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId &&
-  testAddresses(db, tenantId).includes(TEST_INBOX)
+export function approvedFixtureInbox(db: Database.Database, tenantId: string): string | null {
+  const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
+  return inbox && testRecipientApproved(db, tenantId, inbox) ? inbox : null
+}
+
+export const fixtureAvailable = (db: Database.Database, tenantId: string): boolean => approvedFixtureInbox(db, tenantId) !== null
 
 // Eligibility to SET UP the test inbox: the designated test account alone, before anything is
 // allowlisted. Editing the allowlist is gated on this, never on fixtureAvailable — requiring the
@@ -61,13 +64,14 @@ export interface FixtureResult { jobId: string; leadId: string; messageId: strin
 // returns the existing set for that variant unchanged. Idempotent per variant subject.
 function createFixture(db: Database.Database, tenantId: string, step1Subject: string, steps: { step: number; subject: string; body: string }[], company: string): FixtureResult {
   if (!process.env.OUTREACH_TEST_TENANT_ID || process.env.OUTREACH_TEST_TENANT_ID !== tenantId) throw new FixtureError('test_tenant_only')
-  if (!testAddresses(db, tenantId).includes(TEST_INBOX)) throw new FixtureError('test_inbox_not_allowlisted')
+  const inbox = approvedFixtureInbox(db, tenantId)
+  if (!inbox) throw new FixtureError('test_inbox_not_allowlisted')
 
   const existing = db.prepare(`SELECT s.id AS sequence_id, s.lead_id, s.message_id, l.scan_job_id AS job_id
                                FROM sequences s JOIN outreach_messages m ON m.id = s.message_id AND m.tenant_id = s.tenant_id
                                JOIN leads l ON l.id = s.lead_id
                                WHERE s.tenant_id = ? AND m.to_email = ? AND m.test = 1 AND m.subject = ?`)
-    .get(tenantId, TEST_INBOX, step1Subject) as { sequence_id: string; lead_id: string; message_id: string; job_id: string } | undefined
+    .get(tenantId, inbox, step1Subject) as { sequence_id: string; lead_id: string; message_id: string; job_id: string } | undefined
   if (existing) return { jobId: existing.job_id, leadId: existing.lead_id, messageId: existing.message_id, sequenceId: existing.sequence_id, created: false }
 
   const jobId = randomBytes(12).toString('hex')
@@ -79,12 +83,12 @@ function createFixture(db: Database.Database, tenantId: string, step1Subject: st
     // The leads table only accepts rows while its job is running; the job finishes immediately after.
     db.prepare("UPDATE scan_jobs SET status = 'running' WHERE id = ? AND status = 'pending'").run(jobId)
     db.prepare("INSERT INTO leads (id, scan_job_id, name, company, contact, signal, source_url, source_kind) VALUES (?, ?, ?, ?, ?, ?, ?, 'test')")
-      .run(leadId, jobId, 'Gagan', company, TEST_INBOX, FIXTURE_SIGNAL, FIXTURE_SOURCE_URL)
+      .run(leadId, jobId, 'Gagan', company, inbox, FIXTURE_SIGNAL, FIXTURE_SOURCE_URL)
     db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ? AND status = 'running'").run(jobId)
     const step1 = steps[0]
     db.prepare('INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, subject, body, test) VALUES (?, ?, ?, ?, ?, ?, 1)')
-      .run(messageId, tenantId, leadId, TEST_INBOX, step1.subject, step1.body)
-    db.prepare('INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email) VALUES (?, ?, ?, ?, ?)').run(sequenceId, tenantId, leadId, messageId, TEST_INBOX)
+      .run(messageId, tenantId, leadId, inbox, step1.subject, step1.body)
+    db.prepare('INSERT INTO sequences (id, tenant_id, lead_id, message_id, to_email) VALUES (?, ?, ?, ?, ?)').run(sequenceId, tenantId, leadId, messageId, inbox)
     const ins = db.prepare('INSERT INTO sequence_steps (tenant_id, sequence_id, step, subject, body) VALUES (?, ?, ?, ?, ?)')
     for (const st of steps) ins.run(tenantId, sequenceId, st.step, st.subject, st.body)
   })()

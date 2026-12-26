@@ -11,7 +11,6 @@ import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { asDb, type Db } from '../db/client.ts'
 import { displayStopReason } from './lifecycle.ts'
 import { addressOfPerson, composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
@@ -19,6 +18,7 @@ import { captureError } from '../ops/errors.ts'
 import { buildMime, EMAIL_RE, toBase64Url } from '../gmail/mime.ts'
 import { GmailError, GmailSendError, confirmedSendResult, getAccessTokenBound, gmailSend, isConnectionReplaced, markNeedsReconnectBound, type OAuthDeps } from '../gmail/oauth.ts'
 import { norm } from './store.ts'
+import { configuredTestInbox } from './test-inbox.ts'
 import { isGenericInbox } from './generic-inbox.ts'
 import { domainReviewFor } from './domain-review.ts'
 import { deliverabilityBlocked, type RouteRow } from './contact-route.ts'
@@ -55,24 +55,12 @@ export { LIKELY_NEEDS_CLICK }
 export const DAILY_CAP = Math.min(ACCOUNT_SEND_CAP, Number(process.env.OUTREACH_DAILY_CAP || 20))
 export const SENDING_STALE_S = 10 * 60
 
-// Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
-// inbox qualify. This is a code gate only, not evidence of user permission.
-export const TEST_INBOX = 'instinct114114@gmail.com'
-const operatorRecipient = new AsyncLocalStorage<{ db: Database.Database; tenantId: string; email: string }>()
-function exactTestInbox(db: Database.Database, tenantId: string): string {
-  const scope = operatorRecipient.getStore()
-  return scope?.db === db && scope.tenantId === tenantId ? scope.email : TEST_INBOX
+// Only the explicitly configured address on the designated tenant's own allowlist may be used.
+export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean => {
+  const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
+  return !!inbox && norm(email) === inbox && isDesignatedTestTenant(tenantId)
+    && isAllowlistedTestRecipient(db, tenantId, inbox)
 }
-
-// Keep the replacement in the operator invocation. The web and scheduler paths still use the original pin.
-export function withMailboxCheckRecipient<T>(db: Database.Database, tenantId: string, email: string, run: () => T): T {
-  const inbox = norm(email)
-  if (!isDesignatedTestTenant(tenantId) || inbox === TEST_INBOX || inbox.length > 254 || !EMAIL_RE.test(inbox) || isInboxFixtureAddress(inbox)) throw new OutreachError('test_tenant_recipient')
-  return operatorRecipient.run({ db, tenantId, email: inbox }, run)
-}
-
-export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean =>
-  isDesignatedTestTenant(tenantId) && norm(email) === exactTestInbox(db, tenantId) && isAllowlistedTestRecipient(db,tenantId,email)
 // Synthetic recipients of the test-only inbox fixture (lib/outreach/inbox-fixture.ts, #369). The .invalid TLD cannot
 // resolve, and no draft, send, follow-up or sequence step may ever be addressed to one: recipientAllowed refuses them
 // (every follow-up and sequence path checks it), and draft and send refuse them first with their own code.
@@ -94,13 +82,13 @@ export const recipientRefusalCode = (tenantId: string, email: string) =>
   isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
-const recipientAllowedWith = (db: Database.Database, tenantId: string, email: string, testApproved: () => boolean): boolean => {
+const recipientAllowedWith = (tenantId: string, email: string, testApproved: (email: string) => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
   if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
-  return norm(email) === exactTestInbox(db, tenantId) && testApproved()
+  return testApproved(norm(email))
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
-  recipientAllowedWith(db, tenantId, email, () => testRecipientApproved(db, tenantId, email))
+  recipientAllowedWith(tenantId, email, address => testRecipientApproved(db, tenantId, address))
 // Mirrors sequences.ts testAddresses (that module owns the allowlist; read directly here to
 // avoid a service -> sequences import cycle). Table may not exist on older databases.
 const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string): boolean => {
@@ -694,11 +682,13 @@ export function discoverRecipientRefusals(
   try {
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
-    const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, exactTestInbox(db, tenantId))
+    const inbox = configuredTestInbox(process.env.OUTREACH_TEST_INBOX)
+    const approvedTestRecipient = (email: string) => !!inbox && email === inbox
+      && (testApproved ??= testRecipientApproved(db, tenantId, inbox))
     for (const lead of leads) {
       const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
-      else if (!recipientAllowedWith(db, tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
+      else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
     const suppressed = suppressedRecipients(db, tenantId, [...allowedAddresses.values()])

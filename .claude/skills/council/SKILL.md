@@ -23,8 +23,8 @@ implementation and explore new ideas, skip fixes to code being replaced.
 
 Each is an adversarial, read-only reviewer told to hunt for real bugs, missing negative tests and spec gaps (see the
 agent files). Start all three **in parallel**: one `Agent` call per reviewer, in the same message, with
-`subagent_type` set to the agent name. If a session started before these agent files existed and does not list them,
-start a general-purpose agent with the `model` parameter set to the seat's model and the agent file's body as the
+`subagent_type` set to the agent name. If the session does not list them (an Infinitary session never does), do not
+try the names first: start a general-purpose agent with the `model` parameter set to the seat's model and the agent file's body as the
 first part of the prompt. If a seat cannot run at all, report it instead of substituting another model.
 
 ## The brief

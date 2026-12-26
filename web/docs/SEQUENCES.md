@@ -53,53 +53,31 @@ Removing an address restores normal delays. Saving the list sends nothing.
 This implementation was tested with synthetic fixtures and mocked Gmail only.
 No real message was sent during development.
 
-### Test-only route to the one approved consumer test inbox
+### Test-only route to the one approved test inbox
 
 Default is OFF: leave `OUTREACH_TEST_TENANT_ID` unset. To prepare the own-inbox
 sequence test, the operator sets it to the isolated test account's exact tenant ID.
-The exception requires ALL of: matching operator-selected tenant, exact recipient
-`instinct114114@gmail.com`, and that address in that tenant's test inbox list.
+The operator also sets `OUTREACH_TEST_INBOX` to the one approved email address
+in the service environment. The exception requires the selected tenant, an
+exact match with that setting, and the same address in the tenant's test inbox list.
+A missing or malformed setting blocks every recipient in the designated workspace.
 Neither another address nor another tenant qualifies, even if they edit their list.
 The list alone controls short sequence timing, never permission to bypass the gate.
+The #988 staging fixture also requires that the unique user matching
+`OUTREACH_TEST_INBOX` belong to `OUTREACH_TEST_TENANT_ID`. Changing only the
+address cannot select another workspace, and the plan does not print the inbox.
+If the approved inbox changes, first-touch and verification fixture creation
+refuses to reuse a saved fixture for the old inbox. Nothing is removed or changed.
+The existing Remove controls still apply their own checks before deleting a fixture.
 
 The grant is rechecked at draft and send time, including after token refresh.
-Removing the env or list entry blocks outstanding consumer-recipient drafts and
-steps. Qualified drafts have `test = 1` and show "test mode" in Outreach and on
-sequence cards. First-touch and sequence sends log test mode. Every other guard,
-approval and shared daily cap still applies. Unset the env after the test.
+Removing or changing the designated workspace or inbox, or removing the allowlist
+entry, holds stored test mail even at a work-domain address. Qualified drafts have
+`test = 1` and show "test mode" in Outreach and on sequence cards. First-touch
+and sequence sends log test mode. Every other guard, approval and shared daily
+cap still applies. Unset the test settings after the test.
 Never select a production tenant as the test tenant. This does not enable real
 prospect sends to consumer inboxes.
-
-### One tracked check between two owned inboxes (#2122)
-
-Use the release's `web/scripts/owned-inbox-check.mts` from the application host,
-with the release's SQLite `DB_PATH` and mail encryption environment. Keep
-`OUTREACH_TEST_TENANT_ID` set to the existing isolated personal test workspace.
-Give the operator command `OUTREACH_TEST_SENDER` and `OUTREACH_TEST_RECIPIENT`
-privately and only for that invocation. Do not put inbox addresses in Git,
-command-line arguments, logs, or the web or scheduler environment. The recipient
-must differ from the original pin and be on the workspace's Test inbox allowlist. The sender must be the
-connected SMTP mailbox and have IMAP reading enabled on that same connection.
-
-1. With approval for the test workspace write, run `node --experimental-strip-types scripts/owned-inbox-check.mts prepare --workspace ID` from `web/`.
-   This creates one labeled draft and no sequence; repeating it returns the same
-   draft for that recipient. It neither approves nor sends. The subject is
-   `dazl mailbox check` and the body is `This message verifies delivery and reply
-   reading between two owned test inboxes. It is not outreach.`
-2. Verify the draft, both addresses, and sender identity privately. With separate
-   authorization to send, run `node --experimental-strip-types scripts/owned-inbox-check.mts send --workspace ID --draft ID`.
-   It accepts only the draft it prepared, uses the regular approval and SMTP send,
-   and refuses to resend a sent or uncertain draft. If the result is uncertain,
-   check the two test inboxes before doing anything else; do not retry.
-3. Reply from the second inbox without asking to opt out. Verify the linked reply
-   in dazl Inbox. Then use the delivered email's unsubscribe link and verify the
-   new suppression. A real unsubscribe blocks that address across workspaces;
-   leave it in effect.
-4. The alternate recipient applies only during each command. On success or failure,
-   nothing needs reloading or reverting in the application: the original send
-   pin never changed there. If you changed the workspace's Test inbox allowlist
-   for this check, restore the previous list and verify it after the check. Never
-   delete the unsubscribe to reset the test.
 
 ## Send safety
 

@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
     if (action === 'first_touch') return NextResponse.json(createFirstTouchFixture(getScanDb(), user.tenantId))
     return NextResponse.json(action==='review_draft' ? createReviewDraftFixture(getScanDb(),user.tenantId) : createVerificationFixture(getScanDb(), user.tenantId))
   } catch (e) {
-    if (e instanceof FixtureError) return NextResponse.json({ error: e.code }, { status: 403 })
+    if (e instanceof FixtureError) return NextResponse.json({ error: e.code }, { status: e.code === 'stale_fixture' ? 409 : 403 })
     throw e
   }
 }

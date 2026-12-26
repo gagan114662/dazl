@@ -1,3 +1,4 @@
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { seedOffers } from './helpers/seed-offer.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,8 +22,11 @@ import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { undoDraftApproval, markSentManually } from '../lib/outreach/service.ts'
 import { approve, createDraft, editDraft, isSuppressed, listMessages, readUnsubToken, resolveUncertain, saveSettings, sendMessage, skip, suppress, unsubToken, unsubscribeByToken, type Deps } from '../lib/outreach/service.ts'
 
+// The OAuth exchange is stubbed in memory using values generated for this test process.
 const master = randomBytes(32)
-const env = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: 'csecret', PUBLIC_BASE_URL: 'https://app.test' }
+const fixtureRefreshToken = randomBytes(16).toString('hex')
+const fixtureAccessToken = randomBytes(16).toString('hex')
+const env = { GOOGLE_CLIENT_ID: 'cid.apps.googleusercontent.com', GOOGLE_CLIENT_SECRET: randomBytes(16).toString('hex'), PUBLIC_BASE_URL: 'https://app.test' }
 const NOW = 1_800_000_000
 
 function setup() {
@@ -46,9 +50,9 @@ const idToken = (email: string, verified = true) => 'x.' + Buffer.from(JSON.stri
 const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
 function connect(db: Database.Database, tenant: string, email = 'me@acme.example') {
   const state = new URL(startOAuth(db, tenant, { env, now: NOW })).searchParams.get('state')!
-  return completeOAuth(db, tenant, 'code', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'rt-secret-123', scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: idToken(email) })) as unknown as typeof fetch })
+  return completeOAuth(db, tenant, 'code', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: fixtureRefreshToken, scope: 'openid email https://www.googleapis.com/auth/gmail.send', id_token: idToken(email) })) as unknown as typeof fetch })
 }
-const tokenOk = (async (url: string) => (String(url).includes('token') ? json({ access_token: 'at-1' }) : json({}, 404))) as unknown as typeof fetch
+const tokenOk = (async (url: string) => (String(url).includes('token') ? json({ access_token: fixtureAccessToken }) : json({}, 404))) as unknown as typeof fetch
 function ready(db: Database.Database, tenant = 'A') {
   saveSettings(db, tenant, { sender_name: 'Pat Smith', postal_address: '1 King St W, Toronto ON M5H 1A1, Canada' })
 }
@@ -69,12 +73,12 @@ test('oauth callback: stores the refresh token encrypted, verified email only, s
   const db = setup()
   assert.deepEqual(await connect(db, 'A'), { email: 'me@acme.example' })
   const row = db.prepare('SELECT refresh_ct FROM gmail_accounts WHERE tenant_id = ?').get('A') as { refresh_ct: string }
-  assert.ok(!row.refresh_ct.includes('rt-secret-123'))
+  assert.ok(!row.refresh_ct.includes(fixtureRefreshToken))
   assert.equal(gmailStatus(db, 'A')?.status, 'active')
 
   const s1 = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
   const ex = (b: object) => (async () => json(b)) as unknown as typeof fetch
-  const good = { refresh_token: 'r', scope: 'https://www.googleapis.com/auth/gmail.send', id_token: idToken('a@b.example') }
+  const good = { refresh_token: fixtureRefreshToken, scope: 'https://www.googleapis.com/auth/gmail.send', id_token: idToken('a@b.example') }
   await assert.rejects(completeOAuth(db, 'B', 'c', s1, { env, master, now: NOW, fetchImpl: ex(good) }), /bad_state/) // other user
   await assert.rejects(completeOAuth(db, 'A', 'c', s1, { env, master, now: NOW, fetchImpl: ex(good) }), /bad_state/) // already consumed
   const s2 = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
@@ -90,7 +94,7 @@ test('oauth callback: stores the refresh token encrypted, verified email only, s
 test('token lifecycle: refresh works; revoked grant flips to needs_reconnect; disconnect revokes and deletes', async () => {
   const db = setup()
   await connect(db, 'A')
-  assert.equal(await getAccessToken(db, 'A', deps()), 'at-1')
+  assert.equal(await getAccessToken(db, 'A', deps()), fixtureAccessToken)
   const revoked = (async () => json({ error: 'invalid_grant' }, 400)) as unknown as typeof fetch
   await assert.rejects(getAccessToken(db, 'A', deps({ fetchImpl: revoked })), /grant_revoked/)
   assert.equal(gmailStatus(db, 'A')?.status, 'needs_reconnect')
@@ -266,15 +270,15 @@ test('mime: header injection is neutralised, non-ASCII is encoded, bad addresses
 test('test bypass: exact operator tenant + exact inbox + exact list only; revoke at send',async()=>{
  const db=setup(); migrateSequences(db); await connect(db,'B'); await connect(db,'A'); ready(db)
  delete process.env.OUTREACH_TEST_TENANT_ID
- setTestAddresses(db,'A',['instinct114114@gmail.com','other@gmail.com'])
- assert.throws(()=>createDraft(db,'A',addLead(db,'A',{contact:'instinct114114@gmail.com'}),'Acme', { manual: true }),/personal_email/)
+ setTestAddresses(db,'A',[TEST_INBOX,'other@gmail.com'])
+ assert.throws(()=>createDraft(db,'A',addLead(db,'A',{contact:TEST_INBOX}),'Acme', { manual: true }),/personal_email/)
  process.env.OUTREACH_TEST_TENANT_ID='A'
  try {
   assert.throws(()=>createDraft(db,'A',addLead(db,'A',{contact:'other@gmail.com'}),'Acme', { manual: true }),/personal_email/)
-  const id=createDraft(db,'A',addLead(db,'A',{contact:'instinct114114@gmail.com'}),'Acme', { manual: true }); approve(db,'A',id)
+  const id=createDraft(db,'A',addLead(db,'A',{contact:TEST_INBOX}),'Acme', { manual: true }); approve(db,'A',id)
   assert.equal((db.prepare('SELECT test FROM outreach_messages WHERE id=?').get(id) as {test:number}).test,1)
-  setTestAddresses(db,'B',['instinct114114@gmail.com'])
-  assert.throws(()=>createDraft(db,'B',addLead(db,'B',{contact:'instinct114114@gmail.com'}),'Acme', { manual: true }),/personal_email/)
+  setTestAddresses(db,'B',[TEST_INBOX])
+  assert.throws(()=>createDraft(db,'B',addLead(db,'B',{contact:TEST_INBOX}),'Acme', { manual: true }),/personal_email/)
   delete process.env.OUTREACH_TEST_TENANT_ID
   await assert.rejects(sendMessage(db,'A',id,deps()),/personal_email/)
  } finally { delete process.env.OUTREACH_TEST_TENANT_ID }
@@ -359,7 +363,7 @@ test('known recruitment context blocks approval and rechecks after token await w
  assert.throws(()=>approve(db,'A',draft),/not_sales_contact/)
  db.prepare("UPDATE leads SET evidence_excerpt='Northside Builders is hiring five roofers' WHERE id=?").run(lead);approve(db,'A',draft)
  const saved=db.prepare('SELECT subject,body,approved_hash FROM outreach_messages WHERE id=?').get(draft)
- const sent=okSend();const fetchImpl=(async()=>{db.prepare("UPDATE leads SET evidence_excerpt='Send your CV to info@northside.example' WHERE id=?").run(lead);return json({access_token:'at'})}) as typeof fetch
+ const sent=okSend();const fetchImpl=(async()=>{db.prepare("UPDATE leads SET evidence_excerpt='Send your CV to info@northside.example' WHERE id=?").run(lead);return json({access_token: fixtureAccessToken})}) as typeof fetch
  await assert.rejects(sendMessage(db,'A',draft,deps({...sent,fetchImpl})),/not_sales_contact/)
  assert.equal(sent.sent.length,0);assert.deepEqual(db.prepare('SELECT subject,body,approved_hash FROM outreach_messages WHERE id=?').get(draft),saved)
  assert.equal((db.prepare('SELECT status FROM outreach_messages WHERE id=?').get(draft) as {status:string}).status,'approved')
@@ -474,7 +478,7 @@ test('sendMessage: a website confirmation withdrawn during the token fetch relea
   setDomainReview(db, 'A', lead, 'confirm', domainReviewFor({ id: lead, contact: null }, rows()).binding!)
   approve(db, 'A', 'w1')
   const { sent, sendFn } = okSend()
-  const fetchImpl = (async () => { setDomainReview(db, 'A', lead, 'withdraw'); return json({ access_token: 'at' }) }) as typeof fetch
+  const fetchImpl = (async () => { setDomainReview(db, 'A', lead, 'withdraw'); return json({ access_token: fixtureAccessToken }) }) as typeof fetch
   await assert.rejects(sendMessage(db, 'A', 'w1', deps({ sendFn, fetchImpl })), /domain_unconfirmed/)
   assert.equal(sent.length, 0)
   assert.equal((db.prepare("SELECT status FROM outreach_messages WHERE id = 'w1'").get() as { status: string }).status, 'approved', 'claim released back to approved')
