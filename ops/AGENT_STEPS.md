@@ -1,13 +1,14 @@
 # Session tool-step export
 
-Refs #2722. `codex_agent_steps.read_codex` is the Codex reader for the existing session-step job. It reads Pi JSONL, not Codex CLI rollouts, and returns the same row envelope and next byte offset as the Claude reader. It does not open a database, send spans, or run another job.
+Refs #2722. `codex_agent_steps.read_codex` is the Codex reader for the existing agent telemetry exporters. It reads Pi JSONL, not Codex CLI rollouts, and returns the same row envelope and next byte offset as the Claude reader. It does not open a database, send spans, or run another job.
 
-## Connect it to an existing job
+## Connect it to the existing jobs
 
-Use this adapter in the session-step exporter on macOS and Linux. Keep the existing Claude reader, task-event sender, credentials and TrajectDB transport in place.
+- **macOS:** The task-event LaunchAgent is the existing send path; it does not schedule the Claude session reader. Add a Codex session pass to its exporter, using the local session records and the existing OTLP transport. Keep the task-event watermark independent of the session cursors. A session read or send failure must not block sending task events.
+- **Linux:** Add Codex session reads to the existing session-step timer, alongside the Claude reader. Give Codex its own cursor: the Claude reader may have advanced past Pi records it did not recognize. Keep the task-event sender separate.
 
-1. Pass the session file path, the task's internal ID, and the task key the task-event sender uses as `run` (or its internal ID when there is no key). Derive identity from the job's session-to-task mapping, never from message content. Both readers pass `task <internal ID>` to the same span factory.
-2. Call `read_codex(path, offset, task_id=task_id, run=run, span=span, clean=clean, error_type=error_type)` with the job's existing span factory, scrubber and error classifier. Keep a separate cursor for Codex: the Claude reader can have advanced its cursor past Pi records it did not recognize. Discover Codex sessions using the same scope and retention window as Claude sessions. Pass the returned rows through the existing deduplication and transport, then save the returned cursor after a successful send.
+1. Pass the session file path, the task's internal ID, and the task key the task-event sender uses as `run` (or its internal ID when there is no key). Read only files local to the job. Derive identity from the session-to-task mapping, never from message content. Use `trace_id` to join task events and tool rows: both pass `task <internal ID>` to the existing span factory, even when their `run` labels differ.
+2. Call `read_codex(path, offset, task_id=task_id, run=run, span=span, clean=clean, error_type=error_type)` with the job's existing span factory, scrubber and error classifier. Use the existing retention policy. Deduplicate and send the returned rows through the existing transport, then save the Codex cursor after a successful send.
 3. Keep the same session filename when resuming or moving a session. The span ID derives from the task, session filename and call entry so replaying a chunk does not increase the count. The adapter marks calls with no recorded result as unknown after the same one-hour wait as the Claude reader.
 
 The adapter uses the Claude output and error limits. It only forwards bounded diagnostics (such as the shell exit code), not command arguments or arbitrary result text. File and browser results can contain page text or names the shared scrubber does not know; the trace stores their text length instead. No subscription or key is needed to replay disposable sessions.
