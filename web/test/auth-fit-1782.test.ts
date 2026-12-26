@@ -63,14 +63,22 @@ assert.ok(frame, 'AuthFrame wraps the account content and home link together')
 const [, frameCls, wordmarkCls] = frame
 const headingAt = formSrc.indexOf('>Create your account<')
 const card = formSrc.slice(formSrc.lastIndexOf('<AuthFrame>', headingAt), formSrc.indexOf('</AuthFrame>', headingAt))
-const spacing = (cls: string, kind: 'mb' | 'mt' | 'gap' | 'p' | 'py'): number => {
-  const m = new RegExp(`(?:^|\\s)${kind}-(\\d+(?:\\.\\d+)?)`).exec(cls)
-  return m ? Number(m[1]) * 4 : 0
+type Spacing = 'mb' | 'mt' | 'gap' | 'p' | 'py' | 'min-h'
+const spacing = (cls: string, kind: Spacing, fallback = 0): number => {
+  const m = new RegExp(`(?:^|\\s)!?${kind}-(\\d+(?:\\.\\d+)?)!?(?=\\s|$)`).exec(cls)
+  return m ? Number(m[1]) * 4 : fallback
 }
 // responsive: on a wide viewport the sm: value wins when the class carries one
-const spacingR = (cls: string, kind: 'mb' | 'mt' | 'gap' | 'py', wide: boolean): number => {
-  if (wide) { const m = new RegExp(`sm:${kind}-(\\d+(?:\\.\\d+)?)`).exec(cls); if (m) return Number(m[1]) * 4 }
-  return spacing(cls, kind)
+const spacingR = (cls: string, kind: Spacing, wide: boolean, fallback = 0): number => {
+  if (wide) { const m = new RegExp(`(?:^|\\s)sm:!?${kind}-(\\d+(?:\\.\\d+)?)!?(?=\\s|$)`).exec(cls); if (m) return Number(m[1]) * 4 }
+  return spacing(cls, kind, fallback)
+}
+const globals = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8')
+const sharedButton = /^\.btn-primary, \.btn-ghost, \.btn-accent\s*\{([^}]+)\}/m.exec(globals)?.[1] ?? ''
+function buttonRem(property: 'padding' | 'min-height'): number {
+  const m = new RegExp(`\\b${property}:\\s*(\\d*\\.?\\d+)rem\\b`).exec(sharedButton)
+  assert.ok(m, `the shared button rule supplies ${property} in rem`)
+  return Number(m[1]) * 16
 }
 const classOf = (re: RegExp, what: string): string => {
   const m = re.exec(card)
@@ -100,7 +108,13 @@ function cardHeight(viewportWidth: number): number {
   const field = 20 + 4 + 44
   const pwBlock = (w: number) => field + 4 + lines(rules.length, w, 5.6) * 16
   const fields = paired ? field + pwBlock((content - gridGap) / 2) : field * 3 + pwBlock(content) + 2 * gridGap
-  const form = fields + 2 * spacingR(formCls, 'gap', wide) + 44
+  const submitCls = classOf(/<button type="submit"[^>]*className="([^"]*)"/, 'the submit button')
+  const sharedSubmit = submitCls.split(/\s+/).includes('btn-ghost')
+  const submitPad = spacingR(submitCls, 'py', wide, sharedSubmit ? buttonRem('padding') : 0)
+  const submitMin = spacingR(submitCls, 'min-h', wide, sharedSubmit ? buttonRem('min-height') : 0)
+  // Round the label line up to 22px and reserve a 1px border on each edge.
+  const submitHeight = Math.max(22 + 2 + 2 * submitPad, submitMin)
+  const form = fields + 2 * spacingR(formCls, 'gap', wide) + submitHeight + spacingR(submitCls, 'mt', wide)
   return 2 * (pad + spacingR(frameCls, 'py', wide))
     + 44 + spacingR(wordmarkCls, 'mb', wide)
     + (wide ? 45 : 37.5) + spacing(classOf(/<h1 className="([^"]*)"/, 'the heading'), 'mb')

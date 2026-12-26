@@ -54,7 +54,7 @@ test('Settings is three sections: Plan, Account, Connect your email; every other
   assert.match(page, /<OpenOnHash \/>/)
 })
 
-// The signed-in look is now its own (owner decision 2026-12-12, test/p1-linear-look.test.ts); the public tokens follow the #1601 spec.
+// #1601 shares the brand tokens across the workspace and public pages without putting presentation in the workspace layout.
 test('the layout file holds spacing only; the look lives in app-linear.css', () => {
   const css = code('app/signed-in-polish.css')
   assert.doesNotMatch(css, /#fff\b|#ffffff|background-color|--canvas|--line\s*:|font-dazl-display/)
