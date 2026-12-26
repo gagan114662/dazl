@@ -38,6 +38,13 @@ usually `main`, rather than assuming the local branch is current. Record the
 merge base so the original PR and subsequent base-branch changes can be
 compared separately.
 
+When checking several recorded commit IDs from the PR and prior reviews, use
+`bash .claude/skills/modernize/scripts/commit-metadata FULL_COMMIT_ID [FULL_COMMIT_ID ...]`
+from the repository root instead of one `git cat-file` call per commit. It emits
+local object ID, type and size in input order. Investigate any missing or non-commit
+object before relying on that ID. A local object is not proof of approval or of
+the PR's current head; still verify both from GitHub.
+
 ## Check what changed around it
 
 Inspect commits and diffs added to the base branch since the PR diverged. Search
