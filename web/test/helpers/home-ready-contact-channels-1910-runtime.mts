@@ -63,7 +63,8 @@ try {
   assert.equal(byEmail.details?.contact_name, 'Lee Rivera')
   assert.equal(byEmail.details?.email, 'lee.rivera@work-email.example')
   assert.equal(home.companies.find(company => company.lead_id === 'personal')?.reason, 'LinkedIn only')
-  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'work email not confirmed')
+  // A shared inbox's mailbox check never makes the lead Ready, so it is not what Home says is missing (lib/discover/card.ts discoverNotReady).
+  assert.equal(home.companies.find(company => company.lead_id === 'company')?.reason, 'no confirmed work email')
   // #1592: This search requires a dated opening, not just a company that fits.
   assert.equal(home.companies.find(company => company.lead_id === 'undated')?.reason, 'no event found')
 } finally {

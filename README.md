@@ -21,7 +21,7 @@ Status as of October 22, 2026. Code and automated tests are not the same as a pa
 ### Ready leads
 
 Ready requires an eligible address published by the company and a stored positive check: either mail routing for its domain or acceptance of that mailbox.
-A shared inbox printed on the company's own website (info@ and the like) counts when the site publishes no other address and the search names the buyer, with a printed role and not an assistant; it is labelled “shared inbox”. A person writes and sends to it; autopilot and sequences never do.
+A shared inbox printed on the company's own website (info@ and the like) never counts: the lead is shown with the inbox labelled “shared inbox” and says it has no confirmed work email. When the site publishes no other address and the search names the buyer, with a printed role and not an assistant, a person may write and send to that inbox; autopilot and sequences never do.
 Domain routing is labelled “mail server found, mailbox not checked”. Inferred, refused and unchecked addresses do not count.
 Published contact evidence stays visible, and LinkedIn and public-post replies remain separate manual routes.
 A positive check is not a guarantee of delivery.

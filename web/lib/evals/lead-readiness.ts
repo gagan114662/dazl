@@ -6,7 +6,7 @@
 import type { Db } from '../db/client.ts'
 import { discoverStatesForDb } from '../discover/state-db.ts'
 import {
-  discoverContact, discoverDateHold, discoverLikelyEmail, discoverOwnerInbox, discoverQualificationHold, discoverReady, discoverRoleUnconfirmed, discoverSources,
+  discoverContact, discoverDateHold, discoverLikelyEmail, discoverQualificationHold, discoverReady, discoverRoleUnconfirmed, discoverSources,
   discoverState, discoverWindowCause, gatekeeperTitle, stillResearching, type DiscoverState, type DiscoverStateLead,
 } from '../discover/card.ts'
 import { uncheckableCause } from '../lead-state.ts'
@@ -59,8 +59,7 @@ function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, route: Rout
   if (discoverRoleUnconfirmed(lead)) return gatekeeperTitle(contact?.person?.title) ? 'not_the_buyer' : 'role_unconfirmed'
   if (stillResearching(lead.enrichments)) return 'still_researching'
   if (state === 'ready_linkedin') return 'linkedin_only'
-  // #2704: the shared inbox beside a named owner is held by its mailbox, as an own address is
-  if (contact?.email && (!contact.companyInbox || discoverOwnerInbox(lead))) return mailbox === 'refused' ? 'email_cannot_receive_mail' : mailbox === 'unconfirmed' ? 'email_unconfirmed' : 'email_not_eligible'
+  if (contact?.email && !contact.companyInbox) return mailbox === 'refused' ? 'email_cannot_receive_mail' : mailbox === 'unconfirmed' ? 'email_unconfirmed' : 'email_not_eligible'
   // No address of their own: the best route left names the reason, as linkedin_only does.
   if (route === 'likely_email') return 'likely_email_only'
   if (route === 'office_phone') return 'office_phone_only'
