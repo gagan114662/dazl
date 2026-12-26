@@ -1068,8 +1068,12 @@ export function approve(db: Database.Database, tenantId: string, id: string, seq
 // A claim that never finished may or may not have reached Gmail. It is never resent
 // automatically: the user decides (resolveUncertain).
 export function reapSending(db: Database.Database, d: Deps = {}, tenantId: string | null = null): void {
-  db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_interrupted' WHERE status = 'sending' AND claimed_at < ? AND (? IS NULL OR tenant_id = ?)")
-    .run(nowS(d) - SENDING_STALE_S, tenantId, tenantId)
+  const cutoff = nowS(d) - SENDING_STALE_S
+  if (tenantId === null) {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_interrupted' WHERE status = 'sending' AND claimed_at < ?").run(cutoff)
+  } else {
+    db.prepare("UPDATE outreach_messages SET status = 'uncertain', error = 'send_interrupted' WHERE status = 'sending' AND claimed_at < ? AND tenant_id = ?").run(cutoff, tenantId)
+  }
 }
 
 export function resolveUncertain(db: Database.Database, tenantId: string, id: string, as: 'sent' | 'retry', d: Deps = {}): void {
