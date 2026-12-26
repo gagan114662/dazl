@@ -10,6 +10,9 @@ import { takeIntroduction } from '@/lib/landing-intro'
 import { WELCOME_HREF, WELCOME_SKIPPED_KEY } from '@/lib/welcome'
 import { saveSearchDraft, takeSearchDraft } from '@/lib/search-draft'
 import { offerLabel } from '@/lib/offer-line'
+import HomeSearchResults from '../home-search-results'
+import { SearchPill } from '../search-pill'
+import { isSearchJob, submitPillSearch } from '../submit-pill-search'
 
 // The field a refusal's next step points at.
 function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/app/settings#account'); else document.getElementById('app-search-query')?.focus() }
@@ -52,6 +55,24 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     return () => { live = false }
   }, [profile, sendToSetup])
   const [query, setQuery] = useState('')
+  const [job, setJob] = useState<string | null>(null)
+  useEffect(() => {
+    if (!sendToSetup) return
+    const readLink = () => {
+      const id = new URLSearchParams(location.search).get('job_id')
+      setJob(isSearchJob(id) ? id : null)
+    }
+    queueMicrotask(readLink)
+    window.addEventListener('popstate', readLink)
+    return () => window.removeEventListener('popstate', readLink)
+  }, [sendToSetup])
+  function showJob(next: string | null) {
+    const url = new URL(location.href)
+    if (next) url.searchParams.set('job_id', next)
+    else url.searchParams.delete('job_id')
+    window.history.replaceState(window.history.state, '', url)
+    setJob(next)
+  }
   // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
   useEffect(() => {
     try {
@@ -74,7 +95,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()
-    if (submitting.current || reviewNeeded || !profileReady || needsOffer) return
+    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job) return
     if (query.trim().length < 3) {
       setError('Describe the people or companies you want to find.')
       focusField('query')
@@ -84,47 +105,61 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     setError(''); setRefused(null); setBusy(true)
     try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
     try {
-      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer, query: query.trim() }) })
+      const body = { offer, query: query.trim() }
+      if (sendToSetup) {
+        const answer = await submitPillSearch(body)
+        if (answer.kind === 'started') showJob(answer.job)
+        else if (answer.kind === 'unconfirmed') setReviewNeeded(true)
+        else setRefused(startRefusal(answer.status, answer.answer, billing))
+        return
+      }
+      const r = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       const j = await r.json().catch(() => null)
-      if (r.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
+      if (r.ok && isSearchJob(j?.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       if (r.ok || !j || (r.status >= 500 && !j.error)) { setReviewNeeded(true); return }
       setRefused(startRefusal(r.status, j, billing))
     } catch { setReviewNeeded(true) } finally { submitting.current = false; setBusy(false) }
   }
+  const field = {
+    id: 'app-search-query', 'aria-describedby': sendToSetup ? 'search-hint' : undefined,
+    readOnly: !!job || (sendToSetup && (busy || reviewNeeded)), required: true, minLength: 3, maxLength: 600, value: query,
+    onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => { setQuery(e.target.value); setError('') },
+    placeholder: job ? 'Reading the request for this search…' : example ? 'Try “' + example + '”' : 'Who’s a good fit? Add a role, location or buying signal.',
+  }
+  const controls = <>
+    {sendToSetup && profileReady && !needsOffer && <a className="search-offer" href={SELLS_SETTINGS_HREF} title={offer}>
+      <Icon name="sliders" /><span><span className="sr-only">Edit what you sell. </span><span aria-hidden="true">Selling · </span>{offerLabel(offer)}</span>
+    </a>}
+    {!job && query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
+    {!job && (reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
+      <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter" aria-busy={busy}>
+        {busy ? 'Starting…' : 'Start search'}
+        {sendToSetup && !busy && <Icon name="arrow" className="search-pill-arrow" />}
+      </button>)}
+    {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
+    {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
+  </>
   return (
     <div className="w-full">
       <form id="new-search" onSubmit={e => void start(e)} className="w-full" data-testid="app-search-start">
         <h1 id="app-search-heading" className="text-3xl sm:text-4xl font-bold tracking-tight mb-4"><label htmlFor="app-search-query">Who do you want to <span>reach?</span></label></h1>
         {sendToSetup && <p id="search-hint" className="search-hint">Find potential customers and see the evidence behind each match.</p>}
-        <div className="search-scene">
-          <div className="search-composer">
-            {sendToSetup && <Icon name="search" className="composer-icon" />}
-            <textarea id="app-search-query" aria-describedby={sendToSetup ? 'search-hint' : undefined} className="field w-full" rows={3} required minLength={3} maxLength={600} value={query} onChange={e => { setQuery(e.target.value); setError('') }} placeholder={example ? 'Try “' + example + '”' : 'Who’s a good fit? Add a role, location or buying signal.'}
-              onKeyDown={e => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  e.currentTarget.form?.requestSubmit()
-                }
-              }} />
-            <div className="search-actions mt-3 flex flex-wrap items-center gap-3">
-              {sendToSetup && profileReady && !needsOffer && <a className="search-offer" href={SELLS_SETTINGS_HREF} title={offer}>
-                <Icon name="sliders" /><span><span className="sr-only">Edit what you sell. </span><span aria-hidden="true">Selling · </span>{offerLabel(offer)}</span>
-              </a>}
-              {query.length >= 480 && <small aria-live="polite">{600 - query.length} left</small>}
-              {reviewNeeded ? <Link prefetch={false} className="btn-primary" href="/app/leads">Check Leads</Link> :
-                <button className="btn-primary" disabled={busy || !profileReady || needsOffer} aria-keyshortcuts="Control+Enter Meta+Enter"
-                  aria-busy={busy} title={busy ? 'Starting...' : 'Start search'}>
-                  <span className={sendToSetup ? 'sr-only' : undefined}>{busy ? 'Starting...' : 'Start search'}</span>
-                  {sendToSetup && <Icon name="arrow" />}
-                </button>}
-              {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
-              {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
-            </div>
-          </div>
-        </div>
+        {sendToSetup ? <SearchPill field={field}>{controls}</SearchPill> :
+          <div className="search-scene"><div className="search-composer">
+            <textarea {...field} className="field w-full" rows={3} onKeyDown={e => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }
+            }} />
+            <div className="search-actions mt-3 flex flex-wrap items-center gap-3">{controls}</div>
+          </div></div>}
         {reviewNeeded && <p role="alert" className="text-sm mt-3">We couldn’t confirm whether this search started. Check Leads before starting another one.</p>}
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>
+      {job && <HomeSearchResults key={job} job={job} onQuery={setQuery} onNewSearch={() => {
+        showJob(null); setQuery(''); focusField('query')
+      }} />}
       {/* Outside the form: the notice's password step is a form of its own, and a button in here must not start the search again. */}
       {refused?.notice === 'trial' && <div className="mt-3" data-testid="trial-refusal"><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={planInterest} onPlanInterest={onPlanInterest} /></div>}
       {refused?.notice === 'text' && <div className="mt-2" data-testid="search-refused">

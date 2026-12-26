@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { typedFirstSearch } from '../app/app/welcome/typed-first-search.ts'
+
+// #2552 and the approved typed plan: only the words the user explicitly supplied become seller and audience.
+test('#2552 reviews an explicit audience without importing it into what the seller offers', () => {
+  const result = typedFirstSearch('We sell appointment scheduling software and want to find dental clinics in Oakville')
+  assert.ok(result && 'read' in result)
+  assert.equal(result.read.sells, 'We sell appointment scheduling software')
+  assert.equal(result.query, 'dental clinics in Oakville')
+  assert.deepEqual([result.read.where, result.read.signals, result.read.exclude], [[], [], []])
+})
+
+test('#2552 leaves seller descriptions and websites on the suggestion path but stops on competing instructions', () => {
+  assert.equal(typedFirstSearch('I run a bookkeeping firm in Toronto'), null)
+  assert.equal(typedFirstSearch('studio.example'), null)
+  const ambiguous = typedFirstSearch('We sell appointment scheduling software; find dental clinics in Oakville and look for dental suppliers in Burlington')
+  assert.ok(ambiguous && 'error' in ambiguous)
+  assert.match(ambiguous.error, /one audience/)
+  const buyerOnly = typedFirstSearch('Find dental clinics in Oakville')
+  assert.ok(buyerOnly && 'error' in buyerOnly)
+  assert.match(buyerOnly.error, /what you sell/)
+})

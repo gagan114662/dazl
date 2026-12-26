@@ -11,6 +11,9 @@ import { startRefusal } from '@/lib/scan/start-refusal'
 import PlanInterestBox from '../plan-interest-box'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
+import { SearchPill } from '../search-pill'
+import { submitPillSearch } from '../submit-pill-search'
+import { typedFirstSearch } from './typed-first-search'
 
 type Step = 'site' | 'reading' | 'review' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
@@ -23,6 +26,7 @@ export default function WelcomeClient() {
   const [input, setInput] = useState('')
   const [read, setRead] = useState<WelcomeRead | null>(null)
   const [query, setQuery] = useState('')
+  const [explicit, setExplicit] = useState(false)
   const [savedWebsite, setSavedWebsite] = useState('')
   const [editing, setEditing] = useState(false)
   const [keep, setKeep] = useState({ signals: false, exclude: false })
@@ -64,12 +68,19 @@ export default function WelcomeClient() {
   const showInterest = refusalAction === null
   const followLink = refusalAction && 'href' in refusalAction ? refusalAction : null
   const audience = read && welcomeAudience(read)
-  const changed = read && welcomeSearch(query) !== welcomeQuery(read)
+  const changed = read && !explicit && welcomeSearch(query) !== welcomeQuery(read)
 
   async function infer(e: React.FormEvent) {
     e.preventDefault()
     if (step !== 'site' || manual || active.current) return
     if ('error' in seller) { setError(seller.error); return }
+    const entered = typed ? typedFirstSearch(seller.description) : null
+    if (entered) {
+      if ('error' in entered) { setError(entered.error); return }
+      setError(''); setRefused(null); setExplicit(true); setRead(entered.read); setQuery(entered.query)
+      setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
+      return
+    }
     active.current = true
     setError(''); setRefused(null); setSeconds(0); setStep('reading')
     try {
@@ -96,7 +107,7 @@ export default function WelcomeClient() {
       const source = typed ? '' : normalizeWebsite(draft.source || seller.url)
       if (source.length > 200) { setError('That website address is too long to save. Try the homepage or describe your business.'); setStep('site'); return }
       setRead(typed ? { ...draft, sells: seller.description.length <= OFFER_LINE_MAX ? seller.description : draft.sells, source } : { ...draft, source })
-      setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
+      setExplicit(false); setQuery(suggested); setEditing(false); setKeep({ signals: false, exclude: false }); setStep('review')
     } catch { setError('Could not reach dazl. Your introduction is still here.'); setStep('site') }
     finally { active.current = false }
   }
@@ -129,15 +140,21 @@ export default function WelcomeClient() {
       window.dispatchEvent(new Event('profile-updated'))
       // Send the confirmed audience separately from the reviewed filters. A place or title
       // in an exclusion must never steer the existing search engine toward that buyer.
-      const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ offer: sells, query: search, icp: profile.buyer, reviewed: true }) })
-      const j = await res.json().catch(() => null)
-      if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
-      if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
-      else {
+      const body = { offer: sells, query: search, icp: profile.buyer, reviewed: true as const }
+      if (explicit) {
+        const answer = await submitPillSearch(body)
+        if (answer.kind === 'started') { go(`/app?job_id=${answer.job}`); return }
+        if (answer.kind === 'unconfirmed') return checkLeads()
+        setRefused({ status: answer.status, body: answer.answer })
+      } else {
+        const res = await fetch('/api/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+        const j = await res.json().catch(() => null)
+        if (res.ok && typeof j?.job_id === 'string' && /^[0-9a-f]{24}$/.test(j.job_id)) { go(`/app/leads?job_id=${j.job_id}`); return }
+        if (!j || res.ok || (res.status >= 500 && !j.error)) return checkLeads()
         setRefused({ status: res.status, body: j })
-        // The next step can lead to another page: its search box shows this search again.
-        try { saveSearchDraft(sessionStorage, search) } catch { /* storage disabled */ }
       }
+      // The next step can lead to another page: its search box shows this search again.
+      try { saveSearchDraft(sessionStorage, search) } catch { /* storage disabled */ }
     } catch {
       if (saved) return checkLeads()
       setError('I couldn’t confirm your profile was saved. No search started.')
@@ -147,12 +164,13 @@ export default function WelcomeClient() {
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
   const suggesting = step === 'site' && !manual
-  const nextLabel = manual ? 'Set up manually' : suggesting ? 'Suggest customers' : 'Find my first leads'
+  const nextLabel = manual ? 'Set up manually' : suggesting ? 'Review first search' : explicit ? 'Start search' : 'Find my first leads'
   const nextAction = (
     <button className="btn-primary goal-submit" type={suggesting ? 'submit' : 'button'}
-      title={nextLabel} onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">
-      <span className={suggesting ? 'sr-only' : undefined}>{nextLabel}</span>
-      <Icon name="arrow" />
+      aria-keyshortcuts={suggesting ? 'Control+Enter Meta+Enter' : undefined}
+      onClick={manual ? skip : step === 'review' ? finish : undefined} data-testid="welcome-next">
+      {nextLabel}
+      <Icon name="arrow" className={suggesting ? 'search-pill-arrow' : undefined} />
     </button>
   )
   return (
@@ -163,18 +181,18 @@ export default function WelcomeClient() {
       </div>
       {step === 'site' && <form onSubmit={e => void infer(e)} id="welcome-form">
         {name && <p className="welcome-greeting">Hi {name}</p>}
-        <h1>What do you <span>sell?</span></h1>
-        <p className="welcome-sub" id="welcome-hint">Share your website, or describe your business in up to {INTRODUCTION_MAX} characters. You’ll choose who to reach next.</p>
-        <label htmlFor="welcome-site" className="sr-only">Website or short introduction</label>
-        <div className="welcome-input">
-          <textarea id="welcome-site" className="field w-full" rows={2} value={input} autoComplete="off" aria-describedby="welcome-hint welcome-count" onChange={e => { setInput(e.target.value); setError(''); setManual(false) }} placeholder="yourcompany.com or “We help small teams manage payroll”" />
+        <h1>Who do you want to <span>reach?</span></h1>
+        <p className="welcome-sub" id="welcome-hint">Tell dazl what you sell and who to find in one sentence. You can also describe your business or enter its website for suggestions.</p>
+        <label htmlFor="welcome-site" className="sr-only">What you sell and who to find, or your website</label>
+        <SearchPill field={{ id: 'welcome-site', value: input, autoComplete: 'off', 'aria-describedby': 'welcome-hint welcome-count',
+          onChange: e => { setInput(e.target.value); setError(''); setManual(false) }, placeholder: 'I sell payroll software; find accounting firms.' }}>
           {suggesting && nextAction}
-        </div>
+        </SearchPill>
         <p id="welcome-count" className="text-sm mt-2" data-testid="welcome-count">{length !== null && `${length} / ${INTRODUCTION_MAX}${length > INTRODUCTION_MAX ? ` (${length - INTRODUCTION_MAX} too many)` : ''}`}</p>
       </form>}
       {working && <div role="status" data-testid="welcome-working">
         <h1>{step === 'starting' ? 'Starting your first search' : typed ? 'Finding your audience' : 'Reading your website'}</h1>
-        <p className="welcome-sub">{step === 'reading' ? 'Next, review your suggested search.' : 'Opening your leads.'} {seconds >= 10 && <span>Still working…</span>}</p>
+        <p className="welcome-sub">{step === 'reading' ? 'Next, review your suggested search.' : explicit ? 'Opening your search on Home.' : 'Opening Leads.'} {seconds >= 10 && <span>Still working…</span>}</p>
         <div className="welcome-progress" aria-hidden="true" />
       </div>}
       {step === 'review' && read && <section aria-labelledby="welcome-review">
@@ -186,7 +204,7 @@ export default function WelcomeClient() {
           {editing ? <><label htmlFor="welcome-query" className="block font-semibold mb-2">First search</label>
             <textarea id="welcome-query" className="field w-full" rows={4} value={query} maxLength={600} autoFocus onChange={e => { setQuery(e.target.value); setError(''); setRefused(null)
               if (welcomeSearch(e.target.value) === welcomeQuery(read)) setKeep({ signals: false, exclude: false }) }} /></>
-            : <><div className="welcome-customer">{changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{changed || !audience ? query : audience.buyers}</p></>}
+            : <><div className="welcome-customer">{explicit || changed ? 'Your audience' : 'Suggested audience'}</div><p className="welcome-audience" data-testid="welcome-audience">{explicit || changed || !audience ? query : audience.buyers}</p></>}
           {changed && (read.signals.length > 0 || read.exclude.length > 0) && <fieldset className="welcome-options">
             <legend>Keep any of these filters?</legend>
             {(['signals', 'exclude'] as const).map(key => read[key].length > 0 && <label key={key}>
