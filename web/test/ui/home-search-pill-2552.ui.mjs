@@ -25,14 +25,16 @@ const host = sourceUrl.hostname
 const eventDay = sourceUrl.pathname.split('/').slice(1, 4).join('-')
 const now = Math.floor(Date.now() / 1000)
 const day = new Date(now * 1000).toISOString().slice(0, 10)
-const server = await startServer({ env: { SCAN_MAX_CONCURRENT: '0' }, prepare(path) {
+const master = randomBytes(32)
+const server = await startServer({ env: { SCAN_MAX_CONCURRENT: '0', DAZL_MASTER_KEY: master.toString('base64') }, prepare(path) {
   const db = new Database(path)
   try {
     migrateAllSqlite(db)
-    saveKey(db, owner, 'anthropic', 'synthetic-only', randomBytes(32))
+    saveKey(db, owner, 'anthropic', 'synthetic-only', master)
     db.prepare("INSERT INTO users (id,email,sells,password_hash,salt,email_verified_at) VALUES (?, ?, 'Inventory planning tools','x','y',1)").run(other, 'second@example.test')
     db.prepare("INSERT INTO organizations (id,name,kind,created_by,created_at) VALUES (?, 'Second workspace','personal',?,?)").run(other, other, now)
     db.prepare("INSERT INTO memberships (tenant_id,member_id,role,created_at) VALUES (?,?,'owner',?)").run(other, owner, now)
+    saveKey(db, other, 'anthropic', 'synthetic-only', master)
   } finally { db.close() }
 } })
 let browser, raw
@@ -95,24 +97,50 @@ try {
   assert.equal(await panel.locator('.home-search-wave span').first().evaluate(el => getComputedStyle(el).animationName), 'none')
   const stop = panel.getByRole('button', { name: 'Stop this scan' })
   await stop.focus(); await page.keyboard.press('Enter')
-  await panel.getByRole('button', { name: 'Keep searching' }).click()
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Keep searching')
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => document.activeElement?.textContent === 'Stop this scan')
   assert.equal(actions.filter(a => a.path === '/api/scan/cancel').length, 0)
   await capture('pill-running-mobile')
 
+  const leadsRead = `**/api/leads?job_id=${job}`
+  const statusRead = `**/api/scan/status?job_id=${job}`
+  await page.route(leadsRead, route => route.fulfill({ json: { job_id: job, status: 'unknown', leads: [] } }), { times: 1 })
+  await panel.getByText('Could not load the saved leads.').waitFor()
+  assert.match(await panel.getByTestId('home-search-counts').innerText(), /Ready count unavailable/)
+  await page.route(statusRead, route => route.fulfill({ json: { job_id: job, status: 'running', lead_count: -1 } }), { times: 1 })
+  await panel.getByText('Could not read search progress.').waitFor()
+
   const db = sqliteDb(raw)
-  const { owned } = await finishJob(db, { id: job, user_id: owner, attempts: 1 }, { status: 'done', error: null, candidates: 1,
-    leads: [{ name: '', company: source.company, company_domain: host, signal: quote, source_url: source.url, evidence_excerpt: quote,
-      dedup_key: source.url, score: 80, fit: 4, intent: 4, action: 4, why: quote, confidence: 90, contact: null,
-      event_date: eventDay, date_status: 'unverified', event_date_proof: 'page_bound', source_kind: 'company_site', retrieved_at: now }],
-  })
-  assert.equal(owned, true)
-  const lead = raw.prepare('SELECT id FROM leads WHERE scan_job_id = ?').pluck().get(job)
-  const email = `dana@${host}`
-  const facts = [...ownSiteBuyerRows(host, { at: now }),
-    { connector: 'sitecrawl', kind: 'email', value: email, label: null, source_url: `https://${host}/contact`, source_date: day, retrieved_at: now },
-    acceptedMailbox(email, now)]
-  for (const [i, fact] of facts.entries()) raw.prepare('INSERT INTO lead_enrichments(id,lead_id,tenant_id,connector,kind,value,label,source_url,source_date,retrieved_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .run(`${lead}-${i}`, lead, owner, fact.connector, fact.kind, fact.value, fact.label, fact.source_url, fact.source_date, fact.retrieved_at)
+  // Publish the lead and its evidence together; polling must not observe a terminal count before the fixture is ready.
+  raw.exec('BEGIN IMMEDIATE')
+  try {
+    const { owned } = await finishJob(db, { id: job, user_id: owner, attempts: 1 }, { status: 'done', error: null, candidates: 1,
+      leads: [{ name: '', company: source.company, company_domain: host, signal: quote, source_url: source.url, evidence_excerpt: quote,
+        dedup_key: source.url, score: 80, fit: 4, intent: 4, action: 4, why: quote, confidence: 90, contact: null,
+        event_date: eventDay, date_status: 'unverified', event_date_proof: 'page_bound', source_kind: 'company_site', retrieved_at: now }],
+    })
+    assert.equal(owned, true)
+    const lead = raw.prepare('SELECT id FROM leads WHERE scan_job_id = ?').pluck().get(job)
+    const email = `dana@${host}`
+    const facts = [...ownSiteBuyerRows(host, { at: now }),
+      { connector: 'sitecrawl', kind: 'email', value: email, label: null, source_url: `https://${host}/contact`, source_date: day, retrieved_at: now },
+      acceptedMailbox(email, now)]
+    for (const [i, fact] of facts.entries()) raw.prepare('INSERT INTO lead_enrichments(id,lead_id,tenant_id,connector,kind,value,label,source_url,source_date,retrieved_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+      .run(`${lead}-${i}`, lead, owner, fact.connector, fact.kind, fact.value, fact.label, fact.source_url, fact.source_date, fact.retrieved_at)
+    raw.prepare('UPDATE scan_jobs SET enrich_started_at = ?, enrich_finished_at = NULL WHERE id = ?').run(Math.floor(Date.now() / 1000), job)
+    raw.exec('COMMIT')
+  } finally { if (raw.inTransaction) raw.exec('ROLLBACK') }
+  await panel.getByText('Finishing contact and fit checks.').waitFor()
+  assert.equal(await stop.count(), 0, 'the worker has already finished the cancellable part')
+  const staleRows = route => route.fulfill({ json: { job_id: job, status: 'running', leads: [] } })
+  await page.route(leadsRead, staleRows)
+  raw.prepare('UPDATE scan_jobs SET enrich_finished_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000), job)
+  await panel.getByRole('button', { name: 'New search' }).waitFor()
+  await panel.getByText('1 saved · Ready count unavailable', { exact: true }).waitFor()
+  await panel.getByText('Could not load the saved leads.').waitFor()
+  await page.unroute(leadsRead, staleRows)
+  await panel.getByRole('button', { name: 'Check again' }).click()
   await panel.getByText('1 saved · 1 Ready', { exact: true }).waitFor()
   await panel.getByRole('heading', { name: source.company, exact: true }).waitFor()
   await panel.getByText('Ready', { exact: true }).waitFor()
@@ -127,18 +155,44 @@ try {
   await page.locator(`a[href="${source.url}"]`).first().waitFor()
 
   const home = page.locator('#app-search-query')
-  await visit('/app')
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await visit(`/app?job_id=${job}`)
+  await panel.getByRole('link', { name: 'Open Leads' }).waitFor()
+  await capture('pill-home-desktop')
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Search', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/app' && !url.searchParams.has('job_id'))
+  await panel.waitFor({ state: 'detached' })
+  assert.equal(await home.isEditable(), true)
+  assert.equal(await home.inputValue(), '')
   await page.route('**/api/scan', route => route.fulfill({ status: 429, json: { error: 'Please wait before starting another search' } }), { times: 1 })
   await home.fill(query)
   await page.getByRole('button', { name: 'Start search', exact: true }).click()
   await page.getByTestId('search-refused').waitFor()
   assert.equal(await home.inputValue(), query)
-  await visit('/app/settings#team')
-  const workspace = page.getByLabel('Workspace', { exact: true })
+  const proofTab = await context.newPage()
+  await proofTab.goto(`${server.base}/app?job_id=${job}`)
+  const retainedProof = proofTab.getByTestId('home-search-results')
+  await retainedProof.getByRole('heading', { name: source.company, exact: true }).waitFor()
+  const settings = await context.newPage()
+  await settings.goto(`${server.base}/app/settings#team`)
+  const workspace = settings.getByLabel('Workspace', { exact: true })
   await workspace.waitFor()
-  const switched = page.waitForResponse(r => r.url() === server.base + '/api/workspace/switch')
-  await Promise.all([page.waitForEvent('framenavigated', f => f === page.mainFrame()), workspace.selectOption(other)])
+  const switched = settings.waitForResponse(r => r.url() === server.base + '/api/workspace/switch')
+  await workspace.selectOption(other)
   assert.equal((await switched).status(), 200)
+  await retainedProof.waitFor({ state: 'detached' })
+  for (const tab of [page, proofTab]) {
+    await tab.getByRole('link', { name: /Edit what you sell/ }).getByText('Inventory planning tools', { exact: false }).waitFor()
+    assert.equal(await tab.locator('#app-search-query').inputValue(), '')
+    assert.doesNotMatch(await tab.getByTestId('app-search-start').innerText(), /design review software/)
+  }
+  const staleStart = await context.request.post(`${server.base}/api/scan`, {
+    headers: { 'X-Dazl-Search-Workspace': owner }, data: { offer, query },
+  })
+  assert.equal(staleStart.status(), 409)
+  assert.equal((await staleStart.json()).error, 'workspace_changed')
+  assert.equal(raw.prepare('SELECT count(*) FROM scan_jobs WHERE user_id = ?').pluck().get(other), 0)
+  await settings.close(); await proofTab.close()
   await visit(`/app?job_id=${job}`)
   await panel.getByText('This search isn’t available in this workspace.').waitFor()
   assert.equal(await page.locator('#app-search-query').inputValue(), '')
@@ -163,17 +217,45 @@ try {
   assert.equal((await finishJob(db, empty, { status: 'done', error: null, candidates: 0, now })).owned, true)
   await visit(`/app?job_id=${empty.id}`)
   await panel.getByText('0 saved · 0 Ready').waitFor()
-  const active = await createQueryJob(db, other, { query }, now)
-  await visit(`/app?job_id=${active}`)
-  await panel.getByRole('button', { name: 'Stop this scan' }).click()
+  const partial = await startFixtureJob()
+  const partialLead = { name: '', company: source.company, signal: quote, source_url: source.url, evidence_excerpt: quote,
+    dedup_key: source.url, score: 80, fit: 4, intent: 4, action: 4, confidence: 90, contact: null, event_date: eventDay,
+    date_status: 'unverified', retrieved_at: now }
+  assert.equal((await finishJob(db, partial, { status: 'pending', error: null, leads: [partialLead], now })).owned, true)
+  await visit(`/app?job_id=${partial.id}`)
+  await stop.click()
   await panel.getByRole('button', { name: 'Confirm stop' }).click()
-  await panel.getByText('You stopped this search.', { exact: true }).waitFor()
-  assert.equal(actions.filter(a => a.path === '/api/scan/cancel').length, 1)
-  assert.equal(actions.find(a => a.path === '/api/scan/cancel').body.job_id, active)
+  await panel.getByText('We kept one lead. Review the saved results below.', { exact: true }).waitFor()
+  assert.match(await panel.getByTestId('home-search-counts').innerText(), /^1 saved/)
+  assert.equal(raw.prepare('SELECT error FROM scan_jobs WHERE id = ?').pluck().get(partial.id), 'stopped_early')
+
+  const active = await createQueryJob(db, other, { query }, now)
+  const pendingRead = await context.request.get(`${server.base}/api/scan/status?job_id=${active}`)
+  const pending = await pendingRead.json()
+  assert.equal(pending.status, 'pending')
+  const heldProgress = `**/api/scan/status?job_id=${active}`
+  const pendingSnapshot = route => route.fulfill({ json: pending })
+  await page.route(heldProgress, pendingSnapshot)
+  await page.route('**/api/scan/cancel', async route => {
+    const response = await route.fetch()
+    assert.equal(response.status(), 200)
+    await route.abort()
+  }, { times: 1 })
+  await visit(`/app?job_id=${active}`)
+  await stop.click()
+  await panel.getByRole('button', { name: 'Confirm stop' }).click()
+  await panel.getByText('We couldn’t confirm the stop. Check progress before trying again.').waitFor()
+  assert.equal(actions.filter(a => a.path === '/api/scan/cancel' && a.body.job_id === active).length, 1)
   assert.equal(raw.prepare('SELECT error FROM scan_jobs WHERE id = ?').pluck().get(active), 'cancelled')
+  await page.unroute(heldProgress, pendingSnapshot)
+  await panel.getByText('You stopped this search.', { exact: true }).waitFor()
 
   await panel.getByRole('button', { name: 'New search' }).click()
-  await page.route('**/api/scan', route => route.abort(), { times: 1 })
+  await page.route('**/api/scan', async route => {
+    const paidNothing = await route.fetch()
+    assert.equal(paidNothing.status(), 202, 'the real route admitted the request before the reply was lost')
+    await route.abort()
+  }, { times: 1 })
   const starts = actions.filter(a => a.path === '/api/scan').length
   await home.fill(query)
   await home.press('Enter')
@@ -183,7 +265,10 @@ try {
   assert.equal(actions.filter(a => a.path === '/api/scan').length, starts + 1)
   assert.equal(actions.at(-1).body.offer, 'Inventory planning tools')
   assert.equal(actions.at(-1).body.icp, undefined, 'new Home query does not inherit the saved audience')
+  assert.equal(raw.prepare('SELECT count(*) FROM scan_jobs WHERE user_id = ? AND operation_key = ?').pluck().get(other, actions.at(-1).key), 1)
+  await home.press('Control+Enter')
+  assert.equal(actions.filter(a => a.path === '/api/scan').length, starts + 1)
   assert.equal(raw.prepare('SELECT count(*) FROM scan_spend_calls').pluck().get(), 0)
   assert.deepEqual(exits, [])
-  console.log('Typed search pill: review, one admitted operation, queued/running, 1 saved and 1 Ready in both views, source parity, workspace denial, failed/empty/stopped, and unconfirmed start. No provider work.')
+  console.log('Typed search pill: review, one admitted operation, keyboard stop, malformed and mismatched reads, Ready and source parity, soft navigation, retained-tab switching, stale-start refusal, failed and empty searches, kept leads, and lost receipts after admission. No provider work.')
 } finally { await browser?.close(); raw?.close(); server.stop() }

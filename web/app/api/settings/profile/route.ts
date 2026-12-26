@@ -25,7 +25,7 @@ export async function GET() {
   const db = await getDb()
   // new_play_offer: what a new play starts from (lib/scan/play-offer.ts newPlayOffer), for the review step's conflict check
   const seller = await readSellerProfile(db, user.tenantId)
-  return NextResponse.json({ ...seller, business_name: await readBusinessName(db, user.tenantId), buyer: await buyer(db, user.tenantId), new_play_offer: await newPlayOffer(db, user.tenantId, seller.sells), timezone: await readUserTimezone(db, user.tenantId), skip_kinds: await readSkipKinds(db, user.tenantId) ?? '' })
+  return NextResponse.json({ ...seller, workspace_id: user.tenantId, business_name: await readBusinessName(db, user.tenantId), buyer: await buyer(db, user.tenantId), new_play_offer: await newPlayOffer(db, user.tenantId, seller.sells), timezone: await readUserTimezone(db, user.tenantId), skip_kinds: await readSkipKinds(db, user.tenantId) ?? '' })
 }
 
 export async function POST(req: NextRequest) {

@@ -11,13 +11,22 @@ test('#2552 reviews an explicit audience without importing it into what the sell
   assert.deepEqual([result.read.where, result.read.signals, result.read.exclude], [[], [], []])
 })
 
-test('#2552 leaves seller descriptions and websites on the suggestion path but stops on competing instructions', () => {
+test('#2552 leaves seller descriptions and websites on the suggestion path', () => {
   assert.equal(typedFirstSearch('I run a bookkeeping firm in Toronto'), null)
+  assert.equal(typedFirstSearch('I help teams write and find grants'), null)
   assert.equal(typedFirstSearch('studio.example'), null)
+})
+
+test('#2552 asks for one audience rather than choosing between competing instructions', () => {
   const ambiguous = typedFirstSearch('We sell appointment scheduling software; find dental clinics in Oakville and look for dental suppliers in Burlington')
   assert.ok(ambiguous && 'error' in ambiguous)
   assert.match(ambiguous.error, /one audience/)
-  const buyerOnly = typedFirstSearch('Find dental clinics in Oakville')
-  assert.ok(buyerOnly && 'error' in buyerOnly)
-  assert.match(buyerOnly.error, /what you sell/)
+})
+
+test('#2552 asks what the seller offers before reviewing a buyer-only request', () => {
+  for (const request of ['Find dental clinics in Oakville', 'I want to find dental clinics in Oakville']) {
+    const buyerOnly = typedFirstSearch(request)
+    assert.ok(buyerOnly && 'error' in buyerOnly)
+    assert.match(buyerOnly.error, /what you sell/)
+  }
 })

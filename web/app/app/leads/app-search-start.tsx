@@ -1,5 +1,7 @@
 'use client'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
+import { WORKSPACE_SWITCHED_KEY } from '@/lib/search-entry'
 import { startRefusal, type StartRefusal } from '@/lib/scan/start-refusal'
 import { offersPlanInterest, type PlanInterestState } from '@/lib/plan-interest-copy'
 import TrialRefusalNotice from '../trial-refusal-notice'
@@ -19,6 +21,12 @@ function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/ap
 
 // Loading the search's own page is a page load, outside the component (as the sign-in forms do).
 function open(to: string) { window.location.assign(to) }
+function showJob(next: string | null) {
+  const url = new URL(location.href)
+  if (next) url.searchParams.set('job_id', next)
+  else url.searchParams.delete('job_id')
+  window.history.replaceState(null, '', url)
+}
 // A person who pressed "Skip for now" on the setup is not sent back to it during this visit.
 function skippedWelcome(): boolean { try { return sessionStorage.getItem(WELCOME_SKIPPED_KEY) === '1' } catch { return false } }
 
@@ -34,13 +42,18 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   const [example, setExample] = useState('')
   const [profile, setProfile] = useState<'loading' | 'ready' | 'failed'>('loading')
   const profileReady = profile === 'ready'
+  const scope = useRef<string | null>(null)
+  const generation = useRef({ id: 0 })
+  const [profileRevision, reloadProfile] = useState(0)
   useEffect(() => {
     if (profile !== 'loading') return
-    let live = true
-    void fetch('/api/settings/profile', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(saved => {
-      if (!live) return
+    const current = generation.current.id
+    const controller = new AbortController()
+    void fetch('/api/settings/profile', { cache: 'no-store', signal: controller.signal }).then(r => r.ok ? r.json() : null).then(saved => {
+      if (controller.signal.aborted || current !== generation.current.id) return
       // Only a successful read of an empty offer means this is a new seller.
-      if (typeof saved?.sells !== 'string') { setProfile('failed'); return }
+      if (typeof saved?.sells !== 'string' || (sendToSetup && (typeof saved.workspace_id !== 'string' || !saved.workspace_id))) { setProfile('failed'); return }
+      scope.current = sendToSetup ? saved.workspace_id : null
       // Never use a visitor's draft to overwrite a returning workspace.
       if (sendToSetup && saved.sells.trim().length >= 3) {
         try { takeIntroduction(sessionStorage) } catch { /* storage disabled */ }
@@ -51,28 +64,14 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
       if (typeof previous === 'string' && previous.trim().length >= 3 && previous.length <= 120) setExample(previous.trim())
       setOffer(saved.sells.trim())
       setProfile('ready')
-    }).catch(() => { if (live) setProfile('failed') })
-    return () => { live = false }
-  }, [profile, sendToSetup])
+    }).catch(() => { if (!controller.signal.aborted && current === generation.current.id) setProfile('failed') })
+    return () => controller.abort()
+  }, [profile, profileRevision, sendToSetup])
   const [query, setQuery] = useState('')
-  const [job, setJob] = useState<string | null>(null)
-  useEffect(() => {
-    if (!sendToSetup) return
-    const readLink = () => {
-      const id = new URLSearchParams(location.search).get('job_id')
-      setJob(isSearchJob(id) ? id : null)
-    }
-    queueMicrotask(readLink)
-    window.addEventListener('popstate', readLink)
-    return () => window.removeEventListener('popstate', readLink)
-  }, [sendToSetup])
-  function showJob(next: string | null) {
-    const url = new URL(location.href)
-    if (next) url.searchParams.set('job_id', next)
-    else url.searchParams.delete('job_id')
-    window.history.replaceState(window.history.state, '', url)
-    setJob(next)
-  }
+  const id = useSearchParams()?.get('job_id')
+  const job = sendToSetup && isSearchJob(id) ? id : null
+  const [jobQuery, setJobQuery] = useState<{ job: string; text: string } | null>(null)
+  const readJobQuery = useCallback((text: string) => { if (job) setJobQuery({ job, text }) }, [job])
   // A request another page handed over (the leads page's widen action) is shown for the user to start; it never starts here.
   useEffect(() => {
     try {
@@ -85,6 +84,41 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   const submitting = useRef(false)
   const [error, setError] = useState('')
   const [refused, setRefused] = useState<StartRefusal | null>(null)
+  const invalidateWorkspace = useCallback(() => {
+    generation.current.id++
+    scope.current = null
+    submitting.current = false
+    showJob(null)
+    setQuery(''); setJobQuery(null); setOffer(''); setExample(''); setBusy(false)
+    setError(''); setRefused(null); setReviewNeeded(false)
+    setProfile('loading'); reloadProfile(n => n + 1)
+    try { takeSearchDraft(sessionStorage) } catch { /* storage disabled */ }
+  }, [])
+  const recheckWorkspace = useCallback(async () => {
+    if (!scope.current) return
+    const current = generation.current.id
+    try {
+      const response = await fetch('/api/workspace', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+      const currentScope = response.ok ? (await response.json())?.current?.tenant_id : null
+      if (current === generation.current.id && currentScope !== scope.current) invalidateWorkspace()
+    } catch { if (current === generation.current.id) invalidateWorkspace() }
+  }, [invalidateWorkspace])
+  useEffect(() => {
+    if (!sendToSetup) return
+    const switched = (event: StorageEvent) => { if (event.key === WORKSPACE_SWITCHED_KEY) invalidateWorkspace() }
+    const visible = () => { if (document.visibilityState === 'visible') void recheckWorkspace() }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) visible() }
+    window.addEventListener('storage', switched)
+    window.addEventListener('pageshow', restored)
+    document.addEventListener('visibilitychange', visible)
+    const epoch = generation.current
+    return () => {
+      epoch.id++
+      window.removeEventListener('storage', switched)
+      window.removeEventListener('pageshow', restored)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [invalidateWorkspace, recheckWorkspace, sendToSetup])
   // A refusal's next step can leave this page (Settings, Leads, linking Google). What was typed is shown again on the next search box.
   useEffect(() => {
     if (!refused) return
@@ -95,7 +129,9 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
   useEffect(() => { if (needsOffer && sendToSetup && !skippedWelcome()) open(WELCOME_HREF) }, [needsOffer, sendToSetup])
   async function start(e: React.FormEvent) {
     e.preventDefault()
-    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job) return
+    const workspace = scope.current
+    if (submitting.current || reviewNeeded || !profileReady || needsOffer || job || (sendToSetup && !workspace)) return
+    const current = generation.current.id
     if (query.trim().length < 3) {
       setError('Describe the people or companies you want to find.')
       focusField('query')
@@ -107,9 +143,11 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
     try {
       const body = { offer, query: query.trim() }
       if (sendToSetup) {
-        const answer = await submitPillSearch(body)
-        if (answer.kind === 'started') showJob(answer.job)
+        const answer = await submitPillSearch(body, workspace ?? undefined)
+        if (current !== generation.current.id) return
+        if (answer.kind === 'started') { setQuery(''); showJob(answer.job) }
         else if (answer.kind === 'unconfirmed') setReviewNeeded(true)
+        else if (answer.status === 409 && answer.answer?.error === 'workspace_changed') invalidateWorkspace()
         else setRefused(startRefusal(answer.status, answer.answer, billing))
         return
       }
@@ -118,11 +156,14 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
       if (r.ok && isSearchJob(j?.job_id)) { open(`/app/leads?job_id=${j.job_id}`); return }
       if (r.ok || !j || (r.status >= 500 && !j.error)) { setReviewNeeded(true); return }
       setRefused(startRefusal(r.status, j, billing))
-    } catch { setReviewNeeded(true) } finally { submitting.current = false; setBusy(false) }
+    } catch { if (current === generation.current.id) setReviewNeeded(true) } finally {
+      if (current === generation.current.id) { submitting.current = false; setBusy(false) }
+    }
   }
   const field = {
     id: 'app-search-query', 'aria-describedby': sendToSetup ? 'search-hint' : undefined,
-    readOnly: !!job || (sendToSetup && (busy || reviewNeeded)), required: true, minLength: 3, maxLength: 600, value: query,
+    readOnly: !!job || (sendToSetup && (busy || reviewNeeded)), required: true, minLength: 3, maxLength: 600,
+    value: job ? (jobQuery?.job === job ? jobQuery.text : '') : query,
     onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => { setQuery(e.target.value); setError('') },
     placeholder: job ? 'Reading the request for this search…' : example ? 'Try “' + example + '”' : 'Who’s a good fit? Add a role, location or buying signal.',
   }
@@ -157,8 +198,8 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
         {reviewNeeded && <p role="alert" className="text-sm mt-3">We couldn’t confirm whether this search started. Check Leads before starting another one.</p>}
         {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       </form>
-      {job && <HomeSearchResults key={job} job={job} onQuery={setQuery} onNewSearch={() => {
-        showJob(null); setQuery(''); focusField('query')
+      {job && profileReady && <HomeSearchResults key={job} job={job} onQuery={readJobQuery} onDenied={recheckWorkspace} onNewSearch={() => {
+        showJob(null); setQuery(''); setJobQuery(null); focusField('query')
       }} />}
       {/* Outside the form: the notice's password step is a form of its own, and a button in here must not start the search again. */}
       {refused?.notice === 'trial' && <div className="mt-3" data-testid="trial-refusal"><TrialRefusalNotice reason={refused.reason} billing={billing} planInterest={planInterest} onPlanInterest={onPlanInterest} /></div>}

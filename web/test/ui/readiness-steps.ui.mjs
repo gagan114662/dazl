@@ -25,10 +25,10 @@ await checkHome([1280, 390], async ({ page, visit, state, writes, shot }) => {
     assert.ok(await start.isEnabled())
     assert.equal(await form.getByRole('alert').count(), 0)
   }
-  state.read = () => ({json:{ sells: '', website: '' }})
+  state.read = () => ({json:{ workspace_id: state.profile.workspace_id, sells: '', website: '' }})
   await visit()
   await page.waitForURL('**/app/welcome')
-  assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'Website or short introduction' }).count(), 1)
+  assert.equal(await page.locator('#welcome-form').getByRole('textbox', { name: 'What you sell and who to find, or your website', exact: true }).count(), 1)
   await page.getByRole('button', { name: 'Skip for now' }).click()
   await page.waitForURL('**/app/settings#account')
   await page.getByTestId('sells-panel').waitFor()
