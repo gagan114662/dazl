@@ -1,0 +1,49 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { decide, reader, untilReady } from '../../ops/release/ready.mjs'
+
+const sha = 'a'.repeat(40), other = 'b'.repeat(40)
+const good = { sha, live: other, green: 'success', build: true, manifest: true }
+const act = change => decide({ ...good, ...change }).act
+
+test('a commit deploys only when it is green, built, new and has a check list', () => {
+  assert.equal(act({}), 'go')
+  assert.equal(act({ live: sha }), 'done', 'the version already live is not a failure and deploys nothing')
+  assert.equal(act({ sha: sha.slice(0, 9) }), 'stop')
+  assert.equal(act({ manifest: false }), 'stop')
+  assert.equal(act({ green: 'failure' }), 'stop')
+  assert.equal(act({ green: 'none' }), 'wait')
+  assert.equal(act({ green: 'pending' }), 'wait')
+  assert.equal(act({ build: false }), 'wait')
+  assert.equal(act({ live: undefined }), 'go', 'an unreadable site is not taken for "already live"')
+})
+
+test('it waits for a build, asks again after a bad answer, and gives up without saying yes', async () => {
+  const answers = [() => { throw new Error('GitHub answered 502') }, () => ({ ...good, build: false }), () => good]
+  let slept = 0
+  const wait = { sleep: async () => { slept++ }, log: () => {}, tries: 5 }
+  assert.equal((await untilReady(async () => answers.shift()(), wait)).act, 'go')
+  assert.equal(slept, 2)
+  assert.equal((await untilReady(async () => ({ ...good, build: false }), wait)).act, 'stop')
+  assert.equal((await untilReady(async () => { throw new Error('down') }, wait)).act, 'stop')
+})
+
+test('it reads the newest main-green status and only a finished upload of this commit', async () => {
+  const answer = (assets, statuses = [{ context: 'main-green', state: 'success' }]) => reader({ sha, repo: 'o/r', manifest: 'x.json', token: 't' }, async url => {
+    const body = url.endsWith('/api/health') ? { commit: other } : url.includes('/contents/') ? [{ issue: 1 }] : url.includes('/statuses') ? statuses
+      : url.includes('/assets') ? assets : { id: 1 }
+    return new Response(JSON.stringify(body), { status: 200 })
+  })()
+  const built = { name: `prod-prebuilt-${sha}.json`, state: 'uploaded' }
+  assert.equal(decide(await answer([built])).act, 'go')
+  assert.equal(decide(await answer([{ ...built, state: 'starter' }])).act, 'wait')
+  assert.equal(decide(await answer([{ ...built, name: `prod-prebuilt-${other}.json` }])).act, 'wait')
+  assert.equal(decide(await answer([built], [{ context: 'main-green', state: 'failure' }, { context: 'main-green', state: 'success' }])).act, 'stop')
+})
+
+test('the deploy job cannot start without it', () => {
+  const wf = readFileSync(new URL('../workflows/prod-deploy.yml', import.meta.url), 'utf8')
+  assert.match(wf, /^  deploy:\n    needs: ready\n    if: needs\.ready\.outputs\.go == 'true'\n/m)
+  assert.match(wf, /run: node ops\/release\/ready\.mjs\n/)
+})
