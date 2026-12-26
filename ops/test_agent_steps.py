@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 from codex_agent_steps import read_codex
-from export_codex_session_steps import export_sessions, linux_sessions, mac_sessions
+from export_codex_session_steps import DeliveryHeld, export_linux, export_mac, receipt_for_relay, reconcile_pending
 
 AT = 1_798_310_000_000
 HEADER = b'{"type":"session","version":3,"id":"445a45fa-6fb9-485c-a6a8-07a62d0521e0"}\n'
@@ -152,7 +152,9 @@ class AgentStepsTest(unittest.TestCase):
 
 
 def recorded_span(service, trace, key, name, at, attrs, error, end):
-    return {'span': {'spanId': sha256(key.encode()).hexdigest()[:16], 'trace': trace, 'name': name, 'run': attrs['run']}}
+    return {'service': service, 'span': {'spanId': sha256(key.encode()).hexdigest()[:16],
+                                        'traceId': sha256(trace.encode()).hexdigest()[:32], 'trace': trace,
+                                        'name': name, 'run': attrs['run']}}
 
 
 class HostWiringTest(unittest.TestCase):
@@ -162,9 +164,20 @@ class HostWiringTest(unittest.TestCase):
         self.root = Path(folder.name)
         self.delivered = []
 
-    def export(self, sources, checkpoint, send=None):
-        return export_sessions(sources, self.root / checkpoint, span=recorded_span, error_type=lambda text: '',
-                               send=send if send is not None else self.delivered.extend)
+    def mac_export(self, db, root, send=None):
+        def receive(rows):
+            self.delivered.extend(row['span'] for row in rows)
+            return receipt_for_relay(b'{"partialSuccess":{"rejectedSpans":"0","errorMessage":"collector warning"}}', len(rows))
+        return export_mac(db, root, self.root / 'mac.json', span=recorded_span, error_type=lambda text: '',
+                          send_rows=send if send is not None else receive)
+
+    def linux_export(self, root, send=None):
+        def receive(spans, key):
+            self.assertEqual(key, 'disposable-key')
+            self.delivered.extend(spans)
+            return b'{}'
+        return export_linux(root, self.root / 'linux.json', span=recorded_span, error_type=lambda text: '',
+                            send_spans=send if send is not None else receive, key='disposable-key')
 
     def test_review_2739_both_jobs_discover_local_sessions_and_skip_recovered_calls(self):
         call = 'call_Qm3t|fc_0a1b'
@@ -181,29 +194,89 @@ class HostWiringTest(unittest.TestCase):
         db.execute('INSERT INTO tasks VALUES (?, ?)', ('e6df149d', 'DAZL-123'))
         # The current provider is mutable; the saved assistant messages own the history.
         db.executemany('INSERT INTO task_sessions VALUES (?, ?, ?)', [('e6df149d', str(p), 'anthropic') for p in paths])
-        self.assertEqual(self.export(mac_sessions(db, mac), 'mac.json'), 1)
-        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 1)
-        first, second = [row['span'] for row in self.delivered]
+        self.assertEqual(self.mac_export(db, mac), 1)
+        self.assertEqual(self.linux_export(linux), 1)
+        first, second = self.delivered
         self.assertEqual((first['run'], second['run']), ('DAZL-123', 'e6df149d'))
         self.assertEqual((first['trace'], second['trace']), ('task e6df149d', 'task e6df149d'))
         self.assertEqual(first['spanId'], second['spanId'])
         for path in paths:
             path.write_bytes(initial + restored)
-        self.assertEqual(self.export(mac_sessions(db, mac), 'mac.json'), 0)
-        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 0)
+        self.assertEqual(self.mac_export(db, mac), 0)
+        self.assertEqual(self.linux_export(linux), 0)
         self.assertEqual(len(self.delivered), 2)
 
-    def test_review_2739_send_failure_does_not_consume_a_checkpoint(self):
-        linux = self.root / 'tasks'
-        path = linux / 'e6df149d' / 'sessions' / 'disposable.jsonl'
+    def session(self, root, count):
+        path = root / 'e6df149d' / 'sessions' / 'disposable.jsonl'
         path.parent.mkdir(parents=True)
-        path.write_bytes(HEADER + assistant(('call_1|fc_1', 'read')) + result('48e34f0e', 'call_1|fc_1', 'working tree clean'))
+        ids = [f'call_{i}|fc_{i}' for i in range(count)]
+        path.write_bytes(HEADER + assistant(*[(call, 'read') for call in ids])
+                         + b''.join(result(f'{i:08x}', call, 'working tree clean') for i, call in enumerate(ids)))
+        return path
 
-        def fail(_rows):
-            raise ConnectionError('transport was not available')
+    def test_review_2739_lost_acknowledgment_retries_exact_saved_metadata_even_without_the_source(self):
+        linux = self.root / 'tasks'
+        path = self.session(linux, 1)
+        attempts = []
 
-        with self.assertRaises(ConnectionError):
-            self.export(linux_sessions(linux), 'linux.json', send=fail)
-        self.assertFalse((self.root / 'linux.json').exists())
-        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 1)
-        self.assertEqual(self.export(linux_sessions(linux), 'linux.json'), 0)
+        def fail(spans, _key):
+            attempts.extend(spans)
+            raise ConnectionError('send did not return')
+
+        with self.assertRaisesRegex(DeliveryHeld, 'without confirming'):
+            self.linux_export(linux, send=fail)
+        checkpoint = self.root / 'linux.json'
+        state = json.loads(checkpoint.read_text())
+        self.assertNotIn(str(path), state['offsets'])
+        self.assertIn('pending', state)
+        self.assertEqual(state['pending']['rows'][0]['span'], attempts[0])
+        path.unlink()
+        self.assertEqual(self.linux_export(linux), 1)
+        self.assertEqual(self.delivered, attempts)
+        self.assertNotIn('pending', json.loads(checkpoint.read_text()))
+        self.assertEqual(self.linux_export(linux), 0)
+
+    def test_review_2739_mac_relay_returns_a_count_not_the_receivers_error_text(self):
+        reply = b'{"partialSuccess":{"rejectedSpans":"1","errorMessage":"Invalid field from private@example.invalid"}}'
+        self.assertEqual(json.loads(receipt_for_relay(reply, 2)), {'partialSuccess': {'rejectedSpans': 1}})
+        self.assertEqual(receipt_for_relay(b'{"notAnOtlpReceipt":true}', 2), b'')
+
+    def test_review_2739_mac_helper_exit_does_not_acknowledge_otlp(self):
+        root = self.root / 'crewmates'
+        path = self.session(root, 1)
+        with sqlite3.connect(':memory:') as db:
+            self.addCleanup(db.close)
+            db.executescript('CREATE TABLE tasks (id TEXT, key TEXT); CREATE TABLE task_sessions (task_id TEXT, file TEXT);')
+            db.execute('INSERT INTO task_sessions VALUES (?, ?)', ('e6df149d', str(path)))
+            with self.assertRaisesRegex(DeliveryHeld, 'no readable OTLP acknowledgment'):
+                self.mac_export(db, root, send=lambda rows: None)
+            with self.assertRaisesRegex(DeliveryHeld, 'needs reconciliation'):
+                self.mac_export(db, root)
+        self.assertEqual(self.delivered, [])
+
+    def test_review_2739_partial_ack_preserves_accepted_batches_and_retries_only_verified_missing(self):
+        linux = self.root / 'tasks'
+        path = self.session(linux, 102)
+        submissions = []
+        receipts = [b'{}', b'{"partialSuccess":{"rejectedSpans":"1","errorMessage":"not returned to logs"}}']
+
+        def send(spans, _key):
+            submissions.append(spans)
+            return receipts.pop(0)
+
+        with self.assertRaisesRegex(DeliveryHeld, 'rejected 1 of 2 spans'):
+            self.linux_export(linux, send=send)
+        self.assertEqual(list(map(len, submissions)), [100, 2])
+        checkpoint = self.root / 'linux.json'
+        state = json.loads(checkpoint.read_text())
+        self.assertNotIn(str(path), state['offsets'])
+        self.assertEqual(len(state['delivered']['e6df149d']), 100)
+        self.assertEqual(len(state['pending']['rows']), 2)
+        with self.assertRaisesRegex(DeliveryHeld, 'needs reconciliation'):
+            self.linux_export(linux, send=send)
+        self.assertEqual(len(submissions), 2)
+        accepted, missing = submissions[1]
+        reconcile_pending(checkpoint, [[accepted['traceId'], accepted['spanId']]])
+        self.assertEqual(self.linux_export(linux), 1)
+        self.assertEqual(self.delivered, [missing])
+        self.assertEqual(self.linux_export(linux), 0)
