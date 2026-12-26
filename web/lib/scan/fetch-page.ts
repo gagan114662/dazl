@@ -246,7 +246,7 @@ function linkedPosting(html:string, origin:URL):string|null {
   if(!ref)continue
   const u=new URL(value)
   if(value!==u.origin+u.pathname||u.pathname.includes('//')||u.pathname.endsWith('/'))continue
-  const record=atsRecordUrl(ref)
+  const record=`${ref.kind}:${ref.org}:${ref.id}`
   if(id&&id!==record)return null
   id=record
   if(/\/(?:apply|application)$/.test(u.pathname))form=true

@@ -2,7 +2,9 @@
 // public API record is the proof page's own data (no third party), so it counts; nothing else may be guessed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { atsDate, atsPosting } from '../lib/discover/ats-dates.ts'
+import { atsDate, atsListDate, atsPosting, embeddedAtsPosting } from '../lib/discover/ats-dates.ts'
+import { checkLead } from '../lib/discover/check.ts'
+import { buyerNavigationLinks } from '../lib/scan/fetch-page.ts'
 
 const NOW = new Date('2026-11-26T12:00:00Z')
 type Reply = { status?: number; body: unknown } | 'throw'
@@ -228,3 +230,41 @@ test('DATES parity: both readers name the same day, and neither falls back to up
   }
 })
 
+
+test('#2738 the evidence verifier dates the exact posting on a spaced Ashby board', async () => {
+  const root = 'https://jobs.ashbyhq.com/Acme%20%20Studio'
+  const id = '0a1b2c3d-4e5f-6789-abcd-ef0123456789'
+  const posting = root + '/' + id
+  const api = 'https://api.ashbyhq.com/posting-api/job-board/Acme%20%20Studio'
+  const exact = { isListed: true, jobUrl: posting.replace('%20%20', '  '), publishedAt: '2026-11-22T01:00:00Z', title: 'Sales Development Representative' }
+  const other = { ...exact, id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', publishedAt: '2026-11-25T01:00:00Z' }
+  const { f, seen } = stub({ [api]: { body: { jobs: [other, exact] } } })
+  const expected = { date: '2026-11-22', sourceUrl: api, platform: 'ashby' }
+  assert.deepEqual(await atsDate(posting, f, NOW), expected)
+  assert.deepEqual(await atsListDate(root, posting, f, NOW), expected)
+  assert.deepEqual(seen, [api, api])
+  const title = exact.title
+  const signal = 'Acme Studio is hiring a Sales Development Representative.'
+  const checked = await checkLead({ company: 'Acme Studio', domain: null, signal, signal_date: null, evidence_url: posting,
+    evidence_quote: signal, person: null, title: null, person_source_url: null, linkedin_url: null, email: null,
+    email_source_url: null, confidence: 'medium', why: 'The posting shows an expanding sales team.' },
+    [{ url: posting, title, text: signal, page_age: null }], f, 300, NOW)
+  assert.equal(checked.date, expected.date)
+  assert.equal(checked.date_proof, 'ats_structured')
+  const unlisted = stub({ [api]: { body: { jobs: [other, { ...exact, isListed: false }] } } })
+  assert.equal(await atsDate(posting, unlisted.f, NOW), null)
+  assert.equal(await atsListDate(root, posting, unlisted.f, NOW), null)
+})
+
+test('#2738 two Ashby jobs on one spaced board are distinct embeds and navigation targets', () => {
+  const board = 'https://jobs.ashbyhq.com/Acme%20Studio/'
+  const a = board + '11111111-2222-4333-8444-555555555555'
+  const b = board + '22222222-2222-4333-8444-555555555555'
+  const listing = 'https://jobs.example/jobs/sales-role'
+  const anchors = (form: string) => `<a href="${a}">Job description</a><a href="${form}/application">Apply</a>`
+  assert.deepEqual(buyerNavigationLinks(anchors(a), listing), [a])
+  assert.deepEqual(buyerNavigationLinks(anchors(b), listing), [])
+  const frames = (second: string) => `<iframe src="${a}"></iframe><iframe src="${second}"></iframe>`
+  assert.equal(embeddedAtsPosting(frames(a + '/application'))?.platform, 'ashby')
+  assert.equal(embeddedAtsPosting(frames(b)), null)
+})

@@ -120,20 +120,26 @@ const BOARD: Record<AtsKind, string> = { ashby: 'Ashby', greenhouse: 'Greenhouse
 // company: the employer's name as the board's record states it (#1126: Greenhouse company_name; the Ashby job-board and
 // Lever postings APIs state none, checked against the live APIs 2026-11-13), '' when not stated. org is the board slug.
 export interface AtsRecord { title: string; location: string; header: string; posted: string | null; description: string; html: boolean; board: string; org: string; company: string }
+
+export function listedAshbyPosting(body: unknown, r: AtsPostingRef): Record<string, unknown> | 'missing' | null {
+  if (!isObj(body) || !Array.isArray(body.jobs)) return null
+  // Only an ID-absent record can fall back to the exact posting URL.
+  const jobs = body.jobs.filter(isObj)
+  const job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
+    if ((j.id != null && j.id !== '') || typeof j.jobUrl !== 'string') return false
+    const ref = atsPostingRef(j.jobUrl)
+    return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
+  })
+  return !job || job.isListed === false ? 'missing' : job
+}
+
 // 'missing': an Ashby board that answered but does not list this posting (closed or unlisted).
 export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing' | null {
   let job: Record<string, unknown> | null = null
   if (r.kind === 'ashby') {
-    if (!isObj(body) || !Array.isArray(body.jobs)) return null
-    // A URL can identify an entry only if its own ID is missing. Require
-    // the whole public posting on this board, never just an ID suffix.
-    const jobs = body.jobs.filter(isObj)
-    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
-      if (j.id != null && j.id !== '') return false
-      const ref = atsPostingRef(str(j.jobUrl))
-      return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
-    }) ?? null
-    if (!job || job.isListed === false) return 'missing'
+    const listed = listedAshbyPosting(body, r)
+    if (listed === 'missing' || listed === null) return listed
+    job = listed
     // listed only when the board says so (true), as the job-board source reads it; any other value proves nothing
     if (job.isListed !== true) return null
   } else if (isObj(body)) job = body

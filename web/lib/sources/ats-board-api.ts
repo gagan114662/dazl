@@ -66,7 +66,7 @@ export function boardRoles(b: Board, body: unknown): Role[] | null {
       if (!isRecord(j) || j.isListed === false) continue
       const addr = (a: unknown) => (isRecord(a) && isRecord(a.postalAddress) ? [str(a.postalAddress.addressLocality), str(a.postalAddress.addressRegion)].filter(Boolean).join(', ') : '')
       const locs = [str(j.location), addr(j.address), ...(Array.isArray(j.secondaryLocations) ? j.secondaryLocations.flatMap(s => (isRecord(s) ? [str(s.location), addr(s.address)] : [])) : [])].filter(Boolean)
-      const posted = isoDay(j.publishedAt), url = str(j.jobUrl)
+      const posted = isoDay(j.publishedAt), url = typeof j.jobUrl === 'string' ? j.jobUrl.trim() : ''
       if (posted && /^https:\/\/jobs\.ashbyhq\.com\//.test(url)) out.push({ title: str(j.title), location: [...new Set(locs)].join('; '), posted, url, company: null })
     }
   }
