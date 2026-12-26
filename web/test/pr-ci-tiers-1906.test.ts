@@ -180,10 +180,11 @@ for (const name of ['release-gate', 'release-preflight']) {
 // A job that is green without doing its work let 35 breakages onto main. This reads every workflow, so a new one is covered too.
 test('no job defers its work on a pull request that is ready for review', () => {
   const dir = new URL('../../.github/workflows/', import.meta.url)
-  const ready = "github.event.pull_request.draft == false"
+  // Full work must name the ready state; a cheap step meant for drafts must name the draft state. A label alone decides neither.
+  const names = /github\.event\.pull_request\.draft == (?:false|true && )/
   for (const file of readdirSync(dir).filter(name => name.endsWith('.yml'))) {
     const workflow = load(readFileSync(new URL(file, dir), 'utf8')) as Workflow
-    const conditions = [...Object.values(workflow.env ?? {}), ...Object.values(workflow.jobs).flatMap(job => [job.if, ...Object.values(job.env ?? {})])]
-    for (const condition of conditions) if (String(condition).includes("'ready-to-merge')")) assert.ok(String(condition).includes(ready), `${file}: ${condition}`)
+    const conditions = [...Object.values(workflow.env ?? {}), ...Object.values(workflow.jobs).flatMap(job => [job.if, ...Object.values(job.env ?? {}), ...(job.steps ?? []).map(step => step.if)])]
+    for (const condition of conditions) if (String(condition).includes("'ready-to-merge')")) assert.match(String(condition), names, `${file}: ${condition}`)
   }
 })

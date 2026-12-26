@@ -13,6 +13,10 @@ on:
       manifest:
         description: 'Batch manifest path in the repo. Entries contain {issue, check}; set evidenceOnly: true for partial evidence that leaves the issue open.'
         required: true
+      redeploy:
+        description: 'Deploy even though this commit is already live (ops/prod/README.md: moving a hand-started process under systemd)'
+        type: boolean
+        default: false
       # GetFoolish/dazl-qa#49. The deploy asks the home page's bridge, after the switch, whether its searches reach the new release, and
       # rolls back when they do not. THE ESCAPE HATCH: when the bridge is down for a reason that has nothing to do with this deploy and the
       # app must still go out, choose warn: the deploy goes through and its log says the bridge check failed. Leave it on enforce otherwise.
@@ -49,6 +53,7 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ inputs.sha }}
           MANIFEST: ${{ inputs.manifest }}
+          REDEPLOY: ${{ inputs.redeploy }}
         run: node ops/release/ready.mjs
   deploy:
     needs: ready
