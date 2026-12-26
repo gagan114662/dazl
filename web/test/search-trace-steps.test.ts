@@ -8,6 +8,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
+import https from 'node:https'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +17,7 @@ import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type World
 import { publicDns } from './helpers/public-dns.ts'
 import type { Span, Trace } from '../lib/evals/trace.ts'
 import { otlpBody, trajectSpans, type OtlpSpan } from '../lib/evals/trajectdb.ts'
+import { fetchPageDetailed } from '../lib/scan/fetch-page.ts'
 
 publicDns()
 
@@ -57,6 +60,34 @@ async function captured(opts: Partial<WorldOptions> = {}, capture = true, parall
 }
 const ofKind = (t: Trace, kind: string) => t.spans.filter(s => s.kind === kind)
 const close = (a: number | null | undefined, b: number, why: string) => assert.ok(typeof a === 'number' && Math.abs(a - b) < 1e-9, `${why}: ${a} vs ${b}`)
+
+for (const [fault, start, reason, hops] of [
+  ['malformed input', 'https://[invalid', 'skipped_by_rule', 0],
+  ['malformed redirect', 'https://evidence.example/jobs', 'skipped_by_rule', 1],
+  ['connection reset', 'https://evidence.example/jobs', 'network', 1],
+] as const) {
+  test(`#2727 classifies ${fault} with one bounded reason`, async t => {
+    const request = t.mock.method(https, 'request', (_url: URL, _options: unknown, receive: (response: unknown) => void) => {
+      const req = new EventEmitter()
+      return Object.assign(req, {
+        destroy() {},
+        end() {
+          if (fault === 'connection reset') req.emit('error', Object.assign(new Error('connection reset'), { code: 'ECONNRESET' }))
+          else receive({ statusCode: 302, headers: { location: 'https://[invalid' }, resume() {} })
+        },
+      })
+    })
+    const reasons: string[] = []
+    const result = await fetchPageDetailed(start, async () => assert.fail('no render for a failed read'), undefined, {
+      allow: () => true,
+      blocked: () => assert.fail('this is not a blocked site'),
+      onFailure: code => reasons.push(code),
+    })
+    assert.deepEqual(result, { fail: 'error' })
+    assert.deepEqual(reasons, [reason])
+    assert.equal(request.mock.callCount(), hops)
+  })
+}
 
 test('the live search records every step: each web search, page read, model question and company research is a timed span', async () => {
   // Companies researched at once, as in production, each answer held a little so their questions overlap: every question

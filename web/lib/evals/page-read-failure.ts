@@ -22,5 +22,6 @@ export function pageTransportFailure(error: unknown, signal?: AbortSignal): Page
   if (error.name === 'TimeoutError' || error.message === 'timeout') return 'timeout'
   if (error.message === 'blocked_address') return 'skipped_by_rule'
   const code = (error as NodeJS.ErrnoException).code
+  if (code === 'ERR_INVALID_URL') return 'skipped_by_rule'
   return error instanceof TypeError || typeof code === 'string' || error.message === 'aborted' ? 'network' : 'other'
 }
