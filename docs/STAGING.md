@@ -130,7 +130,7 @@ Nothing in staging uses production data or keys: a fresh master key, test-mode S
    systemctl list-timers dazl-staging-prebuilt.timer
    ```
 
-## Sign in with Google (runbook, the first mate)
+## Sign in with Google (runbook: the owner creates the client, the first mate sets it)
 Staging can sign people in with Google through its **own** OAuth client, used for identity only. Gmail stays stubbed:
 the Gmail client is never configured on staging, and the app refuses sign-in on staging while it is.
 1. In Google Cloud, create a new OAuth client (Web application) for staging only. Its consent screen asks only for
@@ -172,7 +172,7 @@ No real site changes its stack on demand, so an adoption, a removal and an outag
 
 Code: `web/lib/scan/tech-fixture.ts`; tests `web/test/tech-fixture-769.test.ts`, `web/test/tech-fixture-route-769.test.ts`.
 
-## Stripe in test mode (runbook, the first mate)
+## Stripe in test mode (runbook: the owner provides the test keys, the first mate sets them)
 Staging takes test-mode Stripe only: `deploy.sh --check-env` refuses any `sk_live_` or `rk_live_` key, and staging never holds a live key. Set these four values in `/etc/dazl-staging/env`, all from the Stripe dashboard with **Test mode** switched on:
 
 | Variable | Value | Where it comes from |

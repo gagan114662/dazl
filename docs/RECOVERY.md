@@ -187,7 +187,7 @@ CI runs the whole path on synthetic data on every PR (`release-gate.yml`, step "
 
 Everything above is proved on synthetic data in CI. What closes #360 is this, run by the first mate, with the reports attached to the issue. No production data leaves the host unencrypted, and sending is never enabled on the replacement.
 
-**A. On the production host, as root** (after install steps 1 to 6 with the R2 destination):
+**A. On the production host, as root** (after install steps 1 to 6 with the destination in [`ops/backup/README.md`](../ops/backup/README.md)):
 
 ```bash
 systemctl start dazl-backup.service dazl-config-backup.service dazl-backup-check.service
@@ -217,7 +217,7 @@ node --experimental-strip-types scripts/backup/replacement-drill.mts --mode keys
 **D. Replacement host** (a temporary instance, no DNS, no inbound 80/443 from the internet; stopwatch the manual steps):
 
 ```bash
-# provision (stopwatch: P s), then install Node 22, age, rclone, git; the R2 rclone remote (read-only token is enough)
+# provision (stopwatch: P s), then install Node 22, age, rclone, git; a read-only rclone remote for that destination
 git clone https://github.com/gagan114662/dazl && cd dazl && git checkout <release sha> && cd web && npm ci && npm run build   # stopwatch: I s
 node --experimental-strip-types scripts/backup/replacement-drill.mts --offhost rclone:r2:dazl-backups \
   --identity ~/keys/data-identity.txt --config-identity ~/keys/config-identity.txt --key-file ~/keys/master.key \
@@ -266,7 +266,7 @@ Each step's time is recorded in the report to measure the RTO.
 | An alert destination for stale or failed backups (`OPS_ALERT_WEBHOOK_URL`, for example a free Slack incoming webhook) | owner | free |
 | A first isolated drill on the host, then a replacement-host drill, each report attached to #360 | the first mate (the owner approves the replacement instance's cost first) | free on the existing host; a temporary replacement instance costs its hourly price for the hours it runs |
 
-**Off-host destination.** Decision (Hermes, under delegation, 2026-11-03): Cloudflare R2 through rclone (`OFFHOST_DEST=rclone:r2:dazl-backups`), on the free tier (10 GB-month, no egress fees: the database with this retention stays far below it, so no spend). The first mate creates the bucket and a bucket-scoped token on the dazl Cloudflare account; if that account is not available, the owner approves the next choice, a new account: Backblaze B2's free 10 GB, then S3 (paid). Nothing below is set up.
+**Off-host destination.** Decision (Hermes, under delegation, 2026-11-03): Cloudflare R2 through rclone (`OFFHOST_DEST=rclone:r2:dazl-backups`), on the free tier (10 GB-month, no egress fees: the database with this retention stays far below it, so no spend). Nothing below is set up.
 The owner's 2026-11-23 S3 choice ([`ops/backup/README.md`](../ops/backup/README.md)) replaces this decision, so the first mate does not set up R2; the `r2:` commands in the live drill show the shape of a check, not a destination to create.
 
 **Off-host options.** List prices change, so check before choosing.
