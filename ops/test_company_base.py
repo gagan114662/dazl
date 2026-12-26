@@ -105,6 +105,16 @@ class Categories(unittest.TestCase):
 
 
 class Questions(unittest.TestCase):
+    def test_primary_category_exclusions_are_validated_separately(self):
+        known = base.tree_names(TREE)
+        default = base.clean_spec(question(), known)
+        filtered = base.clean_spec(question(exclude_categories=['property_management'], exclude_primary_categories=['caterer', 'hotel', 'made_up']), known)
+        self.assertNotIn('exclude_primary_categories', default)
+        self.assertEqual(filtered['exclude_categories'], ['property_management'])
+        self.assertEqual(filtered['exclude_primary_categories'], ['caterer'])
+        with self.assertRaisesRegex(base.Unusable, 'invalid_exclude_primary_categories'):
+            base.clean_spec(question(exclude_primary_categories='caterer'), known)
+
     def test_a_question_is_checked_and_unknown_kinds_are_refused(self):
         known = base.tree_names(TREE)
         self.assertEqual(base.clean_spec(question(categories=['hotel', 'made_up']), known)['categories'], ['hotel'])
@@ -118,6 +128,49 @@ class Questions(unittest.TestCase):
         for bad in ('javascript:alert(1)', 'ftp://a.example', 'https://u:p@a.example', 'none', None):
             self.assertEqual(base.site_of(bad), (None, None))
         self.assertIsNone(base.listed_email('see website'))
+
+
+class CategoryMembership(unittest.TestCase):
+    def test_the_deepest_selected_primary_category_decides_across_real_paths(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest('needs duckdb')
+        rows = [
+            place('1', 'Rejected alternate path', kinds=['other_parent', 'rejected']),
+            place('2', 'Explicitly retained child', kinds=['other_parent', 'rejected', 'kept_child']),
+            place('3', 'Retained sibling', kinds=['other_parent', 'sibling'], also=['rejected']),
+            place('4', 'Rejected common path', kinds=['common_parent', 'rejected']),
+            place('5', 'Rival alternate', kinds=['other_parent', 'sibling'], also=['rival']),
+        ]
+        with duckdb.connect() as c:
+            # Rectangular scope has no geography calls. A non-null shape would fail this fixture.
+            c.execute("create macro ST_GeomFromGeoJSON(s) as s; create macro ST_Point(x, y) as [x,y]; create macro ST_Contains(s,p) as error('unexpected shape')")
+            columns = ', '.join(f'unnest(${n + 1})::{t} as {k}' for n, (k, t) in enumerate(zip(COLUMNS, TYPES)))
+            c.execute(f'create table places as select {columns}', [[r[k] for r in rows] for k in COLUMNS])
+            spec = base.clean_spec(question(categories=['other_parent', 'common_parent', 'kept_child'],
+                exclude_primary_categories=['rejected'], exclude_categories=['rival'], primary_category_precedence=True),
+                {'other_parent', 'common_parent', 'kept_child', 'rejected', 'rival'})
+            self.assertTrue(spec['primary_category_precedence'])
+            self.assertEqual(base.read_places(c, 'places', spec), 2)
+            self.assertEqual(c.execute('select id from listing order by id').fetchall(), [('2',), ('3',)])
+            c.execute('drop table listing')
+            del spec['primary_category_precedence']
+            self.assertEqual(base.read_places(c, 'places', spec), 1)
+            self.assertEqual(c.execute('select id from listing').fetchall(), [('3',)])
+
+    def test_a_selected_parent_matches_a_pruned_primary_category_but_not_an_alternate(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest('needs duckdb')
+        path = ['travel_and_transportation', 'hotel', 'rare_inn']
+        row = place('1', 'A Small Inn', category='rare_inn', kinds=path, also=['property_management'])
+        with duckdb.connect() as c:
+            columns = ', '.join(f'${n + 1}::{t} as {k}' for n, (k, t) in enumerate(zip(COLUMNS, TYPES)))
+            c.execute(f'create table listing as select 1 as i, {columns}', [row[k] for k in COLUMNS])
+            base.arrange(c, question(categories=['hotel', 'property_management']), lambda: None)
+            self.assertEqual(c.execute('select category, matched_categories from final').fetchall(), [('rare_inn', ['hotel'])])
 
 
 @unittest.skipUnless(HAS_DUCKDB, 'needs duckdb with its spatial extension installed')
@@ -285,6 +338,16 @@ class Service(unittest.IsolatedAsyncioTestCase):
 
 
 class Store(unittest.IsolatedAsyncioTestCase):
+    async def test_the_category_response_advertises_primary_path_exclusions(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'categories.json').write_text(json.dumps({'release': RELEASE, 'tree': TREE}))
+            async with TestClient(TestServer(base.app(base.Base(folder)))) as client:
+                response = await client.get('/companies/categories')
+                self.assertEqual(response.status, 200)
+                self.assertIs((await response.json())['primary_category_exclusions'], True)
+                self.assertIs((await response.json())['primary_category_precedence'], True)
+
     async def test_a_lists_rows_carry_the_contacts_their_own_cached_pages_publish_and_nothing_else(self):
         # #2550: a search's list rows and its download carry the contacts the company's own pages print, from the page cache the
         # search's page reading fills (raw HTML per page, keyed by company and address); never an address on another firm's domain.
@@ -482,6 +545,14 @@ class Store(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(HAS_DUCKDB, 'needs duckdb with its spatial extension installed')
 class RealQuery(unittest.TestCase):
+    def test_classifier_exclusions_only_use_primary_paths_but_rivals_use_alternates_too(self):
+        parent = 'services_and_business'
+        rows = [place('rejected', 'Rejected Primary', category='caterer', kinds=[parent, 'caterer']),
+                place('kept', 'Retained Primary', category='property_management', kinds=[parent, 'property_management'], also=['caterer']),
+                place('rival', 'Seller Rival', category='property_management', kinds=[parent, 'property_management'], also=['hotel'])]
+        _, got = built(rows, categories=[parent], exclude_primary_categories=['caterer'], exclude_categories=['hotel'])
+        self.assertEqual(sorted(got), ['kept'])
+
     def test_only_open_businesses_of_the_kind_inside_the_boundary_are_read(self):
         rows = [place('in', 'In', x=4, y=5), place('corner', 'Corner', x=9.5, y=9.5), place('outside', 'Outside', x=12, y=5), place('abroad', 'Abroad', country='FR'),
                 place('no_country', 'No Country', x=4, y=4, country=None), place('closed', 'Closed', status='permanently_closed'),
