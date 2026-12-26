@@ -25,8 +25,16 @@ export function atsPostingRef(raw: string): AtsPostingRef | null {
   let u: URL
   try { u = new URL(raw) } catch { return null }
   if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null
-  const host = u.hostname.toLowerCase(), parts = u.pathname.split('/').filter(Boolean)
-  if (host === 'jobs.ashbyhq.com' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'application')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'ashby', org: parts[0], id: parts[1].toLowerCase() }
+  const host = u.hostname.toLowerCase()
+  if (host === 'jobs.ashbyhq.com') {
+    const path = /^\/([^/]+)\/([^/]+)(?:\/application)?\/?$/.exec(u.pathname)
+    if (!path || !UUID.test(path[2])) return null
+    // Only the space escape extends the board grammar; decoding other escapes could change the path or its identity.
+    const org = path[1].replaceAll('%20', ' ')
+    if (!/^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$/.test(org) || org.endsWith(' ')) return null
+    return { kind: 'ashby', org, id: path[2].toLowerCase() }
+  }
+  const parts = u.pathname.split('/').filter(Boolean)
   if (/^(?:boards|job-boards)\.greenhouse\.io$/.test(host) && parts.length === 3 && parts[1] === 'jobs' && TOKEN.test(parts[0]) && /^\d{1,15}$/.test(parts[2])) return { kind: 'greenhouse', org: parts[0], id: parts[2] }
   if (host === 'jobs.lever.co' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'apply')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'lever', org: parts[0], id: parts[1].toLowerCase() }
   return null
@@ -55,7 +63,7 @@ export function atsPublisherRef(raw: string): Pick<AtsPostingRef, 'kind' | 'org'
 // The board's public API URL for the record (the hosts lib/legal/policy.ts lists as public sources). Ashby has no
 // single-posting endpoint: its board endpoint lists the postings and the record is picked by id.
 export function atsRecordUrl(r: AtsPostingRef): string {
-  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${r.org}`
+  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(r.org)}`
   if (r.kind === 'greenhouse') return `https://boards-api.greenhouse.io/v1/boards/${r.org}/jobs/${r.id}`
   return `https://api.lever.co/v0/postings/${r.org}/${r.id}?mode=json`
 }
