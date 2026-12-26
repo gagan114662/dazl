@@ -130,6 +130,21 @@ class Questions(unittest.TestCase):
         self.assertIsNone(base.listed_email('see website'))
 
 
+class CategoryMembership(unittest.TestCase):
+    def test_a_selected_parent_matches_a_pruned_primary_category_but_not_an_alternate(self):
+        try:
+            import duckdb
+        except ImportError:
+            self.skipTest('needs duckdb')
+        path = ['travel_and_transportation', 'hotel', 'rare_inn']
+        row = place('1', 'A Small Inn', category='rare_inn', kinds=path, also=['property_management'])
+        with duckdb.connect() as c:
+            columns = ', '.join(f'${n + 1}::{t} as {k}' for n, (k, t) in enumerate(zip(COLUMNS, TYPES)))
+            c.execute(f'create table listing as select 1 as i, {columns}', [row[k] for k in COLUMNS])
+            base.arrange(c, question(categories=['hotel', 'property_management']), lambda: None)
+            self.assertEqual(c.execute('select category, matched_categories from final').fetchall(), [('rare_inn', ['hotel'])])
+
+
 @unittest.skipUnless(HAS_DUCKDB, 'needs duckdb with its spatial extension installed')
 class Lists(unittest.TestCase):
     def test_one_company_is_one_row_and_a_shared_site_joins_nobody(self):

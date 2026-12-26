@@ -9,7 +9,7 @@ import type { SearchMarket } from '../scan/search-market.ts'
 import { resolvePlace } from './free-buyer-lanes.ts'
 
 export interface CompanyList { id: string; release: string; total: number; kept: number; with_website: number; with_email: number; more?: boolean; places: string[]; kinds: string[] }
-export interface ListedCompany { id: string; name: string; category: string | null; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; site: SiteContacts | null; team: TeamOnSite | null }
+export interface ListedCompany { id: string; name: string; category: string | null; matched_categories?: string[]; website: string | null; own_site: boolean; listed_email: string | null; listed_phone: string | null; address: string | null; city: string | null; region: string | null; country: string | null; locations: number; sources: string[]; site: SiteContacts | null; team: TeamOnSite | null }
 /** #2550: what the company's own website publishes, as read from its cached pages by ops/company_base.py; each with the page it is
  * on. An email is one at the company's own domain, never one guessed from a name. null: none of its pages has been read. */
 export interface SiteContacts { emails: { address: string; page: string }[]; phones: { number: string; page: string }[]; read: string }
@@ -81,7 +81,8 @@ function listed(v: unknown): ListedCompany[] {
     let website = text(r.website, 500)
     try { if (!website || !/^https?:$/.test(new URL(website).protocol)) website = null } catch { website = null }
     const own_site = r.own_site === true && !!accountHost(website)
-    return [{ id, name, category: text(r.category, 80), website, own_site, listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), site: siteContacts(r.site, own_site ? accountHost(website) : null), team: teamOnSite(r.team) }]
+    const matched = texts(r.matched_categories, 60, 80)
+    return [{ id, name, category: text(r.category, 80), ...(matched.length ? { matched_categories: matched } : {}), website, own_site, listed_email: text(r.listed_email, 254), listed_phone: text(r.listed_phone, 40), address: text(r.address, 200), city: text(r.city, 100), region: text(r.region, 100), country: text(r.country, 2), locations: count(r.locations) ?? 1, sources: texts(r.sources, 12, 60), site: siteContacts(r.site, own_site ? accountHost(website) : null), team: teamOnSite(r.team) }]
   })
 }
 
@@ -195,13 +196,13 @@ function kindPath(kind: string | null, parents: Map<string, string>): string[] {
 
 /**
  * Sample each chosen kind as the directory matches it, including businesses under its descendants. A business can count for both
- * a chosen parent and a chosen child. A kind with no sample is left out.
+ * a chosen parent and a chosen child. Older lists use the advertised tree, which may omit uncommon kinds.
  */
 export function kindSamples(rows: ListedCompany[], kinds: string[], tree: string): { kind: string; businesses: ListedCompany[] }[] {
   const parents = kindParents(tree)
   const under = new Map(kinds.map(kind => [kind, [] as ListedCompany[]]))
   for (const row of rows) {
-    for (const kind of kindPath(row.category, parents)) {
+    for (const kind of row.matched_categories ?? kindPath(row.category, parents)) {
       const sample = under.get(kind)
       if (sample && sample.length < KIND_SAMPLE) sample.push(row)
     }
@@ -280,6 +281,7 @@ export async function findCompanies(input: CompanySearch, deps: { ask: (prompt: 
     if (deps.signal?.aborted || companyListSpendStop(error)) throw error
     return null
   }) : null
+  deps.signal?.throwIfAborted()
   const kept = checkedKinds(answer, samples)
   if (samples.length && !kept) console.warn(JSON.stringify({ type: 'company_kinds_unchecked', job_id: deps.jobId }))
   if (kept) {

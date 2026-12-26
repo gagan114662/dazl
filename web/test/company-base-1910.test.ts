@@ -148,6 +148,12 @@ test('a check that fails or answers what is not a choice leaves the list as chos
   }
   const stop = new AbortController()
   await assert.rejects(findChecked([chosenLive, () => { stop.abort(); throw new Error('search_stopped') }], { signal: stop.signal }), /search_stopped/)
+  const duringAnswer = new AbortController()
+  const reason = new Error('cancelled_while_settling_answer')
+  await assert.rejects(findChecked([chosenLive, () => {
+    duringAnswer.abort(reason)
+    return chosenLive
+  }], { signal: duringAnswer.signal }), error => error === reason)
 })
 
 test('a directory classifier cannot treat a spend stop as an optional failure (#2672)', async () => {
@@ -195,6 +201,15 @@ test('a refused directory kind cannot return through a retained parent (#2672)',
 test('a business filed under a kind below a chosen one is checked as one of the chosen kind (#2672)', () => {
   const rows = [business('general_dentistry', 1), business('dental_clinic', 2), business('it_consultant', 3), business('not_in_the_tree', 4)]
   assert.deepEqual(kindSamples(rows, ['dental_clinic', 'software_development'], SAAS_TREE).map(s => [s.kind, s.businesses.map(b => b.id)]), [['dental_clinic', ['general_dentistry-1', 'dental_clinic-2']]])
+})
+
+test('a parent kind is sampled even when the host pruned its child from the prompt tree (#2672)', () => {
+  const parent = 'technical_service'
+  const pruned = { ...business('rare_kind', 1), matched_categories: [parent] }
+  const unrelated = { ...business('other_rare_kind', 2), matched_categories: ['other_parent'] }
+  const rows = [pruned, unrelated, business(parent, 3)]
+  assert.deepEqual(kindSamples(rows, [parent], 'services_and_business(technical_service)').map(s => [s.kind, s.businesses.map(b => b.id)]),
+    [[parent, [pruned.id, rows[2].id]]])
 })
 
 test('the check fits the gateway with the most kinds and the longest names a list can give (#2672)', () => {

@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 BUCKET = 'overturemaps-us-west-2'
-VERSION = 3  # raised when the same question would give another list: old files are then not reused (3: no more 100,000 cap)
+VERSION = 4  # raised when the same question would give another list (4: matching primary categories per row)
 # Measured on the release of 2026-12-16 (docs/COMPANY-BASE.md has the samples). Overture's score is only "does this place exist".
 CONFIDENCE = 0.6
 MAX_PAGE = 400
@@ -305,14 +305,15 @@ def arrange(c, spec, room):
     c.execute("""create table final as select row_number() over (order by named_site desc, own_site desc, email is not null desc,
           coalesce(list_min(list_transform(list_filter(kinds, lambda k_: list_contains($kinds, k_)), lambda k_: list_position($kinds, k_))), len($kinds) + 1),
           confidence desc, id) as pos,
-        id, name, category, website, own_site, email as listed_email, phone as listed_phone, address, city, region, country, locations,
+        id, name, category, list_filter(kinds, lambda k_: list_contains($kinds, k_)) as matched_categories,
+        website, own_site, email as listed_email, phone as listed_phone, address, city, region, country, locations,
         rounded.shown as confidence,
         case when len(list_filter(sources, lambda s_: s_ <> 'Overture')) > 0 then list_filter(sources, lambda s_: s_ <> 'Overture') else sources end as sources
       from kept join rounded using (confidence)""", {'kinds': spec['categories']})
     c.execute('drop table kept; drop table rounded')
 
 
-SHOWN = ('id', 'name', 'category', 'website', 'own_site', 'listed_email', 'listed_phone', 'address', 'city', 'region', 'country', 'locations',
+SHOWN = ('id', 'name', 'category', 'matched_categories', 'website', 'own_site', 'listed_email', 'listed_phone', 'address', 'city', 'region', 'country', 'locations',
          'confidence', 'sources')
 
 
