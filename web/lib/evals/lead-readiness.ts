@@ -12,6 +12,7 @@ import {
 import { uncheckableCause } from '../lead-state.ts'
 import { hasDiscoveryEventDate } from '../discover/timing.ts'
 import { mailboxReadiness } from '../outreach/contact-route.ts'
+import type { ReadinessReason } from './readiness-reasons.ts'
 
 // The best way the lead can be reached, best first: the named person's own address (unless its mailbox refuses mail), an address
 // worked out from the company's format (never verified), the person's LinkedIn profile, a phone number a page printed for the
@@ -38,7 +39,7 @@ export function readinessOf(lead: DiscoverStateLead, state: DiscoverState = disc
 }
 
 // Why a lead is not Ready, as one code, in the order the card's own rules hold it (lib/discover/card.ts stateWith, discoverNotReady).
-function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, route: Route, mailbox: ReturnType<typeof mailboxReadiness> | null, now: Date): string {
+function notReadyCode(lead: DiscoverStateLead, state: DiscoverState, route: Route, mailbox: ReturnType<typeof mailboxReadiness> | null, now: Date): ReadinessReason {
   if (state === 'rejected') return 'rejected'
   if (state === 'review') return 'needs_review'
   if (state === 'ready_request') return 'public_post_reply'
