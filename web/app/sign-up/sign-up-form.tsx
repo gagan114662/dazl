@@ -10,8 +10,8 @@ const errorClass = 'text-dazl-alert text-sm font-medium mb-4 bg-red-50 border bo
 function AuthFrame({ children }: { children: ReactNode }) {
   return (
     <main id="main" className="auth-shell min-h-screen flex items-center justify-center bg-dazl-canvas px-4 py-10">
-      <div className="w-full max-w-md py-4 sm:py-6">
-        <Link href="/" className="dazl-wordmark mb-3 inline-flex min-h-11 items-center">dazl<span aria-hidden="true">✳</span></Link>
+      <div className="w-full max-w-md sm:py-6">
+        <Link href="/" className="dazl-wordmark mb-2 inline-flex min-h-11 items-center sm:mb-3">dazl<span aria-hidden="true">✳</span></Link>
         {children}
       </div>
     </main>
@@ -84,9 +84,9 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
 
   return (
     <AuthFrame>
-      <div className="card p-5 sm:p-8">
+      <div className="card p-4 sm:p-8">
         <h1 className="text-3xl leading-tight sm:text-4xl mb-2">Create your account</h1>
-        <p className="text-dazl-muted text-sm mb-3 sm:mb-4">
+        <p className="text-dazl-muted text-sm mb-1 sm:mb-4">
           A search is one run that looks for businesses that need what you sell. {trialRule ? 'No card needed.' : 'Free searches are unavailable right now.'}
         </p>
         <ClaimContextBanner business={claim.business} action="Create your account" />
@@ -97,13 +97,13 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
         {error && <p role="alert" className={errorClass}>{error}</p>}
         {/* action (#1116): before or without the script, the browser posts the form to the same route the script calls, which
             answers a native post with a redirect back here (?sent=1 / ?error=code). It used to post to this page and reload silently. */}
-        <form method="post" action="/api/auth/signup" onSubmit={handleSubmit} className="flex flex-col gap-1.5 sm:gap-2.5" data-testid="sign-up-form">
+        <form method="post" action="/api/auth/signup" onSubmit={handleSubmit} className="flex flex-col gap-1 sm:gap-2.5" data-testid="sign-up-form">
           {/* #2259: the page's signed stamp (lib/signup-stamp.ts), posted by both the scripted and the native submit. */}
           <input type="hidden" name="form_stamp" value={stamp} />
           {/* #1782: the short fields pair up on wider screens (name + company, email + password) and stack on
               phones, where a paired column is ~153px and too cramped; the password rules line stays under the
               password field. Phone spacing is tighter so the stacked card still fits the viewport. */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-2.5">
             <label className="flex flex-col gap-1 text-sm text-dazl-ink">Your name
             <input name="name" type="text" required placeholder="Your name" autoComplete="name"
               className="field" />
@@ -113,7 +113,7 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
               className="field" />
             </label>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-2.5">
             <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
             <input name="email" type="email" required placeholder="you@company.com" autoComplete="email"
               className="field" />

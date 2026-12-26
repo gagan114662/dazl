@@ -68,8 +68,9 @@ try {
     await page.getByRole('heading', { name: 'Plans and pricing' }).waitFor()
     const allowance = await page.getByTestId('pricing-allowance').innerText()
     assert.ok(allowance.trim() && !allowance.includes('Checking search limits'))
-    assert.equal(await page.getByRole('link', { name: 'Get started' }).getAttribute('href'), '/app')
-    await page.locator('summary').filter({ hasText: 'Will I be charged when beta ends?' }).click()
+    // #1601: review public pricing without starting checkout or routing new visitors through sign-in.
+    assert.equal(await page.getByRole('link', { name: 'Create a free account' }).getAttribute('href'), '/sign-up')
+    await page.locator('summary').filter({ hasText: 'Will I be charged automatically?' }).click()
     const pricing = await page.locator('main').innerText()
     assert.match(pricing, /at least 30 days' notice/)
     assert.doesNotMatch(pricing, /Upgrade to Pro|US\$49|Stripe test mode/)

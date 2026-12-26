@@ -77,7 +77,7 @@ export default function Pricing() {
           <h2 id="questions" className="mb-4 font-[family-name:var(--font-dazl-display)] text-3xl">Pricing questions</h2>
           {[
             ['Will I be charged automatically?', <p key="terms">{FREE_BETA_TERMS}</p>],
-            ['Why does a free search show a cost?', 'The amount shown estimates what Dazl pays for your free search. It isn’t a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately.'],
+            ['Why does a free search show a cost?', 'Dazl covers the provider cost of free searches. The app can show a recorded cost or a spending limit. Neither is a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately.'],
             ['Can I buy more searches?', <Suspense key="pro" fallback={null}><ProOffer compact /></Suspense>],
           ].map(([question, answer]) => (
             <details key={String(question)} className="group border-t border-dazl-line">
