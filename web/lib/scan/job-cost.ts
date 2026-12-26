@@ -4,7 +4,7 @@
 // A job row carries two spend columns over the same paid calls:
 //   - spend_cap_reserved_usd: the per-scan cap ledger (spend-cap.ts). Every paid provider transport (model completions,
 //     TinyFish, page renders, Apollo, PDL) reserves its worst case here before the request and settles it to the
-//     vendor-reported cost after; a call with no reported cost keeps its reservation ('kept'), a refused one adds nothing. It
+//     charge after, including zero for verified subscription answers. An unknown charge keeps the hold ('kept'). It
 //     is the running total of the per-call ledger, scan_spend_calls: the truth.
 //   - spend_reserved_usd: the run-budget guard (runner.ts jobGuard), which wraps the model calls (and a free trial's TinyFish
 //     charges at the trial's prices). It is a limit's running total, not a cost: a trial's guard never settles down from the

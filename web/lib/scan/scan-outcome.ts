@@ -278,17 +278,14 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
       case 'provider_rate_limited': if (j.provider_refusal === 'service') return LIMITED(j)
         return { kind: 'stopped', label: 'Stopped - the AI provider rate-limited a request', detail: `The provider refused a request because of its rate limit. dazl did not retry it by itself. ${failedNoCharge(j)} Nothing was concluded about whether leads exist.`, next: TRY_AGAIN }
       case 'provider_rejected': {
-        // #1932: a refusal the provider answered before running anything (no recorded spend on the caller's read)
-        // billed nothing, and the release gives the charge and the trial search back - the copy says so. When any
-        // spend was recorded, or the caller never read spend, a step ran first: the wording below says so, and that the
-        // person was not charged (failedNoCharge).
+        // #1932: before-start copy needs both no recorded spend and no answered discovery; a subscription answer may cost zero.
         const settledSpend = typeof j.settled_usd === 'number' && Number.isFinite(j.settled_usd) && j.settled_usd > 0
         // A 'kept' spend row is invisible to the counted steps above (it is neither still-reserved nor settled),
         // but it may have cost dazl - the job's own recorded cost (its reserve columns, zeroed by the release
         // when the refusal stands alone) is what tells it apart from a refusal that ran nothing.
         const jobCostCounted = typeof j.spend_usd === 'number' && Number.isFinite(j.spend_usd) && j.spend_usd > 0
         const spendRead = j.uncertain_usd !== undefined || j.settled_usd !== undefined || j.spend_rows !== undefined
-        if (spendRead && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
+        if (spendRead && !j.discovery_answered && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
           // GetFoolish/dazl-qa#48: what the person needs is the reason in plain words and what to do next, and that it cost them
           // nothing: no provider, charge or free-search wording. Which of the three texts depends on what they can do about it.
           return refusedOutcome(j)

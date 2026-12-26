@@ -292,8 +292,12 @@ export function guardProvider(p: Provider, gs: SpendGuard | SpendGuard[], count?
   return out
 }
 
+// This is local receipt provenance, not a flag accepted from a vendor's response body.
+const subscriptionCompletions = new WeakSet<DetailedCompletion>()
+export function markSubscriptionCompletion(d: DetailedCompletion): void { subscriptionCompletions.add(d) }
+
 async function settleCompletion(g: SpendGuard[], held: Reservation, d: DetailedCompletion): Promise<void> {
-  const cost = completionCost(d.model, d.usage)
+  const cost = subscriptionCompletions.has(d) ? { usd: 0 } : completionCost(d.model, d.usage)
   const record = async () => {
     if ('usd' in cost) { if (!held.settled) await settleAll(g, cost.usd - held.usd, cost.usd, held) }
     else if (cost.unknown === 'no_usage') { if (!held.settled) await settleAll(g, 0, null, held) } // the reservation stands; only its marker goes

@@ -3,7 +3,7 @@
 // the link cannot bill an API key. It is used only when the link's address, its token and the subscription switch are all set;
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
 import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
-import { SpendRefused } from './spend-guard.ts'
+import { markSubscriptionCompletion, SpendRefused } from './spend-guard.ts'
 import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
@@ -101,12 +101,14 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     await settlement
     throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain')
   }
-  if (hold) {
-    const settlement = hold.settle(subscription && cost !== null ? 0 : cost)
-    if (subscription && cost === null) hold.uncertain()
+  if (subscription && cost === null) {
+    const settlement = hold?.settle(null)
+    hold?.uncertain()
     await settlement
-    if (subscription && cost === null) throw new ProviderError('retry', 'subscription_link_usage_unknown', 'uncertain')
+    throw new ProviderError('retry', 'subscription_link_usage_unknown', 'uncertain')
   }
+  if (subscription && !codexAnswer) markSubscriptionCompletion(out)
+  await hold?.settle(subscription ? 0 : cost)
   return out
 }
 

@@ -23,8 +23,8 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //     together;
 //   - a refusal is recorded in the same transaction (a 'refused' call row with its reason, and the job's refusal
 //     count), then thrown as SpendRefused before any request;
-//   - after the call, settle moves the reservation to the vendor-reported cost (status 'settled'), once: a replayed
-//     settle changes nothing. A call that failed, or reported no usable cost, keeps its full worst case ('kept').
+//   - after the call, settle moves the reservation to the charge (status 'settled'), once. A verified subscription answer
+//     charges zero even when priced at list rates elsewhere. A failed or unreadable call keeps its worst case ('kept').
 //     A crash between reserve and settle leaves the row 'reserved' at its worst case, forever: never released.
 //
 // The cap: DAZL_SCAN_CAP_CAD (default CAD 5; hard ceiling CAD 187.50, a higher value is clamped to it, so no setting
@@ -38,8 +38,8 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //   - model completions: the prompt's UTF-8 bytes + INPUT_MARGIN_TOKENS as input tokens and the call's max_tokens as
 //     output, at the listed price of the REQUESTED model (SCAN_MODEL_PRICES_USD_PER_M below). Never the token
 //     counter's estimate. A model with no listed price is refused. dazl sends no cache_control, so no cache-write
-//     surcharge can apply (asserted by the paths test). After the call the reservation moves to the cost the vendor
-//     reported for the SERVED model; a served model with no price, or no usable usage, keeps the worst case;
+//     surcharge can apply (asserted by the paths test). The served model's price and usage estimate a metered charge;
+//     no usable price or usage keeps the worst case. Subscription transports verify whether that estimate is a charge;
 //   - TinyFish search / fetch: DAZL_SCAN_PRICE_TINYFISH_SEARCH_USD / _FETCH_USD (per search / per URL; else the
 //     trial's DAZL_TRIAL_TINYFISH_*_USD). Unset: USD 0, but only while dazl's own global daily caps
 //     (TINYFISH_GLOBAL_SEARCH_DAILY, TINYFISH_GLOBAL_FETCH_DAILY) stay inside TinyFish's documented free allowance

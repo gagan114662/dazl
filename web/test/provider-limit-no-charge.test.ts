@@ -19,9 +19,10 @@ const { outcomeInputs } = await import('../lib/scan/progress.ts')
 const limited = (extra: Record<string, unknown> = { retry_after_s: 1800 }) => Response.json({ error: 'provider_rate_limited', ...extra }, { status: 429 })
 const unproven = () => Response.json({ error: 'completion_unavailable' }, { status: 429 })
 
-async function search(onModel: (call: ModelCall) => Response | void) {
+async function search(onModel: (call: ModelCall) => Response | void, rejectHealthAfter?: string) {
   const previous = globalThis.fetch, w = world({ companies: 4, onModel })
-  globalThis.fetch = w.fetch as typeof fetch
+  globalThis.fetch = (input, init) => new URL(String(input)).pathname === '/health' && w.calls.some(call => call.kind === rejectHealthAfter)
+    ? Promise.resolve(new Response(null, { status: 403 })) : w.fetch(input, init)
   try {
     return await withEnv({ DAZL_HERMES_SEARCH: '1', DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: '1', SITECRAWL_ENABLED: '0' }, async () => {
       const scan = await scanOf(w)
@@ -94,6 +95,17 @@ test('#2124 and #2726: a proven limit after no-charge subscription steps still s
   const history = (await historyJobs(sqliteDb(scan.db), scan.job.user_id)).find(job => job.id === scan.id)
   assert.ok(history)
   assert.equal(scanOutcome(history).detail, outcome.detail)
+})
+
+test('#2726: a service rejection after zero-charge discovery uses interrupted copy in status and history', async () => {
+  const { scan, cost, report, outcome } = await search(() => undefined, 'buyer_candidates')
+  assert.equal(scan.row().error, 'provider_rejected')
+  assert.ok(report.discover.requests > 0)
+  assert.equal(cost, 0)
+  assert.equal(outcome.label, 'Stopped - the AI provider refused a request')
+  const history = (await historyJobs(sqliteDb(scan.db), scan.job.user_id)).find(job => job.id === scan.id)
+  assert.ok(history)
+  assert.equal(scanOutcome(history).label, outcome.label)
 })
 
 test('the other steps of a search free a proven refusal too, and stop the attempt', async () => {

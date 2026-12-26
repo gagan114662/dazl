@@ -199,7 +199,7 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
     ...(stop_room ? { stop_room } : {}),
     ...(provider_refusal ? { provider_refusal } : {}),
     ...(amount(retry_at) ? { retry_at } : {}),
-    ...(provider_refusal === 'service' && (discover?.requests ?? 0) > 0 ? { discovery_answered: true as const } : {}),
+    ...((discover?.requests ?? 0) > 0 ? { discovery_answered: true as const } : {}),
     // #1910: a search its spending limit ended before any company's check was finished did not come back empty: it stopped. Rewording is not the remedy.
     ...(searchedWithoutCandidates ? { empty_reason: rep.stop?.code === 'budget_stopped'
       ? 'The search reached its spending limit before it finished checking any company it had found. This does not show that no matching companies exist. A narrower request costs less to search.'

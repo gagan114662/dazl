@@ -14,8 +14,8 @@ const { runJob } = await import('../lib/scan/runner.ts')
 const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8901'), { code: 'ECONNREFUSED' }) })
 
 // The gateway dies while the question of `victim` is open, and answers /health again after `healthMisses` more refused probes
-// (Infinity: it never returns). Every model answer is on the operator's Codex plan, as in the other outage tests.
-async function run(victim: string, healthMisses: number, opts: Partial<WorldOptions> = {}) {
+// (Infinity: it never returns). The mixed route can answer on either subscription.
+async function run(victim: string, healthMisses: number, handover = false, opts: Partial<WorldOptions> = {}) {
   const previous = globalThis.fetch
   let down = false, misses = 0, killed = 0
   const w = world({ companies: 4, ...opts, onModel: call => {
@@ -26,12 +26,12 @@ async function run(victim: string, healthMisses: number, opts: Partial<WorldOpti
     if (u.pathname === '/health') {
       if (down && misses++ >= healthMisses) down = false
       if (down) throw refused()
-      return Response.json({ ...CONTRACT, codex_test: true })
+      return Response.json({ ...CONTRACT, codex_test: true, plan_handover: handover })
     }
     if (String(input) !== GATEWAY) return w.fetch(input, init)
     if (down) throw refused()
     const response = await w.fetch(input, init)
-    return response.ok ? Response.json({ ...await response.json(), model: 'chatgpt-codex' }) : response
+    return response.ok && !handover ? Response.json({ ...await response.json(), model: 'chatgpt-codex' }) : response
   }
   try {
     return await withEnv({
@@ -56,6 +56,22 @@ test('a gateway killed while a company is being researched is waited for, and th
   const rows = scan.calls()
   assert.equal(rows.length, w.calls.length)
   assert.ok(rows.every(c => c.status === 'settled'))
+})
+
+test('#2726: a restarted mixed-plan gateway retries with a new hold and keeps the lost hold', async () => {
+  const victim = 'Buyer 2 Offices'
+  const { result, scan, w, killed } = await run(victim, 3, true)
+  assert.equal(killed, 1)
+  assert.equal(result, 'done')
+  assert.deepEqual(scan.leads().map(l => l.company), w.companies)
+  assert.equal(w.calls.filter(call => call.kind === 'buyer_research_turn' && call.company === victim).length, 2)
+  const rows = scan.calls()
+  assert.equal(rows.length, w.calls.length)
+  const kept = rows.filter(row => row.status === 'kept')
+  assert.equal(kept.length, 1)
+  assert.equal(kept[0].actual_usd, null)
+  assert.ok(kept[0].reserve_usd > 0)
+  assert.ok(rows.filter(row => row.status !== 'kept').every(row => row.status === 'settled' && row.actual_usd === 0))
 })
 
 test('a gateway that stays down past the allowance ends the research as before: the companies already checked are kept, the rest are not claimed', async () => {
