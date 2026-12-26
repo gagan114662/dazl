@@ -141,10 +141,10 @@ for (const [name, parallel, turns] of [['one company at a time', '1', 0], ['thre
     for (const c of w.calls) kinds[c.kind] = (kinds[c.kind] ?? 0) + 1
     assert.deepEqual(kinds, { buyer_company_plan: 1, buyer_venues: 1, buyer_candidates: 2, buyer_research_turn: turns === 2 ? 16 : 8, buyer_same_places: 1 })
     const calls = r.scan.calls()
-    assert.deepEqual(calls.map(c => [c.kind, c.status, c.reason]), w.calls.map(() => ['llm.anthropic', 'settled', null]), 'every question is one settled row, and there is no other row')
-    const expected = w.calls.reduce((sum, c) => sum + asProduction(c).input_tokens * 3 / 1e6, 0)   // whole tokens at US$3 a million
-    assert.equal(estimatedUsd(r.scan).toFixed(6), expected.toFixed(6))
-    assert.ok(calls.every(c => c.actual_usd === 0))
+    assert.deepEqual(calls.map(c => [c.kind, c.status, c.actual_usd]), w.calls.map(() => ['llm.anthropic', 'settled', 0]), 'every question is one zero-charge settlement, and there is no other row')
+    const estimates = w.calls.map(c => asProduction(c).input_tokens * 3 / 1e6)   // whole tokens at US$3 a million
+    assert.deepEqual(calls.map(c => c.reason).sort(), estimates.map(usd => `subscription-model:discovery:${usd}`).sort(), '#2726: every parallel answer preserves its own model estimate in the settled ledger')
+    assert.equal(estimatedUsd(r.scan).toFixed(6), estimates.reduce((sum, usd) => sum + usd, 0).toFixed(6))
     assert.equal(r.row.spent.toFixed(6), '0.000000')
   })
 }
