@@ -105,11 +105,16 @@ paths keep the guards above.
    is refused ends `budget_stopped`; a refused TinyFish call reads as its count cap; a refused render renders nothing;
    a refused Apollo/PDL lookup is a failed lookup (its claim holds, as any failed lookup's does), and
    its workspace credit reservation is refunded, because no request was sent.
-3. **Settle once**, after the call, to the vendor-reported cost (`settled`); a replay changes nothing. A failed call, or
+3. **Settle once**, after the call, to the incremental charge (`settled`); a replay changes nothing. A failed call, or
    one with no usable cost, keeps its full worst case (`kept`). A crash between reserve and settle leaves `reserved` at the
    worst case, which every later attempt of the scan still counts: never released.
-   One exception, by proof (GetFoolish/dazl-qa#48, `lib/llm/provider-refusal.ts` over the one reading of a provider answer in
-   `lib/llm/provider-outcome.ts`): a model request the provider **refused before running anything** settles at USD 0.
+   Key-funded calls settle to their reported cost. A verified subscription answer with readable usage settles at USD 0
+   on the cash ledger and the account pool. That receipt distinguishes a zero charge from a missing ledger on status and
+   trial allowance reads. Its list-price estimate counts toward the model ceiling; discovery stores the estimate with
+   the same settlement so a reclaimed attempt cannot use that model room again.
+   A mixed-plan gateway refusal releases its hold only when the response proves the request did not run.
+   A vendor refusal settles at USD 0 only when it proves the model did not run (GetFoolish/dazl-qa#48,
+   `lib/llm/provider-refusal.ts` and `lib/llm/provider-outcome.ts`).
    Proof is an HTTP status together with the provider's own error envelope, classed `key_rejected` (401 / 403),
    `out_of_credit` (402, a billing error type, or the provider's "credit balance is too low" sentence, which arrives
    with a 400) or `request_rejected`, AND one of these exact status and error type pairs: 400 `invalid_request_error`,
@@ -231,7 +236,7 @@ claim), on both engines, including two SQLite connections to one file as two ins
 ## A request that may have been billed is never re-run automatically (#363)
 
 Each paid model request writes a durable `scan_spend_calls` row ('reserved') BEFORE it is sent, on every path (hard cap, owner pool, job budget).
-Afterwards the row is settled to the vendor-reported cost. The failure classes are:
+Afterwards the row is settled as described under the hard per-scan cap above. The failure classes are:
 
 | Outcome of the request | Row | What happens |
 | --- | --- | --- |
