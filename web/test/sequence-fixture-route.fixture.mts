@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server'
 import { setScanDb, setUser } from './helpers/tenant-route-db.ts'
 import { migrateAllSqlite } from '../lib/db/sqlite-migrations.ts'
 import { setTestAddresses } from '../lib/outreach/sequences.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { GET as GET_PRODUCT, POST as POST_PRODUCT } from '../app/api/outreach/sequences/route.ts'
 import { GET, POST } from '../app/api/outreach/sequences/fixture/route.staging.ts'
 

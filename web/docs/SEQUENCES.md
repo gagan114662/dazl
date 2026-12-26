@@ -53,20 +53,26 @@ Removing an address restores normal delays. Saving the list sends nothing.
 This implementation was tested with synthetic fixtures and mocked Gmail only.
 No real message was sent during development.
 
-### Test-only route to the one approved consumer test inbox
+### Test-only route to the one approved test inbox
 
 Default is OFF: leave `OUTREACH_TEST_TENANT_ID` unset. To prepare the own-inbox
 sequence test, the operator sets it to the isolated test account's exact tenant ID.
-The exception requires ALL of: matching operator-selected tenant, exact recipient
-`instinct114114@gmail.com`, and that address in that tenant's test inbox list.
+The operator also sets `OUTREACH_TEST_INBOX` to the one approved email address
+in the service environment. The exception requires the selected tenant, an
+exact match with that setting, and the same address in the tenant's test inbox list.
+A missing or malformed setting blocks every recipient in the designated workspace.
 Neither another address nor another tenant qualifies, even if they edit their list.
 The list alone controls short sequence timing, never permission to bypass the gate.
+The #988 staging fixture also requires that the unique user matching
+`OUTREACH_TEST_INBOX` belong to `OUTREACH_TEST_TENANT_ID`. Changing only the
+address cannot select another workspace, and the plan does not print the inbox.
 
 The grant is rechecked at draft and send time, including after token refresh.
-Removing the env or list entry blocks outstanding consumer-recipient drafts and
-steps. Qualified drafts have `test = 1` and show "test mode" in Outreach and on
-sequence cards. First-touch and sequence sends log test mode. Every other guard,
-approval and shared daily cap still applies. Unset the env after the test.
+Removing or changing the designated workspace or inbox, or removing the allowlist
+entry, holds stored test mail even at a work-domain address. Qualified drafts have
+`test = 1` and show "test mode" in Outreach and on sequence cards. First-touch
+and sequence sends log test mode. Every other guard, approval and shared daily
+cap still applies. Unset the test settings after the test.
 Never select a production tenant as the test tenant. This does not enable real
 prospect sends to consumer inboxes.
 

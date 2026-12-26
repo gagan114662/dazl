@@ -77,6 +77,22 @@ identity_refusal() { # <expected commit> <expected instance> <reported commit> <
   [ "$3" = "$1" ] || { echo "health is not ready on $1 (it says: $3)"; return; }
   [ "$4" = "$2" ] || echo "health reports instance $4, FIXTURE_EXPECT_INSTANCE=$2 (the service restarted or redeployed since it was read)"
 }
+read_fixture_settings() {
+  local entry
+  FIXTURE_INBOX= FIXTURE_TENANT=
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      OUTREACH_TEST_INBOX=*) FIXTURE_INBOX=${entry#*=} ;;
+      OUTREACH_TEST_TENANT_ID=*) FIXTURE_TENANT=${entry#*=} ;;
+    esac
+  done < "$1"
+}
+# Putting assignments after `runuser -- env` would expose the inbox in process listings.
+TOOL() {
+  DAZL_ENV=staging DB_PATH="$STAGING_DB" DAZL_STAGING_REAL_GMAIL=0 OUTREACH_TEST_INBOX="$FIXTURE_INBOX" OUTREACH_TEST_TENANT_ID="$FIXTURE_TENANT" \
+    DAZL_FIXTURE_DB_IDENTITY="$S_ID" DAZL_FIXTURE_PROD_DB_IDENTITY="$P_ID" \
+    runuser -u "$RUN_AS" -- "$NODE" --preserve-symlinks --preserve-symlinks-main --experimental-strip-types --no-warnings "$HERE/scripts/$1" "${@:2}"
+}
 [ "${FIXTURE_988_SOURCE_ONLY:-}" = 1 ] && return 0 2>/dev/null
 MODE=${1:-}; case "$MODE" in preflight|plan|apply) ;; *) echo "usage: $0 preflight|plan|apply" >&2; exit 2;; esac
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -132,6 +148,7 @@ assert_state() {
   for f in "$ENV_FILE" "$RELEASE_ENV"; do g=$(val DAZL_STAGING_REAL_GMAIL "$f"); [ -z "$g" ] || [ "$g" = 0 ] || fail "[$where] $f: DAZL_STAGING_REAL_GMAIL=$g (must be unset or 0)"; done
   pid=$(sv MainPID); [ "$pid" -gt 0 ] 2>/dev/null || fail "[$where] no main pid"; MAINPID=$pid       # the RUNNING service's own environment, not just the files
   [ -r "/proc/$pid/environ" ] || fail "[$where] cannot read /proc/$pid/environ"
+  read_fixture_settings "/proc/$pid/environ" || fail "[$where] cannot read the running fixture settings"
   tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DAZL_STAGING_REAL_GMAIL=1' && fail "[$where] the running service has DAZL_STAGING_REAL_GMAIL=1"
   tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'DAZL_ENV=staging' || fail "[$where] the running service is not DAZL_ENV=staging"
   # the immutable release and what is serving
@@ -164,8 +181,6 @@ if [ "$MODE" != preflight ]; then
 fi
 [ "$MODE" != preflight ] || { [ -d "$OUT_ROOT" ] && [ "$(stat -c '%U:%a' -- "$OUT_ROOT")" = "$RUN_AS:700" ] || note "NOTE: $OUT_ROOT will be created $RUN_AS:700 at plan/apply time"; }
 
-TOOL() { runuser -u "$RUN_AS" -- env DAZL_ENV=staging DB_PATH="$STAGING_DB" DAZL_STAGING_REAL_GMAIL=0 DAZL_FIXTURE_DB_IDENTITY="$S_ID" DAZL_FIXTURE_PROD_DB_IDENTITY="$P_ID" \
-  "$NODE" --preserve-symlinks --preserve-symlinks-main --experimental-strip-types --no-warnings "$HERE/scripts/$1" "${@:2}"; }
 # The tool resolves better-sqlite3 from a node_modules next to it; that is a symlink INSIDE A TEMPORARY OPERATOR RUN DIRECTORY (below, under /run), never in the release.
 RUNDIR=$(mktemp -d /run/fixture-988.XXXXXX) || fail "cannot create a run directory"; chmod 0755 "$RUNDIR"
 cleanup_rundir() { rm -f -- "$RUNDIR/node_modules" "$RUNDIR/scripts" "$RUNDIR/lib" 2>/dev/null; rmdir -- "$RUNDIR" 2>/dev/null || true; }
