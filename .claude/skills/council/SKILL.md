@@ -58,7 +58,8 @@ with evidence) and the change since the last round. Ask each seat to mark its ea
 
 Stop when all three return `APPROVE` on the current behavior diff with no blocker or should open. Stop as stuck when an
 item stays disputed after two replies, or after 3 rounds (5 for security, permissions, auth, data loss or
-concurrency): write both sides in 2-3 lines each for the lead agent. Running out of rounds is not approval.
+concurrency): write both sides in 2-3 lines each. The lead agent sends a disputed blocker or should to one fresh reviewer
+(`AGENTS.md`, step 1) and does not decide it itself. Running out of rounds is not approval.
 
 Do not let repeated reviews grow the change. It is your job to keep the scope to what the issue asked for.
 

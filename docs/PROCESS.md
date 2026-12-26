@@ -12,7 +12,8 @@ Goal: dazl finds more qualified leads than Gojiberry, measured by the scoreboard
 - **First mate (lead agent):** runs live scans with the test key, merges, deploys, checks live and closes the issue. Never for a
   change it wrote itself: a crewmate that did not touch it does that.
 - **Owner (gagan):** product decisions (`docs/DECISIONS.md`). Has given the first mate merge rights.
-  Billing, database changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first.
+  Billing, database changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first;
+  `AGENTS.md` has the full list.
 
 ## The scoreboard is the definition of better
 
@@ -30,7 +31,7 @@ The v1 score does not yet prove buyer need, that the contact is the right decisi
 1. Builder takes the top item of `docs/STATUS.md` "Next", works on a branch `b/<topic>`, pushes, asks for review.
 2. Builder does NOT wait: it starts the next item on a new branch while review runs. Review findings come first:
    the builder fixes them on the same branch before starting anything new.
-3. The first mate starts the review and merges (`AGENTS.md`). **Branches must not edit `docs/`** — no `docs/STATUS.md`,
+3. The first mate starts the review and merges (`AGENTS.md`). **Builder branches must not edit `docs/`** — no `docs/STATUS.md`,
    no `docs/DECISIONS.md`. Builders put their STATUS line and any decision text in a PR comment; the first mate
    updates `docs/STATUS.md` and `docs/DECISIONS.md` in one small docs PR per batch. (2026-11-13: every branch
    appending to STATUS.md re-conflicted every other branch, costing ~90 min of CI per re-merge.)
@@ -93,7 +94,7 @@ the crew reviews as usual.
 ## Closing issues
 
 A merged PR and a closed issue are not the same thing, and only the second one counts (see "done means Instinct's
-visible final acceptance", 2026-10-30).
+visible final acceptance", 2026-10-30; that acceptance is now the live check in `AGENTS.md` step 3).
 
 - **Builders never use GitHub closing keywords** (`Closes`/`Fixes`/`Resolves #N`) in a PR body or a commit
   message. They write `Refs #N`. An issue closes only after the fix is deployed and verified live (owner comment

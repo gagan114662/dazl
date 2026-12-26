@@ -8,7 +8,8 @@ Newest first. A decision changes only when the owner says so.
 Owner decision 2026-12-25: Instinct is removed from dazl's roles. Agents that did not write a change review it; the first
 mate has the final say on merging and deploying a PR its reviewers approved, and cannot overrule a reviewer's open blocker.
 Nobody merges a change they wrote. Billing, database
-changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first.
+changes (`AGENTS.md` says which), mail to real people, deleting data and spending still come to the owner first; `AGENTS.md` has the full list.
+This replaces the 2026-11-12 delegation to make owner decisions.
 
 ## 2026-11-13: held leads get a people search inside the existing cap (Refs #1037)
 
@@ -128,8 +129,9 @@ community sites). Paid enrichment stays bring-your-own-key only.
 
 ## 2026-10-26: review before main
 
-Every change goes on a branch. The crew reviews the diff and runs the tests, the first mate runs the live scans, and the crew approves
-before anything merges to main or is deployed.
+Every change goes on a branch. Instinct reviews the diff, runs the tests and live scans, and approves
+before anything merges to main or is deployed. Superseded on 2026-12-25 by the entry at the top: agents that did not
+write a change review it, and the first mate merges.
 
 ## 2026-11-22: LinkedIn is read only in the user's own browser (#1122, owner brief Step 4)
 

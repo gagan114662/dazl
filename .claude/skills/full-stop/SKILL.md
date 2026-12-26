@@ -9,7 +9,7 @@ description: The default way to finish a change in dazl. Trigger this if the use
 
 # Full Stop (the dazl default)
 
-In dazl, agents that did not write the change review it, and only the lead agent merges and deploys (`AGENTS.md`). Every change goes the same
+In dazl, agents that did not write the change review it, and the lead agent merges and deploys; for a change it wrote, the crewmate it hands it to does (`AGENTS.md`). Every change goes the same
 way: **prove, review, file, babysit CI, then stop for the lead agent.** You own the work from its current state to a PR
 that is ready for the lead agent. Your updates may go unread until you stop, so do not stop early.
 

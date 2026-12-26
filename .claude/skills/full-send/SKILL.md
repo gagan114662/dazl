@@ -8,8 +8,8 @@ description: Trigger this if the user says 'full send'. In dazl this does NOT me
 
 # Full Send (dazl: same as full-stop, never merges)
 
-Upstream, "full send" takes a change all the way to a merged PR. **In dazl it must not merge:** the lead agent is the only
-one who merges and deploys (`AGENTS.md`), and nobody else may merge, enable auto-merge, push to `main` or bypass
+Upstream, "full send" takes a change all the way to a merged PR. **In dazl it must not merge:** the lead agent merges and deploys,
+or for a change it wrote, the crewmate it hands it to (`AGENTS.md`), and nobody else may merge, enable auto-merge, push to `main` or bypass
 review on anyone's behalf.
 
 So treat "full send" exactly as "full stop": read the [full-stop](../full-stop/SKILL.md) skill and follow it (prove,

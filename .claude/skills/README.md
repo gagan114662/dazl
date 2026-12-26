@@ -3,7 +3,8 @@
 Every Claude Code session on this repo loads these skills. The reviewer agents they use are in `../agents/`.
 
 **Default flow: `full-stop`.** Prove, review with `sol-loop`, file, babysit CI, then stop with the PR open and
-unmerged for the lead agent, who is the only one who merges and deploys (`AGENTS.md`).
+unmerged for the lead agent, who merges and deploys; for a change the lead agent wrote, the crewmate it hands it to
+does (`AGENTS.md`).
 
 | Skill | Say | What it does in dazl |
 | --- | --- | --- |

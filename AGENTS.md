@@ -20,12 +20,12 @@ Report to the owner only: a before/after score table, the biggest remaining loss
 
 ## Shipping without waiting
 
-**Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives a job to Instinct (or Hermes-PC), including host and setup tasks, it is the lead agent's. The owner's decisions stay the owner's: the list below replaces the 2026-11-12 delegation.
+**Instinct is no longer part of dazl (owner, 2026-12-25). Never wait for her.** Where any other file gives a job to Instinct (or Hermes-PC), including host and setup tasks, it is the lead agent's, unless the list below keeps it for the owner. The owner's decisions stay the owner's: the list below replaces the 2026-11-12 delegation to make owner decisions (`docs/DECISIONS.md`).
 
-- **Builder:** the agent that wrote the change. Before filing it runs one reviewer (`sol-loop`); that is preparation, not approval, so the full council runs once, not twice. It never approves, merges or deploys its own work.
+- **Builder:** the agent that wrote the change. Before filing it runs one reviewer (`sol-loop`); that is preparation, not approval, so the full council runs once, not twice. It never approves, merges or deploys its own work, or posts the live-check PASS for it; in the loop above, the lead agent deploys and reruns the searches.
 - **Lead agent:** the first mate in Infinitary, the agent the owner talks to. It starts the review that counts, merges, deploys, checks live, closes the issue, and keeps `docs/STATUS.md` and `docs/DECISIONS.md` current in one small docs PR per batch.
-- **`main` takes only pull requests** with every required check green, for everyone (owner, 2026-12-25). Never push to it, and never ask for the rule to be switched off to get a merge through. If `full-suite` is missing, mark the PR ready for review or add `ready-to-merge`.
-- **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review and the merge to a crewmate that did not touch it.
+- **`main` takes only pull requests** with every required check green, for everyone (owner, 2026-12-25). Never push to it, and never ask for the rule to be switched off to get a merge through. If `full-suite` is missing, add `ready-to-merge`.
+- **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review, merge, deploy, live check and close to a crewmate that did not touch it.
 
 Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies, and an owner's hold or freeze stops merges, deploys and paid checks.
 
@@ -39,9 +39,9 @@ Finished work must not sit waiting for the owner. This adds speed, not permissio
 6. **A worse live result is undone the same day:** roll back by the supported deploy route, then revert the change on `main` in a reviewed PR before the next deploy. If the release migrated the database or closed a security hole, check a rollback is safe first, or fix forward.
 7. **A stuck step is named.** After 30 minutes with no progress, post what is blocking and who can clear it, and take the next ready item.
 
-These stay the owner's: product policy, database changes that alter or delete existing data or switch the production database (one that only adds tables or columns goes through the full council instead), spending and spending limits, billing, changes to how sign-in or security works (fixing a hole does not wait), privacy and terms, deleting customer data, new data sources or accounts, sending to real people outside a customer's own approved outreach, opening sign-ups or the waiting list, what counts as Ready, anything that loosens an evidence, isolation, grading or sending gate, and changing a decision in `docs/DECISIONS.md`. Ask once, with a recommendation, and work on something else meanwhile. An unanswered question is not a yes.
+These stay the owner's: product policy, database changes that alter or delete existing data or switch the production database (one that only adds tables or columns goes through the full council instead), spending and spending limits, billing, changes to how sign-in or security works (closing a security hole without changing how sign-in works does not wait), privacy and terms, deleting data, new data sources or accounts, sending mail to real people, opening sign-ups or the waiting list, what counts as Ready, anything that loosens a gate or check (evidence, identity, quote, date, isolation, grading, sending, spend, CI or issue closure), and changing a decision in `docs/DECISIONS.md`. Ask once, with a recommendation, and work on something else meanwhile. An unanswered question is not a yes.
 
-After each deploy and once a day, run `npm run why:customers` in `web/` on the production host with the app's environment, once that command is live. It is read-only and prints counts only. Work on the step it names; a search or lead step still goes through the loop above first.
+Once `npm run why:customers` is on `main`, run it in `web/` on the production host with the app's environment after each deploy and once a day. It must stay read-only and print counts only. Work on the step it names; a search or lead step still goes through the loop above first.
 
 ## Standing rules
 

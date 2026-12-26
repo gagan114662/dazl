@@ -137,7 +137,7 @@ user, and ask before closing the PR unless closure was explicitly authorized.
 If nothing has changed, stay quiet rather than posting filler comments. Stop
 when `pr-wait` exits 0, or when the "Ready for the lead agent" gate in `full-stop` passes on the latest head.
 
-**Never merge in dazl,** even when asked to "full send": the lead agent is the only one who merges (`AGENTS.md`).
+**Never merge in dazl,** even when asked to "full send": the lead agent merges, or for a change it wrote, the crewmate it hands it to (`AGENTS.md`).
 Report that the PR is ready, with its exact head SHA. When the branch is BEHIND or DIRTY, or base commits that
 landed after the last green run touch this PR's files, bring `main` in with a merge commit (never rewrite a branch
 someone has reviewed), push, and wait for green again.
