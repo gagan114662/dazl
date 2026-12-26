@@ -278,6 +278,21 @@ test('the TrajectDB copy refuses a real run trace that was not redacted', () => 
   assert.throws(() => trajectSpans({ id: 't1', job_id: 'j1', attempt: 1, created_at: 1798078000 }, t), /unredacted/)
 })
 
+test('#2727 failed page spans copy one bounded reason without the page path', async () => {
+  const { rows, trace } = await captured()
+  assert.ok(trace)
+  const page = trace.spans.find(span => span.name === 'page.read')
+  assert.ok(page)
+  const reasons = ['blocked', 'not_found', 'timeout', 'too_large', 'not_html', 'network', 'skipped_by_rule', 'other']
+  const exports = trajectSpans(rows[0], { ...trace, spans: reasons.map((error, i) => ({
+    ...page, id: String(i), name: i % 2 ? 'page.public_reader' : 'page.read', error,
+    input: { url: 'https://example.test/private-page-address?source=do-not-copy' },
+  })) }).filter(span => span.name === 'page.read' || span.name === 'page.public_reader')
+  assert.deepEqual(exports.map(span => attr(span, 'dazl.reason')), reasons)
+  assert.ok(exports.every(span => attr(span, 'dazl.ok') === false))
+  assert.doesNotMatch(JSON.stringify(otlpBody(exports)), /private-page-address|do-not-copy/)
+})
+
 // Runs the copy script on these input lines against a stand-in store on this machine that answers each batch with `status`.
 async function copyScript(input: string, status: number) {
   const got: { path: string; auth: string; body: { resourceSpans: { scopeSpans: { spans: OtlpSpan[] }[] }[] } }[] = []

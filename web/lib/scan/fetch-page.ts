@@ -1,3 +1,4 @@
+import { pageHttpFailure, pageTransportFailure, type PageReadFailure } from '../evals/page-read-failure.ts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { sectionEvidence, type HeadingSection } from '../section-evidence.ts'
@@ -72,11 +73,12 @@ export const RENDER_TIMEOUT_MS = 35_000
 // timeoutMs/lookup are injectable for tests only. The socket 'timeout' below is INACTIVITY-based, so a
 // slow-drip server that sends a byte every few seconds never trips it: the absolute timer is what bounds
 // the whole request (headers + body) and always settles the promise.
-export function once(url: URL, timeoutMs = TIMEOUT_MS, lookup: typeof guardedLookup = guardedLookup, signal?: AbortSignal): Promise<{ status: number; location?: string; type: string; body: string }> {
+type RawPageRead = { status: number; location?: string; type: string; body: string; bodyFailure?: 'not_html' | 'too_large' }
+export function once(url: URL, timeoutMs = TIMEOUT_MS, lookup: typeof guardedLookup = guardedLookup, signal?: AbortSignal): Promise<RawPageRead> {
   if (signal?.aborted) return Promise.reject(new Error('aborted'))   // cancelled before it started: no connection is made
   return new Promise((resolveRaw, rejectRaw) => {
     const onAbort = () => { req.destroy(new Error('aborted')); reject(new Error('aborted')) }   // a cancelled / timed-out caller destroys the socket: nothing keeps running behind it
-    const resolve = (v: { status: number; location?: string; type: string; body: string }) => { clearTimeout(hard); signal?.removeEventListener('abort', onAbort); resolveRaw(v) }
+    const resolve = (v: RawPageRead) => { clearTimeout(hard); signal?.removeEventListener('abort', onAbort); resolveRaw(v) }
     const reject = (e: unknown) => { clearTimeout(hard); signal?.removeEventListener('abort', onAbort); rejectRaw(e) }
     const req = https.request(
       url,
@@ -93,14 +95,14 @@ export function once(url: URL, timeoutMs = TIMEOUT_MS, lookup: typeof guardedLoo
         const registryRecord = jsonRecordUrl(url.toString()) && /^application\/json\b/i.test(type)
         if (!registryRecord && !/^text\/(html|plain)|application\/xhtml/i.test(type)) {
           res.destroy()
-          return resolve({ status, type, body: '' })
+          return resolve({ status, type, body: '', bodyFailure: 'not_html' })
         }
         const chunks: Buffer[] = []
         let n = 0
         const cap = isAtsRecordUrl(url.toString()) ? ATS_RECORD_MAX_BYTES : MAX_BYTES
         res.on('data', (c: Buffer) => {
           n += c.length
-          if (n > cap) { res.destroy(); resolve({ status, type, body: Buffer.concat(chunks).toString('utf8') }) } else chunks.push(c)
+          if (n > cap) { res.destroy(); resolve({ status, type, body: Buffer.concat(chunks).toString('utf8'), bodyFailure: 'too_large' }) } else chunks.push(c)
         })
         res.on('end', () => resolve({ status, type, body: Buffer.concat(chunks).toString('utf8') }))
         res.on('error', reject)
@@ -477,6 +479,7 @@ type HopPolicy = {
   includeEmailLinks?: boolean
   includeNavigationLinks?: boolean
   preferLiteralAts?: boolean
+  onFailure?: (reason: PageReadFailure) => void
 }
 
 export async function fetchPageDetailed(rawUrl: string, render: (url: string) => Promise<string | null> = renderViaService, signal?: AbortSignal, hopPolicy?: HopPolicy): Promise<Page | FetchFail> {
@@ -499,63 +502,67 @@ async function fetchPageRead(
   rawUrl: string, render: (url: string) => Promise<string | null>, signal: AbortSignal | undefined,
   hopPolicy: HopPolicy | undefined, posting: ReturnType<typeof atsPostingRef>,
 ): Promise<Page | FetchFail> {
+  const failed = (fail: FetchFail['fail'], reason: PageReadFailure = 'other'): FetchFail => {
+    hopPolicy?.onFailure?.(reason)
+    return { fail }
+  }
   try {
     let url = new URL(posting ? atsRecordUrl(posting) : rawUrl)
     for (let i = 0; i <= MAX_REDIRECTS; i++) {
-      if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return { fail: 'refused' }
-      if (hopPolicy && !hopPolicy.allow(url)) return { fail: 'refused' }
+      if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return failed('refused', 'skipped_by_rule')
+      if (hopPolicy && !hopPolicy.allow(url)) return failed('refused', 'skipped_by_rule')
       const host = url.hostname.replace(/^\[|\]$/g, '')
-      if (isIP(host) && !isPublicIp(host)) return { fail: 'refused' }
-      if (signal?.aborted) return { fail: 'error' }
+      if (isIP(host) && !isPublicIp(host)) return failed('refused', 'skipped_by_rule')
+      if (signal?.aborted) return failed('error', pageTransportFailure(signal.reason, signal))
       // #1127: every request leg to a board API host takes a slot of this scan (a translated posting, a direct API URL, a redirect onto the API host)
       const r = posting?.kind === 'ashby' && i === 0 ? await boardRead(url, signal) : isAtsRecordUrl(url.toString()) ? await withAtsReadSlot(() => once(url, TIMEOUT_MS, guardedLookup, signal), signal) : await once(url, TIMEOUT_MS, guardedLookup, signal)
       if (r.status >= 300 && r.status < 400) {
-        if (!r.location) return { fail: 'error' }
+        if (!r.location) return failed('error')
         url = new URL(r.location, url)
-        if (posting && !isAtsRecordUrl(url.toString())) return { fail: 'error' } // a posting's record is never followed off the board API hosts
+        if (posting && !isAtsRecordUrl(url.toString())) return failed('error', 'skipped_by_rule') // a posting's record is never followed off the board API hosts
         continue
       }
       let thin: 'blocked' | 'js_required' | null = null
       const html = r.body
       if (r.status === 401 || r.status === 403 || r.status === 429) thin = 'blocked'
-      else if (r.status === 404 || r.status === 410) return { fail: 'not_found' }
-      else if (r.status < 200 || r.status >= 300) return { fail: 'error' }
-      else if (!html) return { fail: 'error' }
+      else if (r.status === 404 || r.status === 410) return failed('not_found', 'not_found')
+      else if (r.status < 200 || r.status >= 300) return failed('error', pageHttpFailure(r.status))
+      else if (!html) return failed('error', r.bodyFailure ?? 'other')
       else if (posting) {
         // Only the record of exactly this posting, with its first-published day; a board that no longer lists it is a closed posting (not found). Any other answer
         // (HTML, a redirect to a foreign host) is a failed read, never a page.
-        if (!/^application\/json\b/i.test(r.type) || !isAtsRecordUrl(url.toString())) return { fail: 'error' }
+        if (!/^application\/json\b/i.test(r.type) || !isAtsRecordUrl(url.toString())) return failed('error', 'not_html')
         let body: unknown = null
-        try { body = JSON.parse(html) } catch { return { fail: 'error' } }
+        try { body = JSON.parse(html) } catch { return failed('error', r.bodyFailure ?? 'other') }
         const rec = atsRecord(body, posting)
-        if (rec === 'missing') return { fail: 'not_found' }
-        if (!rec) return { fail: 'error' }
+        if (rec === 'missing') return failed('not_found', 'not_found')
+        if (!rec) return failed('error')
         const page = atsPageText(rec, rec.html ? htmlToText(decode(rec.description)).text : rec.description)
         return { text: page.text, title: page.title, board: page.board, retrievedAt: Math.floor(Date.now() / 1000), published: rec.posted, postedAt: rec.posted, structured: [] } // posted null: an undated page
       } else if (/^application\/json\b/i.test(r.type)) {
         // Only reachable for a registry record URL (once() empties every other non-HTML body). The record must be the entity the URL names and carry its registration date.
         const ref = brregRecordRef(rawUrl) ? brregRecordRef(url.toString()) : null; let rec: ReturnType<typeof renderBrregRecord> = null // a foreign URL that redirects to a record does not borrow the record's date
         try { rec = ref ? renderBrregRecord(JSON.parse(html), ref.id) : null } catch { rec = null }
-        return rec ? { text: rec.text, title: rec.title, retrievedAt: Math.floor(Date.now() / 1000), published: null, structured: [] } : { fail: 'error' }
+        return rec ? { text: rec.text, title: rec.title, retrievedAt: Math.floor(Date.now() / 1000), published: null, structured: [] } : failed('error', r.bodyFailure ?? 'other')
       } else {
         const t = htmlToText(html, hopPolicy?.includeEmailLinks)
         thin = classifyThin(html, t.text)
-        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) } : { fail: 'error' }
+        if (!thin) return t.text ? { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(html,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) } : failed('error', r.bodyFailure ?? 'other')
       }
       if (thin === 'blocked') hopPolicy?.blocked(url)
       // a board API that refused the record is a refusal: never sent to the rendering service
-      if (posting) return { fail: thin ?? 'error' }
+      if (posting) return failed(thin ?? 'error', thin === 'blocked' ? 'blocked' : r.bodyFailure ?? 'other')
       // blocked or JavaScript-only: try the rendering service if one is configured
       const rendered = await render(url.toString())
       if (rendered) {
         const t = htmlToText(rendered, hopPolicy?.includeEmailLinks)
         if (t.text.length >= 200 && !classifyThin(rendered, t.text)) return { ...t, ...(hopPolicy?.includeEmailLinks?{structured_contacts:publicPeople(t.structured)}:{}), ...(hopPolicy?.includeNavigationLinks?buyerNavigation(rendered,url.href):{}), ...(i ? { finalUrl: url.href } : {}), retrievedAt: Math.floor(Date.now() / 1000) }
       }
-      return { fail: thin }
+      return failed(thin, thin === 'blocked' ? 'blocked' : r.bodyFailure ?? 'other')
     }
-    return { fail: 'error' }
-  } catch {
-    return { fail: 'error' }
+    return failed('error')
+  } catch (error) {
+    return failed('error', pageTransportFailure(error, signal))
   }
 }
 

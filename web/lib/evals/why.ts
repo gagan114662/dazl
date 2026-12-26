@@ -2,12 +2,13 @@
 // why each lead it accepted is not Ready, why each company was ruled out, and what moved since the release before it. Read from the
 // rows lib/evals/trajectdb.ts copies to TrajectDB; counts and codes only. A value a record does not hold is "unknown", never 0.
 import type { Score } from './trajectdb.ts'
+import { isTracedPageRead, pageReadFailure } from './page-read-failure.ts'
 
 export interface SpanRow { trace_id: string; name?: string; start_time?: number | string; attributes: unknown }
 type Attrs = Record<string, unknown>
 export interface Run { trace: string; job: string; attempt: number; release: string; at: number; accepted: Score; ready: Score; named: Score; reachable: Score; minutes: Score; failed: Score; cost: Score; whole: boolean }
 export type Reasons = Map<string, number>
-export interface RunReasons { notReady: Reasons; review: Reasons; ruledOut: Reasons }
+export interface RunReasons { notReady: Reasons; review: Reasons; ruledOut: Reasons; pageReadFailures?: Reasons }
 
 export const GOAL_READY = 5, GOAL_RUNS = 3
 const RECENT = 3, STOP_AFTER = 2
@@ -54,8 +55,18 @@ export function reasonsOf(rows: readonly SpanRow[]): Map<string, RunReasons> {
   const out = new Map<string, RunReasons>()
   for (const row of rows) {
     const a = attributesOf(row)
-    const at = out.get(row.trace_id) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
+    const at: RunReasons = out.get(row.trace_id) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
     out.set(row.trace_id, at)
+    if (isTracedPageRead(row.name)) {
+      const ok = a['dazl.ok']
+      if (ok !== true && ok !== false && ok !== 'true' && ok !== 'false') continue
+      const failures = at.pageReadFailures ??= new Map()
+      if (ok === false || ok === 'false') {
+        const reason = pageReadFailure(a['dazl.reason']) ?? 'unknown'
+        failures.set(reason, (failures.get(reason) ?? 0) + 1)
+      }
+      continue
+    }
     const reason = typeof a['dazl.reason'] === 'string' && a['dazl.reason'] ? a['dazl.reason'] : 'no reason recorded'
     // a readiness row that does not say whether the lead is Ready is left out, so the page reads the record as incomplete
     const into = row.name === 'lead.readiness' ? (a['dazl.ready'] === undefined || yes(a['dazl.ready']) ? null : at.notReady)
@@ -115,8 +126,9 @@ export function whyReport(request: string, now: readonly Run[], before: readonly
   lines.push(`Goal: ${GOAL_READY}+ Ready in ${GOAL_RUNS} runs in a row on this release. Now at ${inRow} of ${GOAL_RUNS}.`)
 
   // The losses are the newest run's: one record, so each count can be checked against its trace.
-  const top = reasons.get(newest.trace) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
+  const top: RunReasons = reasons.get(newest.trace) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
   const list = (m: Reasons) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  lines.push(`Failed page reads (newest run${newest.whole ? '' : ', partial trace'}): ${top.pageReadFailures ? list(top.pageReadFailures).map(([reason, n]) => `${n} ${reason}`).join(', ') || '0' : 'unknown'}.`)
   const rows = [...top.notReady.values()].reduce((a, b) => a + b, 0)
   const expected = accepted === 'unknown' || ready === 'unknown' ? null : accepted - ready
   // A company ruled out may be ruled out rightly, so only a reason an accepted lead is held for is ever called the biggest loss,

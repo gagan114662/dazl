@@ -117,7 +117,7 @@ else try {
   // the id comes from the store: only one shaped as a trace id goes into the query
   const trace = now[0]?.trace
   const rows = trace && /^[0-9a-f]{32}$/.test(trace)
-    ? await query(`SELECT trace_id, name, attributes FROM spans WHERE trace_id = '${trace}' AND name IN ('lead.decision', 'lead.readiness')`) : []
+    ? await query(`SELECT trace_id, name, attributes FROM spans WHERE trace_id = '${trace}' AND name IN ('lead.decision', 'lead.readiness', 'page.read', 'page.public_reader')`) : []
   console.log(whyReport(request, now, before, reasonsOf(rows), live, asked ? 0 : withoutRise(runs)))
   if (!now.length) process.exitCode = 1
 } catch (error) {

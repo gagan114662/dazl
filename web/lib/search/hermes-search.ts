@@ -37,6 +37,7 @@ import { organisationName,candidateRejection,sameOrganisation,sameWebsite,namesN
 import {findRequestPosts,cleanVenues,type Venue} from './request-posts.ts'
 import {findSocialPosts,socialSignalsEnabled} from './social-posts.ts'
 import {readThroughPublicReader} from './public-reader.ts'
+import type { PageReadFailure } from '../evals/page-read-failure.ts'
 import { traceStep, type StepNote } from '../evals/steps.ts'
 import {ownSitePosts} from './own-site-posts.ts'
 import {Resolver} from 'node:dns/promises'
@@ -198,8 +199,8 @@ export const seenPage=(url:string,page:Page):SeenPage=>{
 }
 
 // A page read is one step of the search's trace (lib/evals/steps.ts): its address, whether text came back and how long it was.
-const tracedRead=(name:string,url:string,run:(note:StepNote)=>Promise<SeenPage|null>)=>traceStep('page_read',name,()=>({url}),async note=>{const page=await run(note);if(!page?.text)note.fail('unread');return page},page=>({read:!!page?.text,chars:page?.text?.length??null}))
-const publicRead=(url:string)=>tracedRead('page.public_reader',url,()=>readThroughPublicReader(url))
+const tracedRead=(name:string,url:string,run:(note:StepNote)=>Promise<SeenPage|null>)=>traceStep('page_read',name,()=>({url}),async note=>{const page=await run(note);if(!page?.text)note.fail('other');return page},page=>({read:!!page?.text,chars:page?.text?.length??null}))
+const publicRead=(url:string)=>tracedRead('page.public_reader',url,note=>readThroughPublicReader(url,{onFailure:reason=>note.fail(reason)}))
 
 function endpoint(): string {
   const u = new URL(process.env.HERMES_GATEWAY_URL || 'http://localhost:8900')
@@ -922,7 +923,7 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
     const readTally:Record<string,number>={}
     const tally=(k:string)=>{readTally[k]=(readTally[k]??0)+1}
     // A page that failed for no stated reason (a dropped connection, a slow answer) is asked once more; why pages stay unread is counted.
-    const fetchOnce=(url:string)=>{
+    const fetchOnce=(url:string,onFailure:(reason:PageReadFailure)=>void)=>{
       // The page reader translates supported postings before the first hop. Permit only
       // that posting's public record, never a redirect to a different record on the API.
       const posting=atsPostingRef(url)
@@ -930,10 +931,18 @@ export async function runHermesDiscovery(input: { query: string; offer?: string 
       return fetchPageDetailed(url,async()=>null,AbortSignal.timeout(8000),{
         includeEmailLinks:true,includeNavigationLinks:true,
         allow:next=>record?next.href===record:next.hostname.replace(/^www\./,'')===new URL(url).hostname.replace(/^www\./,''),
-        blocked:()=>{}
+        blocked:()=>{},onFailure
       })
     }
-    const readPage=deps.readPage??(async (url:string,note:StepNote)=>{let page=await fetchOnce(url);if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url)}tally('text' in page?'read':page.fail);if(!('text' in page))note.fail(page.fail);return 'text' in page?seenPage(url,page):null})
+    const readPage=deps.readPage??(async (url:string,note:StepNote)=>{
+      let reason:PageReadFailure='other'
+      const onFailure=(failure:PageReadFailure)=>{reason=failure}
+      let page=await fetchOnce(url,onFailure)
+      if(!('text' in page)&&page.fail==='error'&&!deps.signal?.aborted){tally('retried');page=await fetchOnce(url,onFailure)}
+      tally('text' in page?'read':page.fail)
+      if(!('text' in page))note.fail(reason)
+      return 'text' in page?seenPage(url,page):null
+    })
     const read=(url:string)=>tracedRead('page.read',url,note=>readPage(url,note))
     // People and households ask in public instead of publishing a buyer: the request boards are read first when the buyers are
     // people only; otherwise after the company search has answered and alongside the company research, so a slow board never delays the first company lead.
