@@ -62,7 +62,7 @@ export const MISTAKES: readonly Mistake[] = [
   { what: 'gh run without naming the repository', seen: e => /none of the git remotes configured for this repository point to a known GitHub host/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'npm run why without the trace key', seen: e => /TrajectDB could not be read \(HTTP 40[13]\)/.test(e.output), zeroFrom: '2026-12-28' },
   {
-    what: 'an ad hoc Python HTTP read ended with an unhandled peer reset',
+    what: 'a Python HTTP read ended with an unhandled peer reset',
     seen: e => e.name === 'tool Bash' && /\burlopen\b/.test(e.output) && /^ConnectionResetError: \[Errno \d+\] Connection reset by peer\s*$/m.test(e.output),
     zeroFrom: '2026-12-28',
     rule: 'Stop the read and report an unknown result. Check the service before trying again.',
@@ -234,7 +234,11 @@ export function agentReport(d: Agents): string {
   const mistakes = repeatedMistakes(d.errors, d.now)
   if (mistakes.length) {
     lines.push('', 'Mistakes agents repeat (calls, tasks, last seen):')
-    for (const m of mistakes.slice(0, 6)) lines.push(`  ${String(m.calls).padStart(3)}  ${String(m.tasks).padStart(3)}  ${ago((d.now - m.last) / MIN)} ago  ${m.text}${m.back ? ': CAME BACK after its fix' : m.waiting ? ': a fix is on its way to the agents' : ''}`)
+    for (const m of mistakes.slice(0, 6)) {
+      const status = m.back ? ': CAME BACK after its fix' : m.waiting ? ': a fix is on its way to the agents' : ''
+      const guidance = m.waiting && m.rule ? `. ${m.rule}` : ''
+      lines.push(`  ${String(m.calls).padStart(3)}  ${String(m.tasks).padStart(3)}  ${ago((d.now - m.last) / MIN)} ago  ${m.text}${status}${guidance}`)
+    }
   }
   if (stops.size) lines.push('', `Tasks stopped or redirected while they ran: ${stops.size}`)
 
