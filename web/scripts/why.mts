@@ -2,13 +2,13 @@
 //   npm run why                              the first search of scoreboard/trace-loop.json, on its newest recorded release
 //   npm run why -- "<search>"                another recorded search, worded as it was run
 //   npm run why -- --release <commit>        an earlier release
-//   npm run why -- --agents [--hours 48]     where the agents that build dazl lose work (lib/evals/agent-why.ts), with DAZL_AGENT_REPO
+//   npm run why -- --agents [--hours 48]     where the agents that build dazl lose work, and the mistakes they repeat (lib/evals/agent-why.ts), with DAZL_AGENT_REPO
 //                                            (default gagan114662/dazl), DAZL_AGENT_PROJECT (default DAZL) and an optional GITHUB_TOKEN
 // Run it where TrajectDB is. TRAJECTDB_URL (default http://127.0.0.1:4318) and TRAJECTDB_KEY_FILE as for traces-to-trajectdb.mts;
 // DAZL_HEALTH_URL is where the live commit is read. It ends with the next step the loop in AGENTS.md asks for. Exit status 1 when TrajectDB could not be read or holds no run of the search.
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { agentReport, LONG_DAYS, pullsOf, seenOf } from '../lib/evals/agent-why.ts'
+import { agentReport, LONG_DAYS, pullsOf, seenOf, toolErrors } from '../lib/evals/agent-why.ts'
 import { requestGroup } from '../lib/evals/trajectdb.ts'
 import { reasonsOf, releasesOf, runsOf, whyReport, withoutRise, type SpanRow } from '../lib/evals/why.ts'
 
@@ -33,7 +33,8 @@ class TraceHttpError extends Error {
   }
 }
 const traceReadFailed = (error: unknown): never =>
-  stop(`TrajectDB could not be read${error instanceof TraceHttpError ? ` (HTTP ${error.status})` : ''}.`, 1)
+  stop(`TrajectDB could not be read${error instanceof TraceHttpError ? ` (HTTP ${error.status})` : ''}.${
+    error instanceof TraceHttpError && (error.status === 401 || error.status === 403) ? ' The trace key is missing or refused: AGENTS.md, "Commands that fail in the app".' : ''}`, 1)
 const key = (() => {
   try { return process.env.TRAJECTDB_KEY_FILE ? readFileSync(process.env.TRAJECTDB_KEY_FILE, 'utf8').trim() : '' }
   catch { return traceReadFailed(null) }
@@ -51,9 +52,9 @@ async function query<T = SpanRow>(sql: string): Promise<T[]> {
   return rows
 }
 async function agentRows(where: string): Promise<SpanRow[]> {
-  const rows = await query<{ name?: string; start_time?: number | string; run?: unknown; input?: unknown }>(
-    `SELECT name, start_time, attributes.run AS run, attributes.input AS input FROM spans WHERE ${where} ORDER BY start_time DESC`)
-  return rows.map(row => ({ trace_id: '', name: row.name, start_time: row.start_time, attributes: { run: row.run, input: row.input } }))
+  const rows = await query<{ trace_id?: string; name?: string; start_time?: number | string; run?: unknown; input?: unknown }>(
+    `SELECT name, start_time, attributes.run AS run, attributes.input AS input, trace_id FROM spans WHERE ${where} ORDER BY start_time DESC`)
+  return rows.map(row => ({ trace_id: row.trace_id ?? '', name: row.name, start_time: row.start_time, attributes: { run: row.run, input: row.input } }))
 }
 async function liveCommit(): Promise<string | null> {
   try {
@@ -94,7 +95,8 @@ async function agents(): Promise<string> {
   // one at a time: each reads much of the store
   const events = await agentRows(`${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed')`)
   const failures = await agentRows(`${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%'))`)
-  const errors = await query<{ name: string; n: number }>(`SELECT name, count() AS n FROM spans WHERE ${recent} AND status = 'ERROR' GROUP BY name ORDER BY n DESC`)
+  // Not limited to the project's task names: a session's own rows carry its id. toolErrors() keeps the ones that share a trace with a task.
+  const errors = await query(`SELECT trace_id, name, start_time, attributes.run AS run, attributes.output AS output FROM spans WHERE agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000 AND status = 'ERROR' ORDER BY start_time DESC`)
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
   const live = await liveCommit()
   const open = await pages('pulls?state=open', 10, a => a)
@@ -102,7 +104,8 @@ async function agents(): Promise<string> {
   const closed = await pages('pulls?state=closed&sort=updated&direction=desc', 30, a => a)
   const ahead = live ? await pages<{ sha?: unknown }>(`compare/${live}...main`, 20, a => (a as { commits?: unknown } | null)?.commits) : null
   return agentReport({
-    events, recent: failures, errors: new Map(errors.map(e => [String(e.name), Number(e.n)])), seen,
+    events, recent: failures, seen,
+    errors: toolErrors(errors.map(({ trace_id, name, start_time, ...attributes }) => ({ trace_id, name, start_time, attributes })), events, project),
     pulls: open && closed ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
   })
 }
