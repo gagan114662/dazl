@@ -27,16 +27,21 @@ test('#2687 accepted decisions record Ready or the readiness reason, while revie
     lead('https://five.example/', null, { ready: false, reason: 'office_phone_only' }),
     lead('https://six.example/', 'source_review_required'),
     lead('https://seven.example/', null, { ready: false, reason: 'Private text from a page' }),
+    lead('https://eight.example/', null, { ready: false, reason: null }),
+    lead('https://nine.example/', null, { ready: false, reason: '' }),
+    lead('https://ten.example/', null, { ready: false, reason: '  ' }),
+    lead('https://eleven.example/', null, { ready: false, reason: 'private.example' }),
   ] } } as never
   const [root, ...spans] = trajectSpans({ ...(row as object), decisions: [{ url: 'https://two.example/', fate: 'dropped:fit_filter:qualify_below_bar' }] } as never, t)
   const decisions = spans.filter(s => s.name === 'lead.decision')
   const fields = decisions.map(s => Object.fromEntries(s.attributes.map(a => [a.key, Object.values(a.value)[0]])))
   assert.deepEqual(fields.map(a => [a['dazl.decision'], a['dazl.reason']]), [
     ['accepted', 'ready'], ['accepted', 'office_phone_only'], ['review', 'source_review_required'],
+    ['accepted', 'other'], ['accepted', 'unknown'], ['accepted', 'unknown'], ['accepted', 'unknown'],
     ['accepted', 'other'], ['rejected', 'fit_filter:qualify_below_bar'],
   ])
   assert.ok(decisions.every(s => s.parentSpanId === root.spanId))
-  assert.doesNotMatch(JSON.stringify(decisions), /Fixture Company|Private text|https?:\/\//)
+  assert.doesNotMatch(JSON.stringify(decisions), /Fixture Company|Private text|private\.example|https?:\/\//)
 })
 
 // #2703: a decision names its company only by a hash of the website host, never the address, and the same host gives the same hash

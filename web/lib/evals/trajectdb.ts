@@ -10,6 +10,7 @@
 // Each accepted lead adds a lead.readiness row (Ready or not, its route, whether it is dated, why not Ready), and the root carries the
 // search's six scores (searchScores), so TrajectDB shows where a search loses companies: proposed -> accepted -> named -> reachable -> Ready.
 import { createHash } from 'node:crypto'
+import { exportedReadinessReason } from './readiness-reasons.ts'
 import type { Span, Trace } from './trace.ts'
 
 export interface TraceRow { id: string; job_id: string; attempt: number; created_at: number }
@@ -95,7 +96,7 @@ export function decisionSpans(t: Trace, decisions: readonly { url?: string; fate
   // The report holds what was ruled out; the leads the search kept, or held for review, are in its own output.
   const kept = (t.output?.leads ?? []).map((l, i) => {
     const fate = l.review_reason ? `review:${l.review_reason}`
-      : `verified:${l.readiness?.ready === true ? 'ready' : l.readiness?.reason ?? 'unknown'}`
+      : `verified:${l.readiness?.ready === true ? 'ready' : exportedReadinessReason(l.readiness?.reason)}`
     return { id: `kept:${i}`, url: l.source_url, fate }
   })
   const ruled = decisions.map((d, i) => ({ id: `decision:${i}`, url: d.url, fate: d.fate })).filter(d => !kept.length || String(d.fate).startsWith('dropped'))
