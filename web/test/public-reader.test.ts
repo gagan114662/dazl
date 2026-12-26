@@ -15,6 +15,12 @@ test('#2727 records bounded public reader failure reasons and preserves the null
     globalThis.fetch = async () => new Response('public text without a rendered page')
     assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
     assert.equal(reasons.pop(), 'not_html')
+    globalThis.fetch = async () => new Response('Markdown Content:\nVerify you are a human')
+    assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'blocked')
+    globalThis.fetch = async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) }) }
+    assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
+    assert.equal(reasons.pop(), 'timeout')
     globalThis.fetch = async () => { throw new DOMException('deadline', 'TimeoutError') }
     assert.equal(await readThroughPublicReader(url, { gapMs: 0, onFailure: code => reasons.push(code) }), null)
     assert.equal(reasons.pop(), 'timeout')

@@ -1,4 +1,4 @@
-import { pageHttpFailure, pageTransportFailure, type PageReadFailure } from '../evals/page-read-failure.ts'
+import { isPageChallenge, pageHttpFailure, pageTransportFailure, type PageReadFailure } from '../evals/page-read-failure.ts'
 import { parse, type DefaultTreeAdapterMap } from 'parse5'
 import { htmlHeadings, jsonLdBodies, stripHtml, visibleHtml, visibleMarkup } from '../page-markup.ts'
 import { sectionEvidence, type HeadingSection } from '../section-evidence.ts'
@@ -425,14 +425,13 @@ export function sharedStaffMailboxes(html: string): string[] {
 export type FetchFail = { fail: 'blocked' | 'js_required' | 'not_found' | 'error' | 'refused' }
 export const isFail = (r: Page | FetchFail | null): r is FetchFail => !!r && 'fail' in r
 
-const CHALLENGE = /just a moment|attention required|access denied|verify you are (a )?human|are you a robot|captcha|cf-chl|enable javascript and cookies/i
 const NEEDS_JS = /enable javascript|requires javascript|javascript is (required|disabled)|you need to enable javascript/i
 const EMPTY_SHELL = /<div[^>]+id=["'](root|__next|app|__nuxt)["'][^>]*>\s*<\/div>/i
 
 // Why a page gave us (almost) nothing: a bot wall, or a JavaScript-only shell.
 export function classifyThin(html: string, text: string): 'blocked' | 'js_required' | null {
   if (text.length >= 400) return null
-  if (CHALLENGE.test(html)) return 'blocked'
+  if (isPageChallenge(html)) return 'blocked'
   if (NEEDS_JS.test(html) || EMPTY_SHELL.test(html) || (/<script/i.test(html) && text.length < 120)) return 'js_required'
   return null
 }

@@ -10,10 +10,11 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import https from 'node:https'
 import { EventEmitter } from 'node:events'
+import { Readable } from 'node:stream'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type WorldOptions } from './helpers/search-budget-world.ts'
+import { costing, gatewayEnv, scanOf, withEnv, world, type ModelCall, type World, type WorldOptions } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
 import type { Span, Trace } from '../lib/evals/trace.ts'
 import { otlpBody, trajectSpans, type OtlpSpan } from '../lib/evals/trajectdb.ts'
@@ -33,8 +34,9 @@ const priced = (call: ModelCall) => costing(0.003 * call.n)
 const usdOf = (call: ModelCall) => 0.003 * call.n
 
 // parallel: how many companies are researched at once (production's default is 3); 1 keeps the order of the leads fixed.
-async function captured(opts: Partial<WorldOptions> = {}, capture = true, parallel = 1) {
+async function captured(opts: Partial<WorldOptions> = {}, capture = true, parallel = 1, guardedTransport?: (w: World) => void) {
   const w = world({ companies: 3, usage: priced, ...opts })
+  guardedTransport?.(w)
   const previous = globalThis.fetch
   // Every batch of queries the search service was sent, as it was sent.
   const sent: string[][] = []
@@ -49,7 +51,7 @@ async function captured(opts: Partial<WorldOptions> = {}, capture = true, parall
       // The trace store is the shared Db layer; here it is the scan's own store, so the trace's lead list is read from it too.
       setDb(sqliteDb(scan.db))
       try {
-        const result = await runJob(scan.db, scan.job, scan.deps)
+        const result = await runJob(scan.db, scan.job, guardedTransport ? { ...scan.deps, fetchPage: undefined } : scan.deps)
         const db = sqliteDb(scan.db)
         const rows = await listTraces(db, scan.job.user_id)
         const trace = rows.length ? await getTrace(db, scan.job.user_id, rows[0].id) : null
@@ -309,19 +311,52 @@ test('the TrajectDB copy refuses a real run trace that was not redacted', () => 
   assert.throws(() => trajectSpans({ id: 't1', job_id: 'j1', attempt: 1, created_at: 1798078000 }, t), /unredacted/)
 })
 
+test('#2727 a guarded retry exports its final result, not its first transport error', async t => {
+  const attempts = new Map<string, number>()
+  const { rows, trace, w } = await captured({ companies: 2 }, true, 1, world => {
+    t.mock.method(https, 'request', (url: URL, _options: unknown, receive: (response: unknown) => void) => {
+      const req = new EventEmitter()
+      return Object.assign(req, {
+        destroy() {},
+        end() {
+          const doc = world.docs.find(doc => doc.host === url.hostname)
+          assert.ok(doc, 'only a fixture company may be read')
+          const n = (attempts.get(url.href) ?? 0) + 1
+          attempts.set(url.href, n)
+          const code = url.href !== doc.url ? null : n === 1 ? 'ECONNRESET' : n === 2 && doc === world.docs[1] ? 'ETIMEDOUT' : null
+          if (code) return void req.emit('error', Object.assign(new Error(`read ${code}`), { code }))
+          const html = `<title>${doc.title}</title><p>${doc.snippet}</p>`
+          const res = Readable.from([Buffer.from(html)])
+          receive(Object.assign(res, { statusCode: 200, headers: { 'content-type': 'text/html' } }))
+        },
+      })
+    })
+  })
+  assert.ok(trace)
+  const reads = trajectSpans(rows[0], trace).filter(span => span.name === 'page.read')
+  const [recovered, timedOut] = w.docs
+  assert.ok((attempts.get(recovered.url) ?? 0) >= 2)
+  assert.ok((attempts.get(timedOut.url) ?? 0) >= 2)
+  const first = reads.filter(span => attr(span, 'url.domain') === recovered.host)
+  assert.ok(first.some(span => attr(span, 'dazl.read') === true))
+  assert.ok(first.every(span => span.status.code === 1 && attr(span, 'dazl.reason') === undefined))
+  assert.deepEqual(reads.filter(span => attr(span, 'url.domain') === timedOut.host && span.status.code === 2)
+    .map(span => [attr(span, 'dazl.read'), attr(span, 'dazl.reason')]), [[false, 'timeout']])
+})
+
 test('#2727 failed page spans copy one bounded reason without the page path', async () => {
   const { rows, trace } = await captured()
   assert.ok(trace)
   const page = trace.spans.find(span => span.name === 'page.read')
   assert.ok(page)
   const reasons = ['blocked', 'not_found', 'timeout', 'too_large', 'not_html', 'network', 'skipped_by_rule', 'other']
-  const exports = trajectSpans(rows[0], { ...trace, spans: [...reasons, 'private_customer_handle', 'internal-host.example', '/private/page'].map((error, i) => ({
+  const exports = trajectSpans(rows[0], { ...trace, spans: [...reasons, 'unread', 'error', 'private_customer_handle', 'internal-host.example', '/private/page'].map((error, i) => ({
     ...page, id: String(i), name: i % 2 ? 'page.public_reader' : 'page.read', error,
     input: { url: 'https://example.test/private-page-address?source=do-not-copy' },
   })) }).filter(span => span.name === 'page.read' || span.name === 'page.public_reader')
-  const categories = [...reasons, 'other', 'other', 'other']
+  const categories = [...reasons, undefined, undefined, undefined, undefined, undefined]
   assert.deepEqual(exports.map(span => attr(span, 'dazl.reason')), categories)
-  assert.deepEqual(exports.map(span => span.status), categories.map(message => ({ code: 2, message })))
+  assert.deepEqual(exports.map(span => span.status), categories.map(reason => ({ code: 2, message: reason ?? 'other' })))
   assert.ok(exports.every(span => attr(span, 'dazl.ok') === false))
   assert.doesNotMatch(JSON.stringify(otlpBody(exports)), /private-page-address|do-not-copy|private_customer_handle|internal-host\.example|\/private\/page/)
 })

@@ -128,7 +128,9 @@ export function whyReport(request: string, now: readonly Run[], before: readonly
   // The losses are the newest run's: one record, so each count can be checked against its trace.
   const top: RunReasons = reasons.get(newest.trace) ?? { notReady: new Map(), review: new Map(), ruledOut: new Map() }
   const list = (m: Reasons) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-  lines.push(`Failed page reads (newest run${newest.whole ? '' : ', partial trace'}): ${top.pageReadFailures ? list(top.pageReadFailures).map(([reason, n]) => `${n} ${reason}`).join(', ') || '0' : 'unknown'}.`)
+  const pageCounts = top.pageReadFailures && list(top.pageReadFailures).map(([reason, n]) => `${n} ${reason}`).join(', ')
+  const pageSummary = pageCounts || (newest.whole && top.pageReadFailures ? '0' : 'unknown')
+  lines.push(`Failed page reads (newest run${newest.whole ? '' : ', partial trace'}): ${pageSummary}.`)
   const rows = [...top.notReady.values()].reduce((a, b) => a + b, 0)
   const expected = accepted === 'unknown' || ready === 'unknown' ? null : accepted - ready
   // A company ruled out may be ruled out rightly, so only a reason an accepted lead is held for is ever called the biggest loss,

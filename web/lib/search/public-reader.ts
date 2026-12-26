@@ -1,6 +1,6 @@
 import type {SeenPage} from '../discover/agent.ts'
 import {markdownSections} from '../section-evidence.ts'
-import {pageHttpFailure,pageTransportFailure,type PageReadFailure} from '../evals/page-read-failure.ts'
+import {isPageChallenge,pageHttpFailure,pageTransportFailure,type PageReadFailure} from '../evals/page-read-failure.ts'
 
 // Some public request boards answer a server with a browser challenge instead of the page. A person reads them through a
 // rendering reader; so does this. Keyless and free (r.jina.ai), used only for a PUBLIC page the direct reader could not open,
@@ -34,7 +34,7 @@ export async function readThroughPublicReader(url:string,opts:{gapMs?:number;tim
    const links=[...new Set([...markdown.matchAll(/\]\(([^)\s]+)\)/g)].flatMap(m=>{try{const u=new URL(m[1],target);return ['http:','https:'].includes(u.protocol)?[u.href]:[]}catch{return []}}))].slice(0,200)
    // The words as a reader sees them: links keep their text, images and markup go.
    const text=markdown.replace(/!\[[^\]]*\]\([^)]*\)/g,' ').replace(/\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/^#{1,6}\s*/gm,'').replace(/[*_`]{1,3}/g,'').replace(/[^\S\n]+/g,' ').replace(/ ?\n[ \n]*/g,'\n').trim()
-   if(text.length<200)return failed(/verify you are human|captcha|just a moment|access denied/i.test(text)?'blocked':body.length>raw.length?'too_large':'other')
+   if(text.length<200)return failed(isPageChallenge(text)?'blocked':body.length>raw.length?'too_large':'other')
    const title=/^Title: (.+)$/m.exec(raw.slice(0,cut))?.[1]?.trim()||null
    const heading_sections=markdownSections(markdown)
    return {url,title,page_age:null,text,navigation_links:links,...(heading_sections.length?{heading_sections}:{})} as SeenPage
