@@ -42,8 +42,8 @@ the change breaks. Note missing or pre-failing checks in the brief.
 
 ## 2. Start the reviewer
 
-Start it with the `Agent` tool (`subagent_type` = the agent name). If the session does not list the agent, use a
-general-purpose agent with the `model` parameter set to that agent's model and its file's body as the start of the
+Start it with the `Agent` tool (`subagent_type` = the agent name). If the session does not list the agent (an Infinitary
+session never does), do not try the name first: use a general-purpose agent with the `model` parameter set to that agent's model and its file's body as the start of the
 prompt. Do not edit the scoped files while it runs. A timeout, error or empty reply is not approval.
 
 Round 1 brief:
