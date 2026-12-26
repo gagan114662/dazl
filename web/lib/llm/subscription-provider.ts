@@ -83,7 +83,12 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     ...(Object.keys(usage).length ? { usage } : {}),
     ...(typeof data.stop_reason === 'string' ? { stop: data.stop_reason } : {}),
   }
-  if (hold) await hold.settle(codex && out.model === CODEX_MODEL ? 0 : servedCostUsd(out.model, out.usage))
+  if (hold) {
+    const cost = servedCostUsd(out.model, out.usage)
+    const completed = out.text.trim() && !data.refusal && !data.error && out.stop !== 'refusal'
+    const charge = codex && out.model === CODEX_MODEL ? 0 : (!codex || handover) && cost !== null ? (completed ? 0 : null) : cost
+    await hold.settle(charge)
+  }
   return out
 }
 

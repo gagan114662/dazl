@@ -32,7 +32,11 @@ const free = (db: Scan['db'], id: string) => { db.prepare("UPDATE scan_jobs SET 
 // What production's questions cost, in the order the ledger recorded the first of them, repeated: about a cent each (US$0.4953 over 48).
 const PRODUCTION_USD = [0.0078, 0.0057, 0.0112, 0.0129, 0.0141, 0.0025, 0.0229, 0.0103]
 const asProduction = (call: ModelCall) => costing(PRODUCTION_USD[call.n % PRODUCTION_USD.length])
-const settledUsd = (scan: Scan) => scan.calls().filter(c => c.status === 'settled').reduce((sum, c) => sum + (c.actual_usd ?? 0), 0)
+const estimatedUsd = (scan: Scan) => {
+  const estimate = scan.report().discover?.usd
+  assert.ok(typeof estimate === 'number')
+  return estimate
+}
 
 async function ran(w: World, settings: Record<string, string>, opts: { free?: boolean; pages?: (url: string) => string | null } = {}) {
   const real = globalThis.fetch
@@ -80,11 +84,11 @@ test('production shape: a free first search whose budget refuses a question with
   assert.equal(r.row.refusals, 0, 'the ledger\'s own cap refused nothing: the count of its refusals is unchanged')
   assert.deepEqual(calls.filter(c => c.status !== 'refused' && c.status !== 'settled'), [], 'every question that was sent is settled')
   assert.equal(calls.filter(c => c.status === 'settled').length, w.calls.length, 'one settled row for each question the model was asked')
-  // the money: never past the budget, and the search stopped less than one question short of it (a question sets aside about ten times what it costs)
-  const spent = settledUsd(r.scan), largest = Math.max(...refused.map(c => c.reserve_usd))
+  // The model estimate still stops the search less than one question short of the ceiling (#2726).
+  const spent = estimatedUsd(r.scan), largest = Math.max(...refused.map(c => c.reserve_usd))
   assert.ok(spent <= BUDGET_USD + 1e-9, `spent ${spent} of ${BUDGET_USD}`)
   assert.ok(spent > BUDGET_USD - largest, `stopped at ${spent}: less than one question (${largest}) short of ${BUDGET_USD}`)
-  assert.ok(Math.abs(r.row.spent - spent) < 1e-9, 'nothing is left set aside on the ledger')
+  assert.equal(r.row.spent, 0, 'nothing is left set aside on the ledger')
 })
 
 test('questions in flight at once never take a free search past its budget, even when each costs nearly all it set aside', async () => {
@@ -92,7 +96,7 @@ test('questions in flight at once never take a free search past its budget, even
   // had already come back, six questions were sent at once with room for one: the search passed US$0.60 and the US$0.75 set aside for it.
   const w = world({ companies: 40, holdMs: 5, usage: call => call.kind === 'buyer_research_turn' ? costing(0.10) : costing(0.003) })
   const r = await ran(w, { ...FREE, DAZL_SEARCH_RESEARCH_PARALLEL: '6' }, { free: true })
-  const spent = settledUsd(r.scan)
+  const spent = estimatedUsd(r.scan)
   assert.ok(spent <= BUDGET_USD + 1e-9, `spent ${spent}, over its budget of ${BUDGET_USD}`)
   assert.ok(spent <= SET_ASIDE_USD, `spent ${spent}, over the ${SET_ASIDE_USD} set aside`)
   assert.ok(spent > BUDGET_USD - 0.11 - 0.10, `spent ${spent}, well short of its budget`)
@@ -110,7 +114,7 @@ test('refused while room remained: what questions in flight set aside is not spe
   // of what six questions had set aside, refused the next one (over_cap) with most of the budget unspent, and the search ended there.
   const w = world({ companies: 120, holdMs: 3, usage: asProduction })
   const r = await ran(w, { DAZL_HERMES_SEARCH: '1', DAZL_SCAN_CAP_CAD: '1.5', DAZL_SEARCH_RESEARCH_PARALLEL: '6' })
-  const calls = r.scan.calls(), refused = calls.filter(c => c.status === 'refused'), spent = settledUsd(r.scan)
+  const calls = r.scan.calls(), refused = calls.filter(c => c.status === 'refused'), spent = estimatedUsd(r.scan)
   assert.ok(w.flight.peak >= 4, `${w.flight.peak} questions were out at once`)
   assert.deepEqual(refused.filter(c => c.reason !== 'scan_spend_cap'), [], 'the ledger never refused a question for what others had set aside')
   assert.ok(refused.length >= 1, 'it ended at its own budget')
@@ -139,12 +143,14 @@ for (const [name, parallel, turns] of [['one company at a time', '1', 0], ['thre
     const calls = r.scan.calls()
     assert.deepEqual(calls.map(c => [c.kind, c.status, c.reason]), w.calls.map(() => ['llm.anthropic', 'settled', null]), 'every question is one settled row, and there is no other row')
     const expected = w.calls.reduce((sum, c) => sum + asProduction(c).input_tokens * 3 / 1e6, 0)   // whole tokens at US$3 a million
-    assert.ok(Math.abs(settledUsd(r.scan) - expected) < 1e-6 && Math.abs(r.row.spent - expected) < 1e-6, `spent ${settledUsd(r.scan)}, the sum of what each answer cost (${expected})`)
+    assert.equal(estimatedUsd(r.scan).toFixed(6), expected.toFixed(6))
+    assert.ok(calls.every(c => c.actual_usd === 0))
+    assert.equal(r.row.spent.toFixed(6), '0.000000')
   })
 }
 
-// The free search is the operator's money. One that ends finished and partial with no lead saved is a search that ran: it counts
-// what it really cost. The account's first such search is given back (once per account, ever: test/empty-search-giveback-1910.test.ts),
+// A finished partial search with no saved leads can still have used subscription model room.
+// The account's first such search is given back (once per account, ever: test/empty-search-giveback-1910.test.ts),
 // so a new account whose first search finds nothing does not lose a free search; the next one uses a free search, so it cannot be
 // started again and again for nothing. (Before #1910 it ended failed, and a failed search gives its place back and counts nothing.)
 for (const [name, pages, kept] of [['every company it researched was dropped', () => null, 13], ['no company was researched at all', null, 0]] as const) {
@@ -182,11 +188,10 @@ for (const [name, pages, kept] of [['every company it researched was dropped', (
         await settleTrialReservation(scan.db, 'second', 1)
         assert.equal(trialStatus(scan.db, account, '203.0.113.7').used, 1, 'the second one is not given back')
         scan.db.prepare("DELETE FROM trial_scans WHERE job_id = 'second'").run(); scan.db.prepare("DELETE FROM trial_reservations WHERE id = 'res-2'").run(); scan.db.prepare("DELETE FROM scan_jobs WHERE id = 'second'").run()
-        // and the account is charged what the search really cost: not nothing, and not the whole US$0.75
-        const spent = settledUsd(scan), left = await trialAllowanceLeft(sqliteDb(scan.db), account)
+        const estimate = estimatedUsd(scan), left = await trialAllowanceLeft(sqliteDb(scan.db), account)
         assert.ok(left, 'the account has an allowance')
-        assert.ok(spent > 0.3 && spent <= BUDGET_USD + 1e-9, `the search cost ${spent}`)
-        assert.ok(Math.abs((left.total_usd - left.left_usd) - spent) < 1e-6, `the account is charged ${left.total_usd - left.left_usd} for a search that cost ${spent}`)
+        assert.ok(estimate > 0.3 && estimate <= BUDGET_USD + 1e-9, `the model estimate was ${estimate}`)
+        assert.equal(left.left_usd, left.total_usd, '#2726: the subscription used none of the cash allowance')
         // the job is over: nothing reruns it by itself (not pending, one attempt, nothing held)
         assert.equal(row.attempts, 1)
         assert.deepEqual(scan.calls().filter(c => c.status === 'reserved'), [])

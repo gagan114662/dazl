@@ -1,10 +1,11 @@
-// The model provider refused a question for its rate limit, and the gateway passed that on with proof that nothing ran. Only then is
-// the question free in dazl's ledger. A 429 with no proof keeps its estimate there, as before, and nothing is ever sent again.
-// #2124: either way the failed search is not charged to the person.
+// #2124: release a rate-limited question's hold only when the gateway proves it was never sent.
+// A 429 without proof keeps its hold. Neither case charges the person for the failed search.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { CONTRACT, gatewayEnv, scanOf, withEnv, world, type ModelCall } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
+import { sqliteDb } from '../lib/db/client.ts'
+import { historyJobs } from '../lib/scan/history-jobs.ts'
 
 publicDns()
 
@@ -80,14 +81,19 @@ test('control: one unproven refusal beside a proven one keeps its estimate, and 
   assert.doesNotMatch(`${outcome.label} ${outcome.detail}`, /did not run/i)
 })
 
-test('#2124 a proven limit after paid steps frees only the refused question in the ledger, and the person is not charged', async () => {
-  const { scan, w, cost, outcome } = await search(call => { if (call.company === 'Buyer 1 Offices') return limited() })
+test('#2124 and #2726: a proven limit after no-charge subscription steps still says the search stopped early', async () => {
+  const { scan, w, cost, report, outcome } = await search(call => { if (call.company === 'Buyer 1 Offices') return limited() })
   assert.equal(scan.row().error, 'provider_rate_limited')
   assert.equal(w.calls.filter(c => c.company === 'Buyer 1 Offices').length, 1)
-  assert.equal(scan.calls().filter(c => c.actual_usd === 0).length, 1)
-  assert.ok(scan.calls().some(c => c.actual_usd! > 0) && cost > 0)
+  assert.equal(scan.calls().length, w.calls.length)
+  assert.equal(report.discover.requests, w.calls.length - 1)
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0))
+  assert.equal(cost, 0)
   assert.match(outcome.detail!, /stopped early\. dazl didn't charge you for this search\./)
   assert.deepEqual(outcome.next, { text: 'Try again', href: '/app/leads', rerun: true })
+  const history = (await historyJobs(sqliteDb(scan.db), scan.job.user_id)).find(job => job.id === scan.id)
+  assert.ok(history)
+  assert.equal(scanOutcome(history).detail, outcome.detail)
 })
 
 test('the other steps of a search free a proven refusal too, and stop the attempt', async () => {

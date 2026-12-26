@@ -100,7 +100,8 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-a
       assert.ok(transports.length >= 4)
       if (mode === 'both-plans') {
         assert.ok(transports.every(t => t === 'plans'), 'a gateway that hands over between the plans is asked for both, Claude first')
-        assert.ok(rows.every(r => r.status === 'settled'), 'a Claude answer is priced, so nothing is left uncertain')
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), '#2726: the handover Claude answers came from the subscription')
+        assert.equal(result.usd, transports.length * 0.0006)
       } else if (mode === 'codex-asked-claude-answered') {
         assert.ok(transports.every(t => t === 'codex'))
         assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0), 'an answer from any other model is priced, never free')
@@ -109,7 +110,8 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-a
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), 'a Codex answer costs the search nothing')
       } else {
         assert.ok(transports.every(t => t === undefined), 'a customer\'s search never takes the test route')
-        assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0))
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), '#2726: the regular route has subscription authentication too')
+        assert.equal(result.usd, transports.length * 0.0006)
       }
     } finally {
       globalThis.fetch = realFetch

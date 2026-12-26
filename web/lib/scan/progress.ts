@@ -149,8 +149,8 @@ const DISCOVER_CUT_SHORT_WORDS: Record<string, string> = Object.assign(Object.cr
   account_spend_limit: "the account reached its daily or monthly AI limit, so the search finished with the companies it had already checked",
   markets_unsearched: 'not every country named in the request was searched',
 })
-export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; retry_at?: number; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
-  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { code?: string | null; spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null; retry_at?: unknown } | null }
+export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: string): { failed_sources: string[]; reject_reasons: Record<string, number> | null; search_hits: number | null; partial_sources: string[]; stop_refusal_reason: string | null; provider_refusal?: 'service' | 'own_key' | 'own_key_credit' | 'request'; retry_at?: number; discovery_answered?: true; empty_reason?: string; stop_room?: { left_usd: number; needed_usd: number } } & SourceFindings {
+  const rep = (report && typeof report === 'object' ? report : {}) as { discover?: { stop?: string; searches?: number; requests?: number; returned?: number; shown?: number; cut_short?: unknown; people_not_looked_up?: unknown } | null; funnel?: { review_reasons?: Record<string, number>; drop_reasons?: Record<string, number> }; search?: { hits_unique_urls?: number | null; hits_raw?: number | null; ok?: number | null; attempted?: number | null } | null; stop?: { code?: string | null; spend_refusal_reason?: string | null; room?: { left_usd?: unknown; needed_usd?: unknown } | null; retry_at?: unknown } | null }
   const partial = new Map(rows.map(r => [String(r.collector ?? ''), /^error_partial:(\d+)_of_(\d+)/.exec(String(r.status ?? ''))] as const))
   const failed = progressOf(rows, jobStatus).filter(p => p.status === 'failed').map(p => { const m = partial.get(p.source); return m ? `${p.source} (${m[1]} of ${m[2]} requests failed)` : p.note ? `${p.source} (${p.note})` : p.source })
   const search = rep.search ?? null
@@ -199,6 +199,7 @@ export function outcomeInputs(report: unknown, rows: SourceRunRow[], jobStatus: 
     ...(stop_room ? { stop_room } : {}),
     ...(provider_refusal ? { provider_refusal } : {}),
     ...(amount(retry_at) ? { retry_at } : {}),
+    ...(provider_refusal === 'service' && (discover?.requests ?? 0) > 0 ? { discovery_answered: true as const } : {}),
     // #1910: a search its spending limit ended before any company's check was finished did not come back empty: it stopped. Rewording is not the remedy.
     ...(searchedWithoutCandidates ? { empty_reason: rep.stop?.code === 'budget_stopped'
       ? 'The search reached its spending limit before it finished checking any company it had found. This does not show that no matching companies exist. A narrower request costs less to search.'
