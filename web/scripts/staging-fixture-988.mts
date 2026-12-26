@@ -1,8 +1,16 @@
 // #988 staging sample-data loader (DRY-RUN by default). Inserts ONE clearly tagged synthetic saved run with four leads that cover the date cases the app pages must render
 // (future / recent / old / missing event date) into the EXISTING staging QA workspace, and nothing else.
 //
-//   Plan only (default):  DAZL_ENV=staging DB_PATH=/var/lib/dazl-staging/app.db node --experimental-strip-types scripts/staging-fixture-988.mts
-//   Apply (after review): ... scripts/staging-fixture-988.mts --apply --tenant-id=<id printed by the plan>
+// For direct invocation, use the file identities verified by the host wrapper and the inbox and tenant from the running staging service.
+// APPLY_TENANT_ID comes from the reviewed plan.
+//   Plan only (default): DAZL_ENV=staging DB_PATH=/var/lib/dazl-staging/app.db \
+//     OUTREACH_TEST_INBOX="${OUTREACH_TEST_INBOX:?}" OUTREACH_TEST_TENANT_ID="${OUTREACH_TEST_TENANT_ID:?}" \
+//     DAZL_FIXTURE_DB_IDENTITY="${DAZL_FIXTURE_DB_IDENTITY:?}" DAZL_FIXTURE_PROD_DB_IDENTITY="${DAZL_FIXTURE_PROD_DB_IDENTITY:?}" \
+//     node --experimental-strip-types scripts/staging-fixture-988.mts
+//   Apply (after review): DAZL_ENV=staging DB_PATH=/var/lib/dazl-staging/app.db \
+//     OUTREACH_TEST_INBOX="${OUTREACH_TEST_INBOX:?}" OUTREACH_TEST_TENANT_ID="${OUTREACH_TEST_TENANT_ID:?}" \
+//     DAZL_FIXTURE_DB_IDENTITY="${DAZL_FIXTURE_DB_IDENTITY:?}" DAZL_FIXTURE_PROD_DB_IDENTITY="${DAZL_FIXTURE_PROD_DB_IDENTITY:?}" \
+//     node --experimental-strip-types scripts/staging-fixture-988.mts --apply --tenant-id="${APPLY_TENANT_ID:?}"
 //
 // Guards (all must hold, each refuses with a named reason and writes nothing):
 //   - DAZL_ENV is exactly 'staging' (lib/staging.ts); production, unset or anything else refuses;

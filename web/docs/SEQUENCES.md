@@ -66,6 +66,9 @@ The list alone controls short sequence timing, never permission to bypass the ga
 The #988 staging fixture also requires that the unique user matching
 `OUTREACH_TEST_INBOX` belong to `OUTREACH_TEST_TENANT_ID`. Changing only the
 address cannot select another workspace, and the plan does not print the inbox.
+If the approved inbox changes, first-touch and verification fixture creation
+refuses to reuse a saved fixture for the old inbox. Nothing is removed or changed.
+The existing Remove controls still apply their own checks before deleting a fixture.
 
 The grant is rechecked at draft and send time, including after token refresh.
 Removing or changing the designated workspace or inbox, or removing the allowlist

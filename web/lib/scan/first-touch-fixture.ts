@@ -30,12 +30,12 @@ export const FIRST_TOUCH_FIXTURE_EXCERPT = 'Test-only fixture text (not a real q
 
 export interface FirstTouchFixture { jobId: string; leadId: string; created: boolean }
 
-function fixtureLead(db: Database.Database, tenantId: string): { jobId: string; leadId: string } | null {
-  const r = db.prepare(`SELECT j.id AS job_id, l.id AS lead_id FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id
+function fixtureLead(db: Database.Database, tenantId: string): { jobId: string; leadId: string; contact: string | null } | null {
+  const r = db.prepare(`SELECT j.id AS job_id, l.id AS lead_id, l.contact FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id
     WHERE j.user_id = ? AND j.business_name = ? AND j.industry = 'test only' AND j.location = 'test only'
       AND l.company = ? AND l.source_kind = 'test' ORDER BY j.created_at, j.id LIMIT 1`)
-    .get(tenantId, FIRST_TOUCH_FIXTURE_JOB, FIRST_TOUCH_FIXTURE_COMPANY) as { job_id: string; lead_id: string } | undefined
-  return r ? { jobId: r.job_id, leadId: r.lead_id } : null
+    .get(tenantId, FIRST_TOUCH_FIXTURE_JOB, FIRST_TOUCH_FIXTURE_COMPANY) as { job_id: string; lead_id: string; contact: string | null } | undefined
+  return r ? { jobId: r.job_id, leadId: r.lead_id, contact: r.contact } : null
 }
 
 export function firstTouchFixtureExists(db: Database.Database, tenantId: string): boolean {
@@ -48,7 +48,10 @@ export function createFirstTouchFixture(db: Database.Database, tenantId: string,
   if (!inbox) throw new FixtureError('test_tenant_only')
   return db.transaction((): FirstTouchFixture => {
     const existing = fixtureLead(db, tenantId)
-    if (existing) return { ...existing, created: false }
+    if (existing) {
+      if (existing.contact !== inbox) throw new FixtureError('stale_fixture')
+      return { jobId: existing.jobId, leadId: existing.leadId, created: false }
+    }
     const jobId = randomBytes(12).toString('hex')
     const leadId = randomBytes(12).toString('hex')
     // A finished play with no run budget and not trial-funded (autopilot's candidate rule, newLeadsSql), no request text
