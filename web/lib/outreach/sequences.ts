@@ -454,7 +454,7 @@ interface Held { stop?: string }
 // recipient, withdrawn evidence, and a website that needs confirming or a quarantined lead.
 const sequenceStop = (v: { rule: string; code: string }): string | null =>
   v.rule === 'likely_recipient' ? (v.code === LIKELY_NEEDS_CLICK ? v.code : null)
-    : v.rule === 'lead_exclusion' || v.rule === 'lead_ungraded' || v.rule === 'recipient_allowed' || v.rule === 'evidence' ? v.code
+    : v.rule === 'lead_exclusion' || v.rule === 'lead_ungraded' || v.rule === 'recipient_allowed' || v.rule === 'stored_test_recipient' || v.rule === 'evidence' ? v.code
       : v.rule === 'domain_review' && (v.code === 'domain_unconfirmed' || v.code === 'lead_quarantined') ? v.code : null
 
 // Whether a set that started in an app-password mailbox has a step approved and past its wait (a set whose first email
@@ -655,7 +655,7 @@ export async function runSequences(db: Database.Database, tenantId: string, busi
         case 'own:claims': release(); stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', 'claims_changed', now); skip('claims_changed'); return {}
         case 'own:words': releaseAny(); return { stop: 'changed_since_approval' }
         case 'own:switches': case 'suppressed': releaseAny(); return {}
-        case 'lead_exclusion': case 'lead_ungraded': case 'recipient_allowed': case 'contact_purpose': case 'recipient_mailbox': case 'currentness': case 'discover_hold': case 'evidence': case 'domain_review': case 'own:policy': {
+        case 'lead_exclusion': case 'lead_ungraded': case 'recipient_allowed': case 'stored_test_recipient': case 'contact_purpose': case 'recipient_mailbox': case 'currentness': case 'discover_hold': case 'evidence': case 'domain_review': case 'own:policy': {
           releaseAny()
           const why = v.rule === 'own:policy' ? v.code : sequenceStop(v)
           if (why) stopSequenceForThread(db, tenantId, s.lead_id, 'stopped', why, now)
