@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
-import { ownerGuarded } from '../lib/llm/owner-guard.ts'
+import { inAccount, ownerGuarded } from '../lib/llm/owner-guard.ts'
 import { anthropicModel, ProviderError } from '../lib/llm/provider.ts'
-import { poolRows } from '../lib/llm/spend-pool.ts'
-import { SpendRefused } from '../lib/llm/spend-guard.ts'
+import { poolRows, sharedPool } from '../lib/llm/spend-pool.ts'
+import { guardProvider, PooledGuard, SpendGuard, SpendRefused } from '../lib/llm/spend-guard.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
 import { type Db } from '../lib/db/client.ts'
 import { reserveScanSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, unitCostUsd } from '../lib/scan/spend-cap.ts'
@@ -142,6 +142,24 @@ for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const
     })
   })
 }
+
+bothEngines('#2726 a verified subscription answer still consumes the paired run model limit', async ({ db }) => {
+  const run = new SpendGuard(0.02)
+  const account = new PooledGuard(sharedPool(db, tenant, { day: 1 }), { trackPending: true })
+  const provider = guardProvider(inAccount({ db, tenantId: tenant, limits: null }, subscriptionProvider), [run, account], undefined, undefined, true)
+  const estimate = 0.012
+  const fetchImpl: typeof fetch = async url => String(url).endsWith('/health')
+    ? Response.json(CONTRACT)
+    : Response.json({ model: CONTRACT.model, response: 'A rewritten draft', usage: costing(estimate) })
+  await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }, async () => {
+    assert.equal(await provider.complete!('', 'Draft a response', fetchImpl, 600), 'A rewritten draft')
+    assert.ok(Math.abs(run.reservedUsd - estimate) < 0.00001)
+    const rows = await poolRows(db, tenant)
+    assert.deepEqual(rows.map(row => [Number(row.reserved_usd), Number(row.reported_usd)]), [[0, 0]])
+    await assert.rejects(() => provider.complete!('', 'Polish the draft', fetchImpl, 600),
+      (error: unknown) => error instanceof SpendRefused && error.reason === 'over_limit')
+  })
+})
 
 bothEngines('#2726 a drafted refusal cannot free its reservation or admit another paid call', async ({ db }) => {
   const ctx = await scan(db)

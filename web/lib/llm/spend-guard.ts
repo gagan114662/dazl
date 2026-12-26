@@ -138,7 +138,7 @@ export interface Reservation {
   // The pending-settlement marker each tracking pool wrote for this reservation (PooledGuard.trackPending).
   pending: Map<PooledGuard, string>
   done: Set<SpendGuard>
-  settlement: { deltaUsd: number; reportedUsd: number | null } | null
+  settlement: { deltaUsd: number; reportedUsd: number | null; subscription?: true } | null
   settled: boolean
 }
 const pooled = (g: SpendGuard): g is PooledGuard => g instanceof PooledGuard
@@ -166,22 +166,21 @@ export async function reserveAllUsd(guards: SpendGuard[], usd: number, nativePen
   }
   return r
 }
-// Move this reservation by delta on every guard it was made on; reportedUsd is the known model charge,
-// including zero for verified subscription answers. Everything is checked before anything changes: the guards must be exactly the reservation's
-// (any order), the amounts finite (reportedUsd null or >= 0), and a retry must carry the first attempt's amounts. A
-// refused settle has no effect. Each guard moves at most once; a failure partway is retried by calling again.
-export async function settleAll(guards: SpendGuard[], deltaUsd: number, reportedUsd: number | null, r: Reservation): Promise<void> {
+// A settlement applies only to the original guards, in any order. The delta and known cost must be finite,
+// and retries must use the same amounts and settlement mode. Each guard moves at most once, even after a partial failure.
+export async function settleAll(guards: SpendGuard[], deltaUsd: number, reportedUsd: number | null, r: Reservation, subscription = false): Promise<void> {
   if (r.settled) throw new Error('reservation already settled')
   if (guards.length !== r.guards.length || new Set(guards).size !== guards.length || !guards.every(g => r.guards.includes(g))) {
     throw new Error('settle refused: not the guards this reservation was made on')
   }
   if (!Number.isFinite(deltaUsd) || (reportedUsd !== null && !(Number.isFinite(reportedUsd) && reportedUsd >= 0))) throw new Error('settle refused: invalid settle amount')
-  if (r.settlement && (r.settlement.deltaUsd !== deltaUsd || r.settlement.reportedUsd !== reportedUsd)) throw new Error('settle refused: a retry with different amounts')
-  r.settlement = { deltaUsd, reportedUsd }
+  if (r.settlement && (r.settlement.deltaUsd !== deltaUsd || r.settlement.reportedUsd !== reportedUsd || Boolean(r.settlement.subscription) !== subscription)) throw new Error('settle refused: a retry with different amounts')
+  r.settlement = { deltaUsd, reportedUsd, ...(subscription ? { subscription: true } : {}) }
   // Order of the reservation; each guard is marked done only after it moved, so an error leaves exactly the rest to retry.
   for (const g of r.guards) {
     if (r.done.has(g)) continue
-    if (pooled(g)) await g.settleShared(deltaUsd, reportedUsd, r.at.get(g)!, r.pending.get(g))
+    // Keep the model estimate on the run guard. Account pools only count cash charges.
+    if (pooled(g)) await g.settleShared(subscription ? -r.usd : deltaUsd, subscription ? 0 : reportedUsd, r.at.get(g)!, r.pending.get(g))
     else g.settle(deltaUsd)
     r.done.add(g)
   }
@@ -234,7 +233,7 @@ export const anthropicCountTokens: TokenCounter = async (apiKey, model, prompt, 
 // research: when given, a research call is allowed: it reserves `reserveUsd` (a worst case: search results come back as
 // billed input, so no prompt-based bound exists), then settles to the cost the vendor reported, or keeps the reserve when
 // it reported none. Without it, research is refused as before (a run with its own max_usd).
-// settle: when true, a completion settles to zero for a verified subscription answer, or to completionCost for a key-funded answer.
+// settle: when true, completionCost still counts toward run limits. Only the account pool settles a verified subscription answer at zero.
 // An overrun past the limit is recorded and refuses later reservations; no usage keeps the full reservation and refuses
 // later calls through these guards, and an unknown cost (unpriced served model, invalid
 // counts) counts the rest of the limit as spent (for a pool: its shortest window). complete() then goes through completeDetailed so its usage is seen too.
@@ -297,9 +296,10 @@ const subscriptionCompletions = new WeakSet<DetailedCompletion>()
 export function markSubscriptionCompletion(d: DetailedCompletion): void { subscriptionCompletions.add(d) }
 
 async function settleCompletion(g: SpendGuard[], held: Reservation, d: DetailedCompletion): Promise<void> {
-  const cost = subscriptionCompletions.has(d) ? { usd: 0 } : completionCost(d.model, d.usage)
+  const cost = completionCost(d.model, d.usage)
+  const subscription = subscriptionCompletions.has(d)
   const record = async () => {
-    if ('usd' in cost) { if (!held.settled) await settleAll(g, cost.usd - held.usd, cost.usd, held) }
+    if ('usd' in cost) { if (!held.settled) await settleAll(g, cost.usd - held.usd, cost.usd, held, subscription) }
     else if (cost.unknown === 'no_usage') { if (!held.settled) await settleAll(g, 0, null, held) } // the reservation stands; only its marker goes
     else for (const x of g) { if (x instanceof PooledGuard) await x.exhaustShared(held.at.get(x)!, held.pending.get(x)); else x.exhaust() }
   }
