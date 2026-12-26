@@ -24,7 +24,7 @@ that is ready for the lead agent. Your updates may go unread until you stop, so 
    `.claude/agents`, not the council that `sol-loop` suggests; say which one in your hand-off, never in the PR, which names
    no model.
 4. **File the PR with the `file-pr` skill.** Bring `main` in first (see "Updating from main"). Put the review
-   result and one line on how you proved the change in the description.
+   result as recorded by `sol-loop` and one line on how you proved the change in the description. Keep stuck and working-tree results explicit so the lead can review the actual head.
 5. **Babysit the PR with the `babysit-pr` skill.** Fix real CI failures and review findings. Prove each fix
    before you push it. When a fix changes behavior, run the review again on the new diff.
 6. **Stop at the gate and hand off.** See "Ready for the lead agent".
