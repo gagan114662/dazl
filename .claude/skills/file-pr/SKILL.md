@@ -12,6 +12,13 @@ Before filing, check whether a PR for this branch already exists. Review the
 diff locally against the base branch (usually `origin/main`) to make sure its
 contents match the goal.
 
+When triaging several known issue numbers for a PR, read their current states
+in a batch instead of calling `gh issue view` once per issue. From the repository
+root, run `python3 .claude/skills/file-pr/scripts/issue-status.py --repo OWNER/REPO ISSUE [ISSUE ...]`
+with up to 25 numbers per request. It returns number, state and update time in
+input order; it does not read issue bodies or PR checks. Read the selected issue's
+full body before filing. If the batch fails, use the normal individual issue read.
+
 PR titles usually become commit messages, so follow the repository's title
 conventions. Look at recently merged PRs and Git history for examples. Prefer a
 concise, human-readable title that explains why the change matters:
