@@ -1,6 +1,8 @@
 // The posting a job-board address names on a board whose own record dazl reads: one posting, never a board's front page. Kept apart
 // from ats-dates.ts because the lead card reads it in the browser (lib/scan/why-now.ts), and ats-dates.ts loads lib/scan/evidence.ts,
 // which reads process.env when it loads.
+import { atsPostingRef, atsRecordUrl, listedAshbyPosting } from '../sources/ats-posting.ts'
+
 export type AtsPlatform = 'greenhouse' | 'lever' | 'workable' | 'ashby' | 'smartrecruiters'
 
 export interface AtsPosting {
@@ -57,23 +59,20 @@ export function atsPosting(url: string | URL): AtsPosting | null {
       readTitle: j => obj(j).title,
     }
 
-  if (host === 'jobs.ashbyhq.com' && seg.length >= 2 && /^[0-9a-f-]{36}$/i.test(seg[1]))
+  if (host === 'jobs.ashbyhq.com') {
+    const ref = atsPostingRef(String(url))
+    if (!ref) return null
+    const field = (body: unknown, name: string) => {
+      const job = listedAshbyPosting(body, ref)
+      return job && job !== 'missing' ? job[name] : undefined
+    }
     return {
       platform: 'ashby',
-      apiUrl: `https://api.ashbyhq.com/posting-api/job-board/${enc(seg[0])}`,
-      read: j => {
-        const jobs = obj(j).jobs
-        const id = seg[1]
-        const hit = Array.isArray(jobs) ? jobs.map(obj).find(x => x.id === id || String(x.jobUrl ?? '').includes(id)) : null
-        return obj(hit).publishedAt
-      },
-      readTitle: j => {
-        const jobs = obj(j).jobs
-        const id = seg[1]
-        const hit = Array.isArray(jobs) ? jobs.map(obj).find(x => x.id === id || String(x.jobUrl ?? '').includes(id)) : null
-        return obj(hit).title
-      },
+      apiUrl: atsRecordUrl(ref),
+      read: j => field(j, 'publishedAt'),
+      readTitle: j => field(j, 'title'),
     }
+  }
 
   if (host === 'jobs.smartrecruiters.com' && seg.length >= 2) {
     const m = /^(\d{6,})(?:-|$)/.exec(seg[1])

@@ -16,7 +16,7 @@ import { dateMentions, eventYears } from '../scan/date-in-text.ts'
 import { dayStatedForEvent, eventDateBound } from '../scan/event-date-binding.ts'
 import { discoveryHiringDateProven, isDiscoveryHiringLead } from '../scan/timing-proof.ts'
 import { discoveryHiringSignal } from '../scan/hiring-lead.ts'
-import { atsDate, careersAtsDate, postingExpired } from './ats-dates.ts'
+import { atsDate, atsPosting, careersAtsDate, postingExpired } from './ats-dates.ts'
 import { dateRivals, namesOtherMonth, reasonAgeDays, reasonLimitDays, reasonStale } from './reason-dates.ts'
 
 // confirmed: the page text (as Claude's reader returned it, or as dazl fetched it) names the company.
@@ -639,8 +639,10 @@ export function postingRecord(u: URL): { url: string; day: (j: unknown) => unkno
     return { url: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(seg[0])}/jobs/${seg[2]}`, day: j => obj(j).first_published }
   if (/^jobs\.(?:eu\.)?lever\.co$/.test(h) && seg.length >= 2 && /^[0-9a-f-]{36}$/i.test(seg[1]))
     return { url: `${h === 'jobs.eu.lever.co' ? 'https://api.eu.lever.co/v0/postings/' : 'https://api.lever.co/v0/postings/'}${encodeURIComponent(seg[0])}/${seg[1]}`, day: j => obj(j).createdAt }
-  if (h === 'jobs.ashbyhq.com' && seg.length >= 2 && /^[0-9a-f-]{36}$/i.test(seg[1]))
-    return { url: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(seg[0])}`, day: j => { const jobs = obj(j).jobs; const hit = Array.isArray(jobs) ? jobs.find(x => obj(x).id === seg[1] || String(obj(x).jobUrl ?? '').includes(seg[1])) : null; return obj(hit).publishedAt } }
+  if (h === 'jobs.ashbyhq.com') {
+    const record = atsPosting(u)
+    return record ? { url: record.apiUrl, day: record.read } : null
+  }
   return null
 }
 // The named person's own LinkedIn profile, when the proof page links it (Quest, staging rerun 2026-11-23: a job posting linked the

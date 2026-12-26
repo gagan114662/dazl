@@ -11,9 +11,23 @@ import { stripHtml } from '../page-markup.ts'
 // createdAt; never updated_at), so a hiring candidate cited to this URL can be dated by it (lib/scan/runner.ts).
 // A posting the board no longer lists is "not found" (a closed posting), never a guess.
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
+const ASHBY_BOARD_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?: +[A-Za-z0-9_.-]+)*$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export type AtsKind = 'ashby' | 'greenhouse' | 'lever'
 export interface AtsPostingRef { kind: AtsKind; org: string; id: string }
+
+// Read the path before URL normalizes dot segments, controls or backslashes.
+export function ashbyBoardPath(raw: string): string | null {
+  const path = /^https:\/\/[^/?#\\]+(\/[^?#]*)/i.exec(raw.trim())?.[1]
+  if (!path || /[\x00-\x1f\x7f\\]/.test(path) || path.includes('//')) return null
+  if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(path)) return null
+  return path
+}
+
+export function ashbyBoardName(segment: string): string | null {
+  const name = segment.replace(/%20/g, ' ')
+  return name.length <= 64 && ASHBY_BOARD_NAME.test(name) ? name : null
+}
 
 // The posting a URL names, or null. Only the documented posting shapes:
 //   https://jobs.ashbyhq.com/{org}/{uuid}[/application]
@@ -26,7 +40,15 @@ export function atsPostingRef(raw: string): AtsPostingRef | null {
   try { u = new URL(raw) } catch { return null }
   if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null
   const host = u.hostname.toLowerCase(), parts = u.pathname.split('/').filter(Boolean)
-  if (host === 'jobs.ashbyhq.com' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'application')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'ashby', org: parts[0], id: parts[1].toLowerCase() }
+  if (host === 'jobs.ashbyhq.com') {
+    const original = ashbyBoardPath(raw)
+    if (!original) return null
+    const posting = /^\/([^/]+)\/([^/]+)(?:\/application)?\/?$/.exec(original)
+    if (!posting || !UUID.test(posting[2])) return null
+    const org = ashbyBoardName(posting[1])
+    if (!org) return null
+    return { kind: 'ashby', org, id: posting[2].toLowerCase() }
+  }
   if (/^(?:boards|job-boards)\.greenhouse\.io$/.test(host) && parts.length === 3 && parts[1] === 'jobs' && TOKEN.test(parts[0]) && /^\d{1,15}$/.test(parts[2])) return { kind: 'greenhouse', org: parts[0], id: parts[2] }
   if (host === 'jobs.lever.co' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'apply')) && TOKEN.test(parts[0]) && UUID.test(parts[1])) return { kind: 'lever', org: parts[0], id: parts[1].toLowerCase() }
   return null
@@ -40,13 +62,17 @@ export function atsPublisherRef(raw: string): Pick<AtsPostingRef, 'kind' | 'org'
   let url: URL
   try { url = new URL(raw) } catch { return null }
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) return null
+  if (url.hostname === 'jobs.ashbyhq.com') {
+    const match = /^\/([^/]+)\/?$/.exec(ashbyBoardPath(raw) ?? '')
+    const org = match && ashbyBoardName(match[1])
+    return org ? { kind: 'ashby', org } : null
+  }
   const match = /^\/([^/]+)\/?$/.exec(url.pathname)
   if (!match || !TOKEN.test(match[1])) return null
   const org = match[1]
   switch (url.hostname) {
     case 'boards.greenhouse.io':
     case 'job-boards.greenhouse.io': return { kind: 'greenhouse', org }
-    case 'jobs.ashbyhq.com': return { kind: 'ashby', org }
     case 'jobs.lever.co': return { kind: 'lever', org }
     default: return null
   }
@@ -55,7 +81,7 @@ export function atsPublisherRef(raw: string): Pick<AtsPostingRef, 'kind' | 'org'
 // The board's public API URL for the record (the hosts lib/legal/policy.ts lists as public sources). Ashby has no
 // single-posting endpoint: its board endpoint lists the postings and the record is picked by id.
 export function atsRecordUrl(r: AtsPostingRef): string {
-  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${r.org}`
+  if (r.kind === 'ashby') return `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(r.org)}`
   if (r.kind === 'greenhouse') return `https://boards-api.greenhouse.io/v1/boards/${r.org}/jobs/${r.id}`
   return `https://api.lever.co/v0/postings/${r.org}/${r.id}?mode=json`
 }
@@ -94,20 +120,26 @@ const BOARD: Record<AtsKind, string> = { ashby: 'Ashby', greenhouse: 'Greenhouse
 // company: the employer's name as the board's record states it (#1126: Greenhouse company_name; the Ashby job-board and
 // Lever postings APIs state none, checked against the live APIs 2026-11-13), '' when not stated. org is the board slug.
 export interface AtsRecord { title: string; location: string; header: string; posted: string | null; description: string; html: boolean; board: string; org: string; company: string }
+
+export function listedAshbyPosting(body: unknown, r: AtsPostingRef): Record<string, unknown> | 'missing' | null {
+  if (!isObj(body) || !Array.isArray(body.jobs)) return null
+  // Only an ID-absent record can fall back to the exact posting URL.
+  const jobs = body.jobs.filter(isObj)
+  const job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
+    if ((j.id != null && j.id !== '') || typeof j.jobUrl !== 'string') return false
+    const ref = atsPostingRef(j.jobUrl)
+    return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
+  })
+  return !job || job.isListed === false ? 'missing' : job
+}
+
 // 'missing': an Ashby board that answered but does not list this posting (closed or unlisted).
 export function atsRecord(body: unknown, r: AtsPostingRef): AtsRecord | 'missing' | null {
   let job: Record<string, unknown> | null = null
   if (r.kind === 'ashby') {
-    if (!isObj(body) || !Array.isArray(body.jobs)) return null
-    // A URL can identify an entry only if its own ID is missing. Require
-    // the whole public posting on this board, never just an ID suffix.
-    const jobs = body.jobs.filter(isObj)
-    job = jobs.find(j => str(j.id).toLowerCase() === r.id) ?? jobs.find(j => {
-      if (j.id != null && j.id !== '') return false
-      const ref = atsPostingRef(str(j.jobUrl))
-      return ref?.kind === r.kind && ref.org === r.org && ref.id === r.id
-    }) ?? null
-    if (!job || job.isListed === false) return 'missing'
+    const listed = listedAshbyPosting(body, r)
+    if (listed === 'missing' || listed === null) return listed
+    job = listed
     // listed only when the board says so (true), as the job-board source reads it; any other value proves nothing
     if (job.isListed !== true) return null
   } else if (isObj(body)) job = body

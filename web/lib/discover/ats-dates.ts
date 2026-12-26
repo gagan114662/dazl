@@ -7,7 +7,7 @@ import { stripHtml } from '../page-markup.ts'
 // A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
 import { boardNamesCompany, companyKey } from '../scan/evidence.ts'
 import { reasonLimitDays } from './reason-dates.ts'
-import { atsPostingRef, atsRecord, postingDay, type AtsRecord } from '../sources/ats-posting.ts'
+import { ashbyBoardName, ashbyBoardPath, atsPostingRef, atsRecord, postingDay, type AtsRecord } from '../sources/ats-posting.ts'
 import { atsPosting, withoutLocale, type AtsPlatform, type AtsPosting } from './ats-posting-url.ts'
 export { atsPosting, type AtsPlatform, type AtsPosting }
 
@@ -36,7 +36,9 @@ export function embeddedAtsPosting(html: string, pageUrl: string | URL | null = 
     const src = m[1].replace(/&amp;/gi, '&').replace(/&#0*38;|&#x0*26;/gi, '&')
     try { abs = base ? new URL(src, base).toString() : new URL(src).toString() } catch { continue }
     const rec = atsPosting(abs) ?? greenhouseEmbedPosting(abs)
-    if (rec) found.set(rec.apiUrl, rec)
+    if (!rec) continue
+    const ashby = rec.platform === 'ashby' ? atsPostingRef(abs) : null
+    found.set(ashby ? `${rec.apiUrl}/${ashby.id}` : rec.apiUrl, rec)
   }
   return found.size === 1 ? [...found.values()][0] : null
 }
@@ -153,12 +155,17 @@ export function atsList(url: string | URL): AtsList | null {
       read: j => ofJobs(j).map(x => ({ id: String(x.id ?? lastSeg(String(x.hostedUrl ?? ''))), url: String(x.hostedUrl ?? ''), date: x.createdAt })),
     }
 
-  if (host === 'jobs.ashbyhq.com' && seg.length === 1)
+  if (host === 'jobs.ashbyhq.com') {
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return null
+    const path = /^\/([^/]+)\/?$/.exec(ashbyBoardPath(String(url)) ?? '')
+    const org = path && ashbyBoardName(path[1])
+    if (!org) return null
     return {
       platform: 'ashby',
-      apiUrl: `https://api.ashbyhq.com/posting-api/job-board/${enc(seg[0])}`,
-      read: j => ofJobs(j).map(x => ({ id: String(x.id ?? lastSeg(String(x.jobUrl ?? ''))), url: String(x.jobUrl ?? ''), date: x.publishedAt })),
+      apiUrl: `https://api.ashbyhq.com/posting-api/job-board/${enc(org)}`,
+      read: j => ofJobs(j).filter(x => x.isListed !== false).map(x => ({ id: String(x.id ?? ''), url: String(x.jobUrl ?? ''), date: x.publishedAt })),
     }
+  }
 
   if (/(^|\.)greenhouse\.io$/.test(host) && seg.length === 1)
     return {
@@ -182,7 +189,9 @@ export async function atsListDate(
 ): Promise<AtsDate | null> {
   const list = atsList(indexUrl), post = atsPosting(postingUrl)
   if (!list || !post || list.platform !== post.platform) return null
-  const want = typeof postingUrl === 'string' ? lastSeg(postingUrl) : lastSeg(postingUrl.toString())
+  const ashby = post.platform === 'ashby' ? atsPostingRef(String(postingUrl)) : null
+  if (ashby && list.apiUrl !== post.apiUrl) return null
+  const want = ashby?.id ?? lastSeg(String(postingUrl))
   if (!want) return null
   try {
     const r = await fetchImpl(list.apiUrl, {
@@ -191,7 +200,12 @@ export async function atsListDate(
       headers: { accept: 'application/json' },
     })
     if (!r.ok) return null
-    const hits = list.read(await r.json()).filter(e => e.id.toLowerCase() === want || lastSeg(e.url) === want)
+    const hits = list.read(await r.json()).filter(e => {
+      if (!ashby) return e.id.toLowerCase() === want || lastSeg(e.url) === want
+      if (e.id) return e.id.toLowerCase() === want
+      const ref = atsPostingRef(e.url)
+      return ref?.kind === 'ashby' && ref.org === ashby.org && ref.id === want
+    })
     const days = new Set(hits.map(h => dayOf(h.date, now, maxAgeDays)).filter((d): d is string => !!d))
     if (days.size !== 1) return null
     return { date: [...days][0], sourceUrl: list.apiUrl, platform: list.platform }
