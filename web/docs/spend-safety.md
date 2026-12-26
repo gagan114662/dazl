@@ -111,7 +111,8 @@ paths keep the guards above.
    Key-funded calls settle to their reported cost. A verified subscription answer with readable usage settles at USD 0
    on the cash ledger and the account pool. That receipt distinguishes a zero charge from a missing ledger on status and
    trial allowance reads. Its list-price estimate counts toward the model ceiling; discovery stores the estimate with
-   the same settlement so a reclaimed attempt cannot use that model room again.
+   the same settlement so a reclaimed attempt cannot use that model room again. If graceful shutdown kept a Claude
+   hold without a receipt, the next attempt counts its reserved worst case toward that ceiling.
    A mixed-plan gateway refusal releases its hold only when the response proves the request did not run.
    A vendor refusal settles at USD 0 only when it proves the model did not run (GetFoolish/dazl-qa#48,
    `lib/llm/provider-refusal.ts` and `lib/llm/provider-outcome.ts`).

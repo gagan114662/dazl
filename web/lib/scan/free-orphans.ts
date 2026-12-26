@@ -32,7 +32,8 @@ export const SETTLE_FREE_ORPHANS_STALE_SQL = `${FREE} AND user_id = ? AND scan_j
 export const SETTLE_FREE_ORPHANS_BIND_SQL = `${FREE} AND user_id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND (status = 'pending' OR (status = 'running' AND claimed_at <= ?)))`
 // params: now, userId, jobId, attempt. The attempt this process owns and is handing back: its own rows only.
 export const SETTLE_FREE_ORPHANS_JOB_SQL = `${FREE} AND user_id = ? AND scan_job_id = ? AND attempt = ?`
+export const INTERRUPTED_MODEL_HOLD_REASON = 'interrupted_kept'
 // params: now, userId, jobId, attempt. Case 2 above: the hand-back only.
-export const KEEP_MODEL_CALLS_JOB_SQL = "UPDATE scan_spend_calls SET status = 'kept', reason = 'interrupted_kept', settled_at = ? WHERE status = 'reserved' AND kind IN ('llm.anthropic', 'llm.openai') AND reason IS NULL AND user_id = ? AND scan_job_id = ? AND attempt = ?"
+export const KEEP_MODEL_CALLS_JOB_SQL = `UPDATE scan_spend_calls SET status = 'kept', reason = '${INTERRUPTED_MODEL_HOLD_REASON}', settled_at = ? WHERE status = 'reserved' AND kind IN ('llm.anthropic', 'llm.openai') AND reason IS NULL AND user_id = ? AND scan_job_id = ? AND attempt = ?`
 
 export const numbered = (sql: string): string => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`) }

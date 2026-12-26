@@ -2,6 +2,7 @@ import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
 import { DISCOVERY_MODEL_REASON, SUBSCRIPTION_MODEL_REASON } from './job-cost.ts'
+import { INTERRUPTED_MODEL_HOLD_REASON } from './free-orphans.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
 // worst-case cost against the scan's own durable ledger row BEFORE the request is sent, and is refused (nothing is
 // sent) when the reservation would pass the scan's cap. The cap is the owner's CAD 5 per paid scan.
@@ -285,16 +286,17 @@ const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subsc
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
 
-// Earlier attempts' discovery estimates no longer sit in the cash balance. Read them from the settled holds instead.
+// A shutdown-kept Claude call has no receipt or stage marker. Count its worst case rather than give the reclaimed search that model room again.
 export async function priorDiscoveryModelUsd(): Promise<number> {
   const ctx = scanSpendContext()
   if (!ctx || ctx.attempt <= 1) return 0
-  const rows = await asDb(ctx.db).all<{ reason: string }>(`SELECT reason FROM scan_spend_calls
+  const rows = await asDb(ctx.db).all<{ reason: string; reserve_usd: number | string }>(`SELECT reason, reserve_usd FROM scan_spend_calls
     WHERE user_id = ? AND scan_job_id = ? AND attempt < ? AND kind = 'llm.anthropic'
-      AND status IN ('settled', 'kept') AND reason LIKE ?`, [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%'])
+      AND ((status IN ('settled', 'kept') AND reason LIKE ?) OR (status = 'kept' AND reason = ?))`,
+    [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%', INTERRUPTED_MODEL_HOLD_REASON])
   let total = 0
-  for (const { reason } of rows) {
-    const estimate = Number(reason.slice(DISCOVERY_MODEL_REASON.length))
+  for (const { reason, reserve_usd } of rows) {
+    const estimate = Number(reason === INTERRUPTED_MODEL_HOLD_REASON ? reserve_usd : reason.slice(DISCOVERY_MODEL_REASON.length))
     if (!(estimate > 0 && Number.isFinite(estimate))) throw new SpendRefused('ledger_unavailable')
     total += estimate
   }

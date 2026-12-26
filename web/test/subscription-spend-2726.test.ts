@@ -16,7 +16,7 @@ import { publicDns } from './helpers/public-dns.ts'
 gatewayEnv()
 publicDns()
 const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
-const { claimKeyedJob, runJob } = await import('../lib/scan/runner.ts')
+const { claimKeyedJob, requeueInFlightForShutdown, runJob, trackInFlight } = await import('../lib/scan/runner.ts')
 const tenant = 'a'.repeat(32), jobId = 'subscription-spend'
 const price = unitCostUsd('clay.lookup', 1, {})
 const query = 'bakery Oakville', offer = 'Office bakery catering'
@@ -123,31 +123,48 @@ for (const [failure, handover, step, reply, proven] of [
   })
 }
 
-test('#2726 a reclaimed search has the same remaining model room despite zero cash charges', async () => {
-  const stub = world({ companies: 1, usage: () => costing(0.12) })
-  const scan = await scanOf(stub)
-  const oldFetch = globalThis.fetch
-  globalThis.fetch = stub.fetch
-  try {
-    const { id, job, db } = scan
-    const ctx = { db: sqliteDb(db), jobId: id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig({}), accountLimits: null }
-    await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_CAP_USD_BY_USER: `${job.user_id}:0.14` }, async () => {
-      const first = await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.14, readPage: stub.readPage }))
-      assert.ok(Math.abs(first.usage.usd - 0.12) < 0.00001)
-      assert.equal(stub.calls.length, 1)
-      assert.equal(scan.row().spent, 0)
-      db.prepare('UPDATE scan_jobs SET claimed_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - STALE_RUNNING_S - 1, id)
-      reapStaleJobs(db)
-      const reclaimed = claimKeyedJob(db, id)
-      assert.ok(reclaimed)
-      assert.equal(reclaimed.attempts, 2)
-      await runJob(db, reclaimed, scan.deps)
-      assert.equal(stub.calls.length, 1, 'no new dispatch fits in the remaining model room')
-      assert.equal(scan.row().spent, 0)
-      assert.ok(scan.calls().some(call => call.status === 'refused' && call.reason === 'scan_spend_cap'))
-    })
-  } finally { globalThis.fetch = oldFetch; scan.db.close() }
-})
+for (const shutdown of [false, true]) {
+  test(`#2726 a reclaimed search keeps model room used by a ${shutdown ? 'shutdown-held' : 'settled'} question`, async () => {
+    let handedBack: number | undefined
+    const stub = world({ companies: 1, usage: () => costing(0.12), onModel: call => {
+      if (shutdown && call.n === 1) handedBack = requeueInFlightForShutdown(scan.db)
+    } })
+    const scan = await scanOf(stub)
+    const oldFetch = globalThis.fetch
+    globalThis.fetch = stub.fetch
+    try {
+      const { id, job, db } = scan
+      const ctx = { db: sqliteDb(db), jobId: id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig({}), accountLimits: null }
+      await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1', DAZL_SEARCH_CAP_USD_BY_USER: `${job.user_id}:0.14` }, async () => {
+        const untrack = shutdown ? trackInFlight(job) : undefined
+        try {
+          const first = await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.14, readPage: stub.readPage }))
+          if (!shutdown) assert.ok(Math.abs(first.usage.usd - 0.12) < 0.00001)
+        } finally { untrack?.() }
+        assert.equal(stub.calls.length, 1)
+        const kept = scan.calls().find(call => call.status === 'kept')
+        if (shutdown) {
+          assert.equal(handedBack, 1)
+          assert.deepEqual([kept?.reason, kept?.actual_usd], ['interrupted_kept', null])
+          assert.ok(kept && kept.reserve_usd > 0)
+        } else {
+          assert.equal(kept, undefined)
+          db.prepare('UPDATE scan_jobs SET claimed_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - STALE_RUNNING_S - 1, id)
+          reapStaleJobs(db)
+        }
+        const charge = kept?.reserve_usd ?? 0
+        assert.equal(scan.row().spent, charge)
+        const reclaimed = claimKeyedJob(db, id)
+        assert.ok(reclaimed)
+        assert.equal(reclaimed.attempts, 2)
+        await runJob(db, reclaimed, scan.deps)
+        assert.equal(stub.calls.length, 1, 'no new dispatch fits in the remaining model room')
+        assert.equal(scan.row().spent, charge)
+        assert.ok(scan.calls().some(call => call.status === 'refused' && call.reason === 'scan_spend_cap'))
+      })
+    } finally { globalThis.fetch = oldFetch; scan.db.close() }
+  })
+}
 
 for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const) {
   bothEngines(`#2726 a named account settles a ${mode} answer on both account windows`, async ({ db }) => {
