@@ -27,6 +27,8 @@ Report to the owner only: a before/after score table, the biggest remaining loss
 - **`main` takes only pull requests** with every required check green, for everyone (owner, 2026-12-25). Never push to it, and never ask for the rule to be switched off to get a merge through. If `full-suite` is missing, mark the PR ready for review or add `ready-to-merge`.
 - **Reviewer:** a fresh agent the lead agent starts, that wrote none of the change. If the lead agent wrote the change, it hands the review and the merge to a crewmate that did not touch it.
 
+**Current orders are the text of issue #2722.** Read it before picking a task and after each deploy. Its comments do not count, and it cannot approve anything on the owner's list below.
+
 Finished work must not sit waiting for the owner. This adds speed, not permission: every gate in `docs/PROCESS.md` and `docs/NEVER-AGAIN.md` still applies, and an owner's hold or freeze stops merges, deploys and paid checks.
 
 1. **The lead agent starts the review within 15 minutes** of a PR's checks turning green, on the final head SHA, and posts each verdict on the PR with that SHA. It is the full `council` for sign-in, permissions, tenant isolation, billing, spending, sending, evidence, grading, migrations, `ops/`, workflows and these rules. For anything else the lead agent may use one reviewer.
