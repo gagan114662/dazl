@@ -107,7 +107,11 @@ export const RULES: Rule[] = [
   { id: 'saved_deliverability', check: (db, w) => deliverabilityBlocked(w.to, readDeliverabilityRows(db, w.tenantId, w.leadId)) ? 'undeliverable' : null },
   { id: 'recipient_mailbox', check: (db, w) => dispatchMailboxHold(db, w.tenantId, w.leadId, w.to) },
   { id: 'domain_review', check: (db, w) => domainHoldCode(db, w.tenantId, w.leadId, w.to) },
-  { id: 'recipient_allowed', check: (db, w) => recipientAllowed(db, w.tenantId, w.to) ? null : recipientRefusalCode(w.tenantId, w.to) },
+  { id: 'recipient_allowed', check: (db, w) => {
+    if (!recipientAllowed(db, w.tenantId, w.to)) return recipientRefusalCode(w.tenantId, w.to)
+    // A stored work-domain test address must not fall back to ordinary outbound rules after revocation.
+    return w.test === 1 && !testFixtureSend(db, w.tenantId, { to_email: w.to, test: w.test }) ? 'test_tenant_recipient' : null
+  } },
   { id: 'suppressed', check: (db, w) => isSuppressed(db, w.tenantId, w.to) ? 'suppressed' : null },
   // An unreadable record is never "not likely": review_unreadable, which the steps that refuse a likely email read as one.
   { id: 'likely_recipient', check: (db, w) => ({ likely: LIKELY_NEEDS_CLICK, unreadable: 'review_unreadable', not: null })[likelyRecipientState(db, w.tenantId, w.leadId, w.to)] },
@@ -209,9 +213,9 @@ export const CHECKPOINTS = {
   'reopen.cooldown': { entries: [r('play_cooldown', T)] },
   'reopen.token': { entries: [r('recipient_allowed'), r('lead_exclusion'), r('lead_ungraded'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'),
     r('evidence'), r('domain_review'), r('paused'), own('authority'), r('reply_sync_stale', T)] },
-  // Its suppression entry is the one check added since this module replaced the steps' own: an opt-out another process
-  // saves between the check after the token and this claim's write lock holds the email.
-  'reopen.claim': { handoff: true, entries: [own('draft'), r('suppressed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
+  // Re-read suppression and recipient authorization under the claim's write lock: an opt-out or test-inbox revocation
+  // can land in another process after the token check.
+  'reopen.claim': { handoff: true, entries: [own('draft'), r('suppressed'), r('recipient_allowed'), r('contact_purpose'), r('recipient_mailbox'), r('currentness'), r('evidence'), r('domain_review'), r('play_cooldown', T)] },
   // autopilot: before it reserves a send slot, and its drain of approved drafts (approve and sendMessage then ask theirs)
   'autopilot.queue': { entries: [r('suppressed')] },
   'autopilot.drain': { entries: [r('suppressed')] },

@@ -14,7 +14,7 @@ import { migrateOutreach } from '../lib/outreach/store.ts'
 import { migrateSequences, setTestAddresses, testAddresses } from '../lib/outreach/sequences.ts'
 import { configuredTestInbox } from '../lib/outreach/test-inbox.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
-import { approve, createDraft, recipientAllowed, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
+import { approve, copyOutBlockReason, createDraft, recipientAllowed, saveSettings, sendBlockReason, sendMessage, type Deps } from '../lib/outreach/service.ts'
 import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from '../lib/gmail/oauth.ts'
 import { ATTESTATIONS, CONSENT_VERSION, enable, migrateAutopilot } from '../lib/outreach/autopilot.ts'
@@ -203,6 +203,68 @@ test('send boundary: the approved test inbox stays sendable within the other exi
     // the recipient gate passes; nothing else in the read-only pre-send chain refuses it
     assert.equal(sendBlockReason(db, T, id, { skipAccount: true }), null)
   })
+})
+
+test('#2729 review: designation revocation holds stored work-domain test mail, not ordinary mail', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  await connect(db, T)
+  saveSettings(db, T, { sender_name: 'Test Operator', postal_address: '100 Example Road, Exampletown EX 00000' })
+  const priorInbox = process.env.OUTREACH_TEST_INBOX
+  const priorTenant = process.env.OUTREACH_TEST_TENANT_ID
+  try {
+    delete process.env.OUTREACH_TEST_TENANT_ID
+    const ordinary = createDraft(db, T, addLead(db, T, BUSINESS), 'Acme')
+    approve(db, T, ordinary)
+    process.env.OUTREACH_TEST_TENANT_ID = T
+    process.env.OUTREACH_TEST_INBOX = VALID_INBOX
+    setTestAddresses(db, T, [VALID_INBOX])
+    const stored = createDraft(db, T, addLead(db, T, VALID_INBOX), 'Acme')
+    approve(db, T, stored)
+    assert.equal(sendBlockReason(db, T, stored, { skipAccount: true, now: NOW }), null)
+    delete process.env.OUTREACH_TEST_TENANT_ID
+    assert.equal(sendBlockReason(db, T, ordinary, { skipAccount: true, now: NOW }), null)
+    assert.equal(sendBlockReason(db, T, stored, { skipAccount: true, now: NOW }), 'test_tenant_recipient')
+    process.env.OUTREACH_TEST_TENANT_ID = OTHER
+    assert.equal(copyOutBlockReason(db, T, stored, { now: NOW }), 'test_tenant_recipient')
+    assert.equal(sendBlockReason(db, T, ordinary, { skipAccount: true, now: NOW }), null)
+  } finally {
+    if (priorInbox === undefined) delete process.env.OUTREACH_TEST_INBOX
+    else process.env.OUTREACH_TEST_INBOX = priorInbox
+    if (priorTenant === undefined) delete process.env.OUTREACH_TEST_TENANT_ID
+    else process.env.OUTREACH_TEST_TENANT_ID = priorTenant
+  }
+})
+
+test('#2729 review: removing the designation during token refresh blocks a stored test message at handoff', async t => {
+  const db = setup()
+  t.after(() => db.close())
+  await connect(db, T)
+  saveSettings(db, T, { sender_name: 'Test Operator', postal_address: '100 Example Road, Exampletown EX 00000' })
+  const priorInbox = process.env.OUTREACH_TEST_INBOX
+  try {
+    process.env.OUTREACH_TEST_INBOX = VALID_INBOX
+    await designatedAsync(async () => {
+      setTestAddresses(db, T, [VALID_INBOX])
+      const id = createDraft(db, T, addLead(db, T, VALID_INBOX), 'Acme')
+      approve(db, T, id)
+      let transportCalls = 0
+      const fetchImpl: typeof fetch = async () => {
+        delete process.env.OUTREACH_TEST_TENANT_ID
+        return json({ access_token: fixtureAccessToken })
+      }
+      const sendFn: NonNullable<Deps['sendFn']> = async () => {
+        transportCalls++
+        throw new Error('no transport in this test')
+      }
+      await assert.rejects(sendMessage(db, T, id, { env: oauthEnv, master, now: NOW, baseUrl: 'https://app.test', fetchImpl, sendFn }), { code: 'test_tenant_recipient' })
+      assert.equal(transportCalls, 0)
+      assert.deepEqual(db.prepare('SELECT status, claimed_at FROM outreach_messages WHERE id = ?').get(id), { status: 'approved', claimed_at: null })
+    })
+  } finally {
+    if (priorInbox === undefined) delete process.env.OUTREACH_TEST_INBOX
+    else process.env.OUTREACH_TEST_INBOX = priorInbox
+  }
 })
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status })

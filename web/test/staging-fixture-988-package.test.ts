@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync, existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -50,6 +50,52 @@ test('#988 package: running the script without root, or from a mode it does not 
 // ---- operator-package safety gaps found in review: the stop must be CONFIRMED, and a failed data check must never restart the service ----
 const SCRIPT = fileURLToPath(new URL('../../ops/staging/fixture-988/fixture-988.sh', import.meta.url))
 const bash = (cmd: string) => spawnSync('bash', ['-c', `FIXTURE_988_SOURCE_ONLY=1 source "${SCRIPT}"; ${cmd}`], { encoding: 'utf8' })
+
+test('#2729 review: the launcher hands service settings to the fixture in its environment, not in process arguments', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fixture-launch-'))
+  try {
+    const inbox = 'qa.owner@example.test'
+    const tenant = 'staging-test-workspace'
+    const cli = ['--apply', `--tenant-id=${tenant}`]
+    const environ = join(dir, 'environ')
+    const argv = join(dir, 'argv')
+    writeFileSync(environ, `DAZL_ENV=staging\0OUTREACH_TEST_INBOX=${inbox}\0OUTREACH_TEST_TENANT_ID=${tenant}\0`)
+    mkdirSync(join(dir, 'scripts'))
+    writeFileSync(join(dir, 'scripts', 'observe.mjs'), `
+      import { readFileSync } from 'node:fs'
+      const service = readFileSync(new URL('../environ', import.meta.url), 'utf8').split('\\0')
+      console.log(JSON.stringify({
+        inboxMatches: service.includes('OUTREACH_TEST_INBOX=' + process.env.OUTREACH_TEST_INBOX),
+        tenantMatches: service.includes('OUTREACH_TEST_TENANT_ID=' + process.env.OUTREACH_TEST_TENANT_ID),
+        stage: process.env.DAZL_ENV,
+        gmail: process.env.DAZL_STAGING_REAL_GMAIL,
+        args: process.argv.slice(2),
+      }))
+    `)
+    const result = spawnSync('bash', ['-c', `
+      FIXTURE_988_SOURCE_ONLY=1 source "$1"
+      HERE=$2 NODE=$3 ARGUMENTS=$4 RUN_AS=fixture-user STAGING_DB=/isolated/staging.db S_ID=12:34 P_ID=56:78
+      shift 4
+      runuser() {
+        printf '%s\\0' "$@" > "$ARGUMENTS"
+        [ "$1" = -u ] && [ "$2" = "$RUN_AS" ] && [ "$3" = -- ] || return 2
+        shift 3
+        "$@"
+      }
+      read_fixture_settings "$1" || exit
+      shift
+      TOOL observe.mjs "$@"
+    `, 'launcher-test', SCRIPT, dir, process.execPath, argv, environ, ...cli], {
+      encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, OUTREACH_TEST_INBOX: 'operator@example.test', OUTREACH_TEST_TENANT_ID: 'operator-workspace' },
+    })
+    assert.equal(result.status, 0, result.error?.message)
+    assert.equal((result.stdout + result.stderr).includes(inbox), false, 'the configured address is absent from output')
+    assert.deepEqual(JSON.parse(result.stdout), { inboxMatches: true, tenantMatches: true, stage: 'staging', gmail: '0', args: cli })
+    assert.equal(readFileSync(argv, 'utf8').split('\0').some(arg => arg.includes(inbox)), false, 'the configured address is absent from runuser argv')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 test('#988 package: stop_confirmed needs inactive/dead, no main pid, no control pid, no pending job, and a cgroup that was READ and is empty; an unreadable cgroup or a pending job never passes', () => {
   const sc = (...a: string[]) => bash(`stop_confirmed ${a.map(v => `'${v}'`).join(' ')}`).status === 0
   assert.equal(sc('inactive', 'dead', '0', '0', '', 'ok', ''), true); assert.equal(sc('inactive', 'dead', '0', '0', '0', 'ok', ''), true, 'Job=0 is no job')
