@@ -12,6 +12,8 @@ import { sqliteDb } from '../lib/db/client.ts'
 import { customerReport, readCustomers, STEPS, type Customers } from '../lib/evals/customer-why.ts'
 import { snapshotSignalContext } from '../lib/outreach/attribution.ts'
 import { skip } from '../lib/outreach/service.ts'
+import { acceptInvitation, createInvitation } from '../lib/workspace-members.ts'
+import { createPersonalWorkspace } from '../lib/workspaces.ts'
 
 const NOW = 1_800_000_000, DAY = 86400
 function store() {
@@ -176,6 +178,33 @@ test('a teammate who accepted an invitation is not a customer lost', async () =>
   s.raw.prepare("INSERT INTO invitations (id, tenant_id, email, role, token_hash, invited_by, created_at, expires_at, accepted_at, accepted_by) VALUES ('i', 'founder', 'mate@customer-mail.com', 'operator', 't', 'founder', ?, ?, ?, 'mate')").run(NOW - DAY, NOW, NOW - DAY)
   const c = await s.read()
   assert.equal(c.accounts, 1); assert.equal(c.stopped.confirmed, 0)
+})
+
+test('accepting an invitation preserves progress in a founder’s separate workspace', async t => {
+  const s = store()
+  t.after(() => s.raw.close())
+  const db = sqliteDb(s.raw)
+  for (const id of ['host', 'founder', 'teammate']) {
+    s.user(id)
+    await db.tx(tx => createPersonalWorkspace(tx, id, id))
+  }
+  s.found('host')
+  s.found('founder')
+  s.search('founder', 'failed', { error: 'key_unreadable' }).end()
+  s.search('teammate', 'done', { industry: 'test only' }).end()
+
+  const host = { tenantId: 'host', actorId: 'host', role: 'owner' as const }
+  for (const actorId of ['founder', 'teammate']) {
+    const email = `${actorId}@customer-mail.com`
+    const invite = await createInvitation(db, host, email, 'operator', NOW - 60)
+    assert.equal((await acceptInvitation(db, { actorId, email }, invite.token, NOW)).joined, true)
+  }
+
+  const c = await s.read()
+  assert.equal(c.accounts, 2, 'the host and the founder count; an unused personal workspace does not add a teammate')
+  assert.equal(c.unconfirmed, 0)
+  assert.equal(c.reached.got_leads, 2)
+  assert.deepEqual([...c.failedSearches], [['key_unreadable', 1]])
 })
 
 test('a failed import or test run is not a failed search', async () => {

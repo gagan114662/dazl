@@ -5,7 +5,8 @@
 // Who counts. One workspace, by its founder's account. Left out: reserved test domains, the growth workspace's members and the
 // operator's own listed test accounts. An address nobody confirmed is not a customer yet: a sign-up form collects invented addresses
 // too, so those are counted apart and never as customers lost. (An account from before confirmation was asked for counts once it has
-// done something.) A teammate who accepted an invitation works in someone else's workspace, so only the founder is counted.
+// done something.) An invitee counts only if they have activity in their own workspace. Work in the inviting workspace
+// stays with that workspace's founder.
 import type { Db } from '../db/client.ts'
 import { syntheticEmail } from '../growth/funnel.ts'
 import { COPY_OUT_WORDS } from '../outreach/copy-out-text.ts'
@@ -65,7 +66,7 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
   for (const m of members) if (chatgptTestUser(m.tenant_id, env) && m.role === 'owner') own.add(m.member_id)
   const invited = new Set((await app.all<{ id: string }>('SELECT accepted_by AS id FROM invitations WHERE accepted_at IS NOT NULL AND accepted_by IS NOT NULL')).map(i => i.id))
   const users = (await app.all<{ id: string; email: string; ok: unknown; must: unknown }>('SELECT id, email, email_verified_at AS ok, email_confirmation_required AS must FROM users WHERE created_at >= ? AND created_at <= ?', [since, o.now]))
-    .filter(u => !own.has(u.id) && !invited.has(u.id) && !chatgptTestUser(u.id, env) && !syntheticEmail(u.email.trim().toLowerCase()))
+    .filter(u => !own.has(u.id) && !chatgptTestUser(u.id, env) && !syntheticEmail(u.email.trim().toLowerCase()))
   const confirmed = new Set(users.filter(u => u.ok !== null).map(u => u.id))
   // An account made when no confirmation was asked for is a customer once it has done something; until then nobody has shown it is real.
   const unasked = new Set(users.filter(u => u.ok === null && Number(u.must) === 0).map(u => u.id))
@@ -89,7 +90,10 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     sent: await ids(scan, 'SELECT DISTINCT tenant_id AS id FROM outreach_messages WHERE test = 0 AND sent_at IS NOT NULL'),
     replied: await ids(scan, `SELECT DISTINCT i.tenant_id AS id FROM inbound_messages i JOIN outreach_messages m ON m.id = i.outreach_message_id AND m.tenant_id = i.tenant_id WHERE m.test = 0 AND i.classification IN ${sqlList(PERSON_REPLY)}`),
   }
-  const customers = users.filter(u => confirmed.has(u.id) || (unasked.has(u.id) && STEPS.some(s => at[s].has(u.id)))).map(u => u.id), who = new Set(customers)
+  // Every account has a personal workspace. Its existence alone cannot distinguish an invite-only teammate.
+  const ownActivity = (id: string) => STEPS.some(s => s !== 'confirmed' && at[s].has(id))
+  const cohort = users.filter(u => !invited.has(u.id) || ownActivity(u.id))
+  const customers = cohort.filter(u => confirmed.has(u.id) || (unasked.has(u.id) && ownActivity(u.id))).map(u => u.id), who = new Set(customers)
   const zero = () => Object.fromEntries(STEPS.map(s => [s, 0])) as Record<Step, number>
   const reached = zero(), stopped = zero()
   for (const id of customers) {
@@ -99,7 +103,7 @@ export async function readCustomers(app: Db, scan: Db, o: { now: number; days: n
     stopped[furthest === 'got_leads' && at.mailbox.has(id) ? 'mailbox' : furthest]++
   }
   return {
-    days: o.days, accounts: customers.length, unconfirmed: users.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
+    days: o.days, accounts: customers.length, unconfirmed: cohort.length - customers.length, reached, stopped, waitingList: subscriptionLink(env) !== null,
     testListLoaded: (env.DAZL_CHATGPT_TEST_USERS ?? '').split(',').some(id => chatgptTestUser(id.trim(), env)),
     failedSearches: tally(await scan.all(`SELECT user_id AS id, error AS reason FROM scan_jobs WHERE ${SEARCH} AND status = 'failed' AND created_at >= ?`, [since]), who, SEARCH_REASONS),
     heldEmails: tally(await scan.all(`SELECT tenant_id AS id,
