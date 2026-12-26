@@ -3,6 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { atsDate, atsPosting } from '../lib/discover/ats-dates.ts'
+import { parseLeads } from '../lib/discover/agent.ts'
 import { checkLead } from '../lib/discover/check.ts'
 
 const NOW = new Date('2026-11-26T12:00:00Z')
@@ -72,11 +73,12 @@ test('#2738 the normal verifier dates the exact listed job on an Ashby board wit
   const job = { title, isListed: true, jobUrl: url, publishedAt: '2026-11-15T00:00:00Z' }
   const other = { ...job, id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', publishedAt: '2026-11-23T00:00:00Z' }
   const { f, seen } = stub({ [api]: { body: { jobs: [other, job] } } })
-  const checked = await checkLead({
-    company: 'Acme Studio', domain: null, signal, signal_date: null, evidence_url: url, evidence_quote: signal,
-    person: null, title: null, person_source_url: null, linkedin_url: null, email: null,
-    email_source_url: null, confidence: 'medium', why: 'The posting shows an expanding sales team.',
-  }, [{ url, title, text: signal, page_age: null }], f, 500, NOW)
+  const input = { company: 'Acme Studio', signal, evidence_url: url, evidence_quote: signal }
+  const verify = (evidence_url: string, fetch: typeof f) => checkLead(
+    parseLeads(JSON.stringify({ leads: [{ ...input, evidence_url }] }), 1).leads[0],
+    [{ url, title, text: signal, page_age: null }], fetch, 500, NOW,
+  )
+  const checked = await verify(url, f)
   assert.equal(checked.proof, 'confirmed')
   assert.equal(checked.date, '2026-11-15')
   assert.equal(checked.date_proof, 'ats_structured')
@@ -84,6 +86,10 @@ test('#2738 the normal verifier dates the exact listed job on an Ashby board wit
   assert.deepEqual(seen, [api])
   const unlisted = stub({ [api]: { body: { jobs: [other, { ...job, isListed: false }] } } })
   assert.equal(await atsDate(url, unlisted.f, NOW), null)
+  const malformed = stub({ [api]: { body: { jobs: [job] } } })
+  const refused = await verify(url.replace(`/${board}/`, `/other/%2e%2e/${board}/`), malformed.f)
+  assert.equal(refused.date, null)
+  assert.ok(!malformed.seen.includes(api))
 })
 
 test('DATES nothing is invented: missing, unreadable, future and stale dates all give nothing', async () => {

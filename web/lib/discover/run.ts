@@ -91,7 +91,8 @@ function employerPostingUrl(raw: string, lead: DiscoveredLead, aggregator: URL):
   if (url?.protocol !== 'https:' || url.username || url.password || url.port) return null
   const host = url.hostname.replace(/^www\./, '')
   if (host === aggregator.hostname.replace(/^www\./, '')) return null
-  const ats = atsPostingRef(url.href)
+  const ats = atsPostingRef(raw)
+  if (host === 'jobs.ashbyhq.com' && !ats) return null
   const employer = companyKey(lead.company).replace(/[^a-z0-9]/g, '')
   const owned = ats
     ? employer.length >= 4 && ats.org.toLowerCase().replace(/[^a-z0-9]/g, '') === employer
@@ -134,7 +135,7 @@ async function checkRunLeads(result: { leads: DiscoveredLead[]; seen: SeenPage[]
     return candidate ? [{ index, candidate }] : []
   })
   if (!alternates.length || deps.signal?.aborted) return checked
-  const records = alternates.map(({ candidate }) => postingRecord(new URL(candidate.evidence_url)))
+  const records = alternates.map(({ candidate }) => postingRecord(candidate.evidence_url))
   const recordUrls = new Set(records.flatMap(record => record ? [record.url] : []))
   const bodies = new Map<string, Promise<unknown>>()
   // A redirect cannot establish the date of the employer posting we intend to cite.
