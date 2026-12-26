@@ -11,6 +11,7 @@ import { readPlan, readScanQuota } from './plans.ts'
 import { readHasKey } from './llm/key-store.ts'
 import { countActiveJobs, countActiveJobsStep, queryJobStep } from './scan/store-db.ts'
 import { lockScanAdmission } from './play-funding.ts'
+import { scheduledRunWaits } from './scan/waiting-list.ts'
 import { scheduledPlayOffer } from './scan/play-offer.ts'
 import { migrateWatch, type Fence } from './watch.ts'
 import { ENRICH_STALE_S } from './scan/enrichment.ts'
@@ -118,7 +119,7 @@ export async function deleteMonitor(db: Db, userId: string, id: string): Promise
 // burst of paid scans, and the one run still covers every event inside the play's window.
 // Each monitor's writes are one transaction (fenced by the caller's lease, if any), and only while the monitor is still
 // the due one this run read: the job, its run record and the next run commit together, or none does.
-export async function runDueMonitors(db: Db, o: { now?: number; fence?: Fence } = {}): Promise<string[]> {
+export async function runDueMonitors(db: Db, o: { now?: number; fence?: Fence; env?: Record<string, string | undefined> } = {}): Promise<string[]> {
   const now = o.now ?? nowS(), fence = o.fence ?? noFence
   const due = await db.all<{ id: string; user_id: string; query: string; icp: string | null; sources: string | null; next_run_at: number; interval_hours: number }>(
     'SELECT id, user_id, query, icp, sources, next_run_at, interval_hours FROM monitors WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at, id', [now])
@@ -131,6 +132,7 @@ export async function runDueMonitors(db: Db, o: { now?: number; fence?: Fence } 
       await db.tx(function* (t) { yield* fence(t); yield* t.run("UPDATE monitors SET enabled = 0, paused_reason = 'no_api_key' WHERE id = ? AND enabled = 1 AND next_run_at = ?", [m.id, m.next_run_at]) })
       continue
     }
+    if (await scheduledRunWaits(db, m.user_id, true, o.env)) continue
     if (!(await readScanQuota(db, m.user_id)).allowed) {
       await db.tx(function* (t) { yield* fence(t); yield* t.run("UPDATE monitors SET enabled = 0, paused_reason = 'quota' WHERE id = ? AND enabled = 1 AND next_run_at = ?", [m.id, m.next_run_at]) })
       continue
