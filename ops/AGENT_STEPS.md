@@ -1,6 +1,6 @@
 # Session tool-step export
 
-Refs #2722. `agent_steps.read_codex` is the Codex reader for the existing session-step job. It reads Pi JSONL, not Codex CLI rollouts, and returns the same row envelope and next byte offset as the Claude reader. It does not open a database, send spans, or run another job.
+Refs #2722. `codex_agent_steps.read_codex` is the Codex reader for the existing session-step job. It reads Pi JSONL, not Codex CLI rollouts, and returns the same row envelope and next byte offset as the Claude reader. It does not open a database, send spans, or run another job.
 
 ## Connect it to an existing job
 

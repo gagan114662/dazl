@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
 
-from agent_steps import read_codex
+from codex_agent_steps import read_codex
 
 AT = 1_798_310_000_000
 
