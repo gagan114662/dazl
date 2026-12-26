@@ -238,11 +238,7 @@
   .leads-screen .result-counts { gap: 2px 12px; }
   .leads-screen .result-audience { gap: 8px; }
 }
-.app-ui.app-shell .leads-screen h1 {
-  font: 490 clamp(32px, 3.1vw, 38px)/1.16 var(--font-dazl-body);
-  color: #252422;
-  letter-spacing: -.043em;
-}
+.app-ui.app-shell .leads-screen h1 { font-size: clamp(32px, 3.1vw, 38px); }
 
 /* Keep the decision counts and the current place in the review visible together. */
 .app-ui.app-shell .leads-screen .decision-tabs {
