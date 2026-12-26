@@ -1,7 +1,9 @@
 # CI gates (Gagan, approved 2026-11-16)
 
 1. **Pre-commit** (`.githooks/pre-commit`): eslint on staged files, then tsc (`npm run check:unused`).
-   Install once per clone: `git config core.hooksPath .githooks`.
+   `npm ci` in `web/` turns the hooks on, unless a hooks path is already set (by hand: `git config core.hooksPath .githooks`).
+   **Pre-push** (`.githooks/pre-push`): the lists a change must keep up to date (`npm run check:push`), for a pushed commit that
+   changes `web/` or `.github/`.
 2. **PR CI** (`web-ci.yml`, pull_request): lint plus only the tests affected by the changed files
    (`.github/scripts/affected-tests.mjs`) while a pull request is a draft, hard 20-minute budget per job. A pull request that is
    not a draft reports the required checks `test-sqlite`, `test-postgres` and `full-suite` under their own names on its own, with

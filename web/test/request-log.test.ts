@@ -55,7 +55,7 @@ test('encoded, malformed, double-encoded and unknown paths never reach the log; 
 })
 
 test('the route list matches the route files under app/ (add new routes to lib/ops/routes.ts)', () => {
-  const root = new URL('../app/', import.meta.url).pathname
+  const root = fileURLToPath(new URL('../app/', import.meta.url))
   const found: string[] = []
   const walk = (dir: string) => {
     for (const f of readdirSync(dir)) {
@@ -85,7 +85,7 @@ test('error records carry the request id from proxy.ts, and only when it has the
 test('proxy.ts: ids, log lines and the /app redirect through the real file', () => {
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
   const r = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
-    '--loader', './test/helpers/health-route-loader.mjs', '--test', './test/helpers/proxy-runtime.mts'],
+    '--loader', './test/helpers/health-route-loader.mjs', '--test', '--test-reporter=tap', './test/helpers/proxy-runtime.mts'],
   { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 }) // as the other child-process route tests: the full suite runs files in parallel
   assert.equal(r.error, undefined, String(r.error)) // a spawn failure or timeout names itself
   assert.equal(r.status, 0, r.stdout + r.stderr)
