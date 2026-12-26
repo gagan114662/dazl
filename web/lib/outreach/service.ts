@@ -11,6 +11,7 @@ import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { asDb, type Db } from '../db/client.ts'
 import { displayStopReason } from './lifecycle.ts'
 import { addressOfPerson, composeDraftCopy, DraftCopyError, visibleSellerName } from './draft-copy.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { getMasterKey } from '../secrets.ts'
@@ -57,9 +58,21 @@ export const SENDING_STALE_S = 10 * 60
 // Off by default. Only the env-designated test tenant (OUTREACH_TEST_TENANT_ID) and this exact
 // inbox qualify. This is a code gate only, not evidence of user permission.
 export const TEST_INBOX = 'instinct114114@gmail.com'
+const operatorRecipient = new AsyncLocalStorage<{ db: Database.Database; tenantId: string; email: string }>()
+function exactTestInbox(db: Database.Database, tenantId: string): string {
+  const scope = operatorRecipient.getStore()
+  return scope?.db === db && scope.tenantId === tenantId ? scope.email : TEST_INBOX
+}
+
+// Keep the replacement in the operator invocation. The web and scheduler paths still use the original pin.
+export function withMailboxCheckRecipient<T>(db: Database.Database, tenantId: string, email: string, run: () => T): T {
+  const inbox = norm(email)
+  if (!isDesignatedTestTenant(tenantId) || inbox === TEST_INBOX || inbox.length > 254 || !EMAIL_RE.test(inbox) || isInboxFixtureAddress(inbox)) throw new OutreachError('test_tenant_recipient')
+  return operatorRecipient.run({ db, tenantId, email: inbox }, run)
+}
+
 export const testRecipientApproved = (db: Database.Database, tenantId: string, email: string): boolean =>
-  !!process.env.OUTREACH_TEST_TENANT_ID && process.env.OUTREACH_TEST_TENANT_ID === tenantId &&
-  norm(email) === TEST_INBOX && isAllowlistedTestRecipient(db,tenantId,email)
+  isDesignatedTestTenant(tenantId) && norm(email) === exactTestInbox(db, tenantId) && isAllowlistedTestRecipient(db,tenantId,email)
 // Synthetic recipients of the test-only inbox fixture (lib/outreach/inbox-fixture.ts, #369). The .invalid TLD cannot
 // resolve, and no draft, send, follow-up or sequence step may ever be addressed to one: recipientAllowed refuses them
 // (every follow-up and sequence path checks it), and draft and send refuse them first with their own code.
@@ -81,13 +94,13 @@ export const recipientRefusalCode = (tenantId: string, email: string) =>
   isDesignatedTestTenant(tenantId) && !personalMailbox(email)
     ? 'test_tenant_recipient' as const : 'personal_email' as const
 
-const recipientAllowedWith = (tenantId: string, email: string, testApproved: () => boolean): boolean => {
+const recipientAllowedWith = (db: Database.Database, tenantId: string, email: string, testApproved: () => boolean): boolean => {
   if (isInboxFixtureAddress(email)) return false
   if (!isDesignatedTestTenant(tenantId) && !personalMailbox(email)) return true
-  return norm(email) === TEST_INBOX && testApproved()
+  return norm(email) === exactTestInbox(db, tenantId) && testApproved()
 }
 export const recipientAllowed = (db: Database.Database, tenantId: string, email: string): boolean =>
-  recipientAllowedWith(tenantId, email, () => testRecipientApproved(db, tenantId, email))
+  recipientAllowedWith(db, tenantId, email, () => testRecipientApproved(db, tenantId, email))
 // Mirrors sequences.ts testAddresses (that module owns the allowlist; read directly here to
 // avoid a service -> sequences import cycle). Table may not exist on older databases.
 const isAllowlistedTestRecipient = (db: Database.Database, tenantId: string, email: string): boolean => {
@@ -296,7 +309,7 @@ export function otherPlayContactHold(db: Database.Database, tenantId: string, m:
 // not paused, current consent, operator flag, its reserved slot); a manual send passes none and is unchanged.
 // smtp: the SMTP handoff's DNS lookup and transport (lib/email/smtp-connect.ts), replaced only by tests; production resolves and
 // connects for real.
-export interface Deps extends OAuthDeps { reviewedWords?: number; baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
+export interface Deps extends OAuthDeps { reviewedWords?: number; baseUrl?: string; sendFn?: typeof gmailSend; expectSender?: string; expectSmtpConnection?: string; authorize?: () => string | null; smtp?: Omit<Parameters<typeof sendSmtpMessage>[2], 'assertAuthorized'> }
 const nowS = (d: Deps) => d.now ?? Math.floor(Date.now() / 1000)
 const baseUrl = (d: Deps) => (d.baseUrl ?? process.env.PUBLIC_BASE_URL ?? 'https://dazl.ai').replace(/\/$/, '')
 
@@ -681,11 +694,11 @@ export function discoverRecipientRefusals(
   try {
     const allowedAddresses = new Map<string, string>()
     let testApproved: boolean | undefined
-    const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, TEST_INBOX)
+    const approvedTestRecipient = () => testApproved ??= testRecipientApproved(db, tenantId, exactTestInbox(db, tenantId))
     for (const lead of leads) {
       const email = norm(discoveryEmailFromEvidence(lead, byLead[lead.id] ?? [])?.address ?? '')
       if (!EMAIL_RE.test(email)) verdicts.set(lead.id, null)
-      else if (!recipientAllowedWith(tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
+      else if (!recipientAllowedWith(db, tenantId, email, approvedTestRecipient)) verdicts.set(lead.id, recipientRefusalCode(tenantId, email))
       else allowedAddresses.set(lead.id, email)
     }
     const suppressed = suppressedRecipients(db, tenantId, [...allowedAddresses.values()])
@@ -1280,6 +1293,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   // that mailbox after every await.
   const via = sendingMailbox(db, tenantId)
   if (!via) release('gmail_not_connected')
+  if (d.expectSmtpConnection !== undefined && (via?.kind !== 'smtp' || via.connectionId !== d.expectSmtpConnection)) release('sender_changed')
   // Written before anything can leave, so an email whose outcome stays unknown still names the mailbox a reply would go to.
   db.prepare("UPDATE outreach_messages SET sent_from = ? WHERE id = ? AND status = 'sending'").run(via!.email, id)
   // This claim counts itself. #1618: a person's own send is held to the cap for the account's age, counted per
@@ -1386,7 +1400,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
       if (e instanceof SmtpDeliveryError && e.outcome === 'unreachable') return release('smtp_unavailable')
       return uncertain()
     }
-    if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
+    if (m.test) console.log('outreach TEST MODE send', id)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, smtp_message_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), messageId, id)
     return 'sent'
   }
@@ -1413,7 +1427,7 @@ async function sendClaimed(db: Database.Database, tenantId: string, id: string, 
   }, { sender: acct.email, expectRefreshCt: tokenGen })
   try {
     const out = confirmedSendResult(await handOff(yes, handoffWho, () => (d.sendFn ?? gmailSend)(token, raw, d.fetchImpl)))
-    if (m.test) console.log('outreach TEST MODE send', id, m.to_email)
+    if (m.test) console.log('outreach TEST MODE send', id)
     db.prepare("UPDATE outreach_messages SET status = 'sent', sent_at = ?, gmail_id = ?, thread_id = ?, error = NULL WHERE id = ? AND status = 'sending'").run(nowS(d), out.id, (out as { threadId?: string }).threadId ?? null, id)
     return 'sent'
   } catch (e) {
