@@ -16,11 +16,16 @@ try {
   await savedCompany(db, 'second')
   const save = (stage: string) => POST(new NextRequest('http://localhost/api/companies/deal', {
     method: 'POST', headers: { 'content-type': 'application/json', host: 'localhost', origin: 'http://localhost' },
-    body: JSON.stringify({ ...terms, stage, domain, tenantId: 'seller' }),
+    body: JSON.stringify({ ...terms, create: true, stage, domain, tenantId: 'seller' }),
   }))
   setUser({ id: 'seller', business_name: 'Test workspace' })
   assert.equal((await save('Discovery')).status, 200)
+  const competing = await save('Proposal')
+  assert.equal(competing.status, 409)
+  assert.deepEqual((await competing.json()).current, terms)
   setUser({ id: 'second', business_name: 'Test workspace' })
-  assert.equal((await save('Proposal')).status, 409)
+  const switched = await save('Proposal')
+  assert.equal(switched.status, 409)
+  assert.equal((await switched.json()).current, undefined)
   assert.deepEqual(raw.prepare('SELECT tenant_id, stage FROM company_deals').all(), [{ tenant_id: 'seller', stage: 'Discovery' }])
 } finally { raw.close() }

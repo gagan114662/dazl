@@ -17,5 +17,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Your active workspace changed. Reload this page before saving.' }, { status: 409 })
   }
   const result = await saveCompanyDeal(interactiveScanDb(), user, fields.domain, fields)
-  return 'error' in result ? NextResponse.json({ error: result.error }, { status: result.status }) : NextResponse.json(result)
+  if ('error' in result) {
+    const { status, ...body } = result
+    return NextResponse.json(body, { status })
+  }
+  return NextResponse.json(result)
 }
