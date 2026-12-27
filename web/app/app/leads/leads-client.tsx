@@ -1,4 +1,6 @@
 'use client'
+import { playAllowance, playConfirmation, previewWatchTime, readPlayPreview } from '@/lib/play-preview'
+import { whenOf } from '@/lib/saved-plays'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
 import { discoverContact, discoverSite, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
@@ -412,7 +414,9 @@ export default function LeadsClient() {
   const crmLeadIds = leadRows.map(l => l.id).join(',')
   useEffect(() => { if (crmOn && crmLeadIds) loadCrmStates(crmLeadIds.split(',')) }, [crmOn, crmLeadIds, loadCrmStates])
   const [, setWatches] = useState<Watch[]>([])
-  const [savedPlayDaily, setSavedPlayDaily] = useState(false)
+  const [savedPlayInterval, setSavedPlayInterval] = useState<number | null>(null)
+  const [checkingRepeat, setCheckingRepeat] = useState(false)
+  const savedPlayDaily = savedPlayInterval === 86400
   const [watchNote, setWatchNote] = useState('')
   const [monitors, setMonitors] = useState<Monitor[]>([])
   const [monError, setMonError] = useState('')
@@ -928,7 +932,12 @@ export default function LeadsClient() {
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
     const r = await fetch('/api/watch').catch(() => null)
-    if (r?.ok) { const j = await r.json(); setWatches(j.watches ?? []); setSavedPlayDaily(j.saved_play_interval_s === 86400) }
+    const j = r?.ok ? await r.json().catch(() => null) : null
+    if (!j) return null
+    setWatches(j.watches ?? [])
+    const interval = Number.isSafeInteger(j.saved_play_interval_s) && j.saved_play_interval_s > 0 ? j.saved_play_interval_s : null
+    setSavedPlayInterval(interval)
+    return interval
   }
   useEffect(() => { queueMicrotask(() => { void loadWatches() }) }, [status])
   // Deep link: /app/leads?job_id=... (watch cards link here to show a past watch run).
@@ -975,6 +984,21 @@ export default function LeadsClient() {
     if (!r?.ok) { setWatchNote(j?.error ?? 'Could not update the watch.'); return }
     if (j?.error) setWatchNote(j.error)
     await loadWatches()
+  }
+  async function saveRepeatingPlay(query: string, profile: unknown) {
+    setCheckingRepeat(true)
+    setWatchNote('')
+    try {
+      const [preview, interval] = await Promise.all([readPlayPreview(), savedPlayInterval ?? loadWatches()])
+      if (!preview || !interval) {
+        setWatchNote('Could not check the next run or search allowance. Try again.')
+        return
+      }
+      const at = previewWatchTime(preview.now, interval)
+      const allowance = playAllowance(preview.usage, interval === 86400)
+      if (!window.confirm(playConfirmation(query, whenOf(at), allowance, 'Save'))) return
+      await watchReq({ query, icp: profile, next_run_at: at })
+    } finally { setCheckingRepeat(false) }
   }
   const [ready, setReady] = useState<HomeReady | 'failed' | null>(null)
   const [, setLeadRowTotal] = useState<{ count: number; days: number } | 'failed' | null>(null)
@@ -1726,7 +1750,7 @@ export default function LeadsClient() {
           </ul>
           {/* A repeat runs only on the account's own AI key (lib/watch.ts pauses it with no_api_key otherwise): never offered where it cannot run. */}
           {keyState?.has_key && <div className="flex items-center gap-3 mt-2">
-            <button className="underline text-[#111] text-xs" onClick={() => void watchReq({ query: query.trim(), icp: icp.icp })}>{savedPlayDaily ? 'Repeat this daily' : 'Watch this weekly'}</button>
+            <button className="underline text-[#111] text-xs" disabled={checkingRepeat} onClick={() => void saveRepeatingPlay(query.trim(), icp.icp)}>{savedPlayDaily ? 'Repeat this daily' : 'Watch this weekly'}</button>
           </div>}
           {watchNote && <p className="text-xs text-gray-500 mt-1">{watchNote}</p>}
         </details>

@@ -14,7 +14,7 @@
 // per-scan reserve, as it does every trial scan. Nothing here changes a cap; a run the caps refuse does not happen.
 import { randomBytes } from 'node:crypto'
 import type { Db, Tx, TxBody } from './db/client.ts'
-import { admitTrialScan, linkTrialReservation, releaseTrialReservation, trialFundable, trialPrincipal, type TrialRefusal } from './billing/trial-budget.ts'
+import { admitTrialScan, linkTrialReservation, releaseTrialReservation, scheduledTrialRefusal, trialQaExempt, trialScanAllowance, trialFundable, trialPrincipal, type TrialRefusal } from './billing/trial-budget.ts'
 import { ipHash } from './scan/trial.ts'
 import { captureError } from './ops/errors.ts'
 
@@ -43,6 +43,19 @@ export async function trialFunder(db: Db, userId: string, watchId: string, env: 
   // only the founder of a personal workspace has a trial (lib/billing/trial-budget.ts trialPrincipal); the scheduler acts
   // for the account, so actor = tenant
   return trialPrincipal(db, { tenantId: userId, actorId: userId })
+}
+
+// Use the scheduler's founder and free-trial checks even if the workspace has Pro.
+export async function scheduledTrialPreview(db: Db, userId: string, watchId: string, o: { now?: number; env?: Record<string, string | undefined> } = {}) {
+  const funder = await trialFunder(db, userId, watchId, o.env)
+  if (!funder) return null
+  const exempt = trialQaExempt(funder.email, o.env)
+  const [reason, cap] = await Promise.all([
+    scheduledTrialRefusal(db, funder, o),
+    exempt ? null : trialScanAllowance(db, funder.id, o.env),
+  ])
+  const exhausted = reason === 'password_attempts_cap' || (reason !== null && trialPauseReason(reason, exempt) === 'trial_used')
+  return { cap, state: reason === null ? 'eligible' : exhausted ? 'exhausted' : 'unavailable' } as const
 }
 
 export type TrialRun = { reservation: string; jobId: string }
