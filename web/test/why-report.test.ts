@@ -58,6 +58,23 @@ test('a record without its steps or its reasons reads unknown, never 0 or none',
   assert.match(page([root(1, NEW, 200, { 'dazl.cost_complete': false })]), /cost unknown/)
 })
 
+test('#2727 the newest trace counts only failed page reads by reason', () => {
+  const read = (name: string, ok: boolean, reason?: string, trace = 1): SpanRow => ({
+    trace_id: id(trace), name, attributes: { 'dazl.ok': ok, 'dazl.reason': reason },
+  })
+  const rows = [
+    ...LOSSES, read('page.read', false, 'blocked'), read('page.public_reader', false, 'blocked'),
+    read('page.read', false, 'timeout'), read('page.public_reader', false),
+    read('page.read', true, 'blocked'), read('web.search', false, 'blocked'), read('page.read', false, 'blocked', 2),
+  ]
+  assert.match(page([root(1, NEW, 200)], rows), /Failed page reads \(newest run\): 2 blocked, 1 timeout, 1 unknown\./)
+  assert.match(page([root(1, NEW, 200)], [read('page.read', true)]), /Failed page reads \(newest run\): 0\./)
+  assert.match(page([root(1, NEW, 200)], LOSSES), /Failed page reads \(newest run\): unknown\./)
+  const partial = [root(1, NEW, 200, { 'dazl.capture_complete': false })]
+  assert.match(page(partial, [read('page.read', true)]), /Failed page reads \(newest run, partial trace\): unknown\./)
+  assert.match(page(partial, [read('page.read', false, 'timeout')]), /Failed page reads \(newest run, partial trace\): 1 timeout\./)
+})
+
 test('a release that is not live, or a live commit that cannot be read, is said', () => {
   assert.match(page([root(1, NEW, 200)], LOSSES, 'c'.repeat(40)), /NOT LIVE: the site serves cccccccc/)
   assert.match(page([root(1, NEW, 200)], LOSSES, null), /could not read what is live/)
@@ -119,7 +136,7 @@ test('the page ends with the loop\'s next step', () => {
 })
 
 // The command against a stand-in for TrajectDB and for the site's health page.
-async function why(args: string[], roots: SpanRow[], o: { status?: number } = {}) {
+async function why(args: string[], roots: SpanRow[], o: { status?: number; steps?: SpanRow[] } = {}) {
   const asked: { query: string; auth?: string }[] = []
   const server = createServer((req, res) => {
     if (req.url === '/health') return void res.end(JSON.stringify({ ok: true, commit: NEW }))
@@ -128,7 +145,11 @@ async function why(args: string[], roots: SpanRow[], o: { status?: number } = {}
       const { query } = JSON.parse(body) as { query: string }
       asked.push({ query, auth: req.headers.authorization })
       res.statusCode = o.status ?? 200
-      res.end(JSON.stringify({ rows: query.includes('scan.discovery') ? roots.map(r => ({ ...r, attributes: JSON.stringify(r.attributes) })) : LOSSES }))
+      const trace = /\btrace_id = '([\da-f]{32})'/.exec(query)?.[1]
+      const names = /\bname IN \(([^)]+)\)/.exec(query)?.[1]?.match(/'[^']+'/g)?.map(name => name.slice(1, -1)) ?? []
+      const rows = query.includes("name = 'scan.discovery'") ? roots.map(r => ({ ...r, attributes: JSON.stringify(r.attributes) }))
+        : (o.steps ?? LOSSES).filter(r => r.trace_id === trace && r.name !== undefined && names.includes(r.name))
+      res.end(JSON.stringify({ rows }))
     })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
@@ -155,6 +176,15 @@ test('npm run why prints the page for the loop\'s first search, and only reads',
   assert.ok(r.asked[0].query.includes(GROUP), 'only this search is read')
   const earlier = await why(['--release', 'bbbbbbbb'], [root(1, NEW, 200), root(2, OLD, 100)])
   assert.match(earlier.out, /Release: bbbbbbbb \(NOT LIVE/)
+})
+
+test('#2727 Why reads both kinds of page failures from the newest run', async () => {
+  const failed = (trace: number, name: string, reason: string): SpanRow => ({ trace_id: id(trace), name, attributes: { 'dazl.ok': false, 'dazl.reason': reason } })
+  const r = await why([], [root(1, NEW, 200), root(2, OLD, 100)], { steps: [
+    failed(1, 'page.read', 'timeout'), failed(1, 'page.public_reader', 'blocked'), failed(2, 'page.public_reader', 'not_found'),
+  ] })
+  assert.equal(r.code, 0, r.out)
+  assert.match(r.out, /Failed page reads \(newest run\): 1 blocked, 1 timeout\./)
 })
 
 test('npm run why fails when there is no run, no answer or a bad option', async () => {

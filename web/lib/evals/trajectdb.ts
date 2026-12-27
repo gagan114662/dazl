@@ -11,6 +11,7 @@
 // search's six scores (searchScores), so TrajectDB shows where a search loses companies: proposed -> accepted -> named -> reachable -> Ready.
 import { createHash } from 'node:crypto'
 import { exportedReadinessReason } from './readiness-reasons.ts'
+import { isTracedPageRead, pageReadFailure } from './page-read-failure.ts'
 import type { Span, Trace } from './trace.ts'
 
 export interface TraceRow { id: string; job_id: string; attempt: number; created_at: number }
@@ -38,6 +39,7 @@ const hostHash = (v: unknown): string | null => { const h = host(v); return h ? 
 // Runtime errors whose words are fixed by the platform; any other free-text error is copied only as `error`.
 const PLATFORM_ERRORS = /^(fetch failed|the operation was aborted( due to timeout)?|this operation was aborted|terminated)$/i
 const errorCode = (e: string): string => code(e) ?? (PLATFORM_ERRORS.test(e) ? e.toLowerCase().replace(/ /g, '_') : 'error')
+const isPageReadSpan = (s: Span) => s.kind === 'page_read' && isTracedPageRead(s.name)
 
 function attrs(fields: Record<string, string | number | boolean | null | undefined>): Attribute[] {
   const out: Attribute[] = []
@@ -68,6 +70,7 @@ function stepFields(s: Span): Record<string, string | number | boolean | null | 
     }
     case 'page_read':
       return { ...base, 'url.domain': host(input.url), 'dazl.read': typeof output.read === 'boolean' ? output.read : undefined, 'dazl.chars': int(output.chars),
+        'dazl.reason': isPageReadSpan(s) ? pageReadFailure(s.error) : undefined,
         'dazl.companies': int(input.companies), 'dazl.sites': int(output.sites), 'dazl.pages_read': int(output.read), 'dazl.with_person': int(output.with_person), 'dazl.with_email': int(output.with_email), 'dazl.not_saved': int(output.not_saved), 'dazl.stopped': code(output.stopped) }
     case 'model_call':
       return { ...base, ...priced, 'dazl.stage': code(input.stage), 'dazl.prompt_bytes': int(input.prompt_bytes), 'gen_ai.response.model': code(output.model),
@@ -126,7 +129,7 @@ export function trajectSpans(row: TraceRow & { decisions?: readonly { url?: stri
     name: s.kind === 'model_call' || s.kind === 'model' ? `model ${code(obj(s.input).stage) ?? s.name}` : s.name, kind: 3,
     startTimeUnixNano: ns(s.start_ms), endTimeUnixNano: ns(s.start_ms + s.duration_ms),
     attributes: attrs(stepFields(s)),
-    status: s.error ? { code: 2, message: errorCode(s.error) } : { code: 1 },
+    status: s.error ? { code: 2, message: isPageReadSpan(s) ? pageReadFailure(s.error) ?? 'other' : errorCode(s.error) } : { code: 1 },
   }))
   const models = t.spans.filter(s => s.kind === 'model' || s.kind === 'model_call')
   const priced = models.filter(s => typeof s.cost_usd === 'number')
