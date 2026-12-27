@@ -1,9 +1,9 @@
 // #390: consent-aware first-party demand signals. The tenant's OWN website forms, demo requests and (optionally) company-level
 // visits/product events, posted server-to-server to a per-tenant signed endpoint (app/api/hooks/first-party). Nothing here
 // installs a tracker, sets a cookie, looks up an IP or calls any third party: an event says only what the tenant's own systems
-// already know, and dazl never resolves a visitor to a company or a person.
+// already know. A submitted business mailbox can tie an inquiry to a saved company by its exact website domain.
 //
-// Storage, no schema change (the tech_scan precedent in tech-observations.ts):
+// Storage:
 //   - config: one tenant_connectors row, connector 'first_party' (encrypted JSON: signing secret, site domain, recorded consent
 //     basis, privacy notice URL, retention days, who recorded it and when). enabled = 0 is the tenant's opt-out: collection stops.
 //     Every config change is also a connector_audit row (the recorded basis, when).
@@ -12,7 +12,8 @@
 //     form address is not a published address, docs/DECISIONS.md), not in any row.
 //   - dated signals: one lead_enrichments row per accepted event, connector 'first_party', kind 'first_party_event', value
 //     '<type>:<event hash>' (the dedup/replay key), source_url = the tenant's own page (query/fragment stripped), source_date = the
-//     event day, label = identity basis + consent basis + receipt digest of the signed request (the proof).
+//     event day, label = identity basis + consent basis + receipt digest of the signed request (the proof). An inquiry
+//     keeps its original business domain on this row so a later website edit cannot change the sender it was matched by.
 //
 // Rules this module keeps (fail closed):
 //   - No recorded config, or collection off: nothing is read or stored.
@@ -28,7 +29,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { decryptSecret, encryptSecret } from '../secrets.ts'
-import { CONSUMER_DOMAINS } from '../billing/trial-budget.ts'
+import { CONSUMER_DOMAINS, REGIONAL_MAILBOX_DOMAINS } from '../billing/trial-budget.ts'
 import { FP_TYPE_LABEL } from './first-party-labels.ts'
 
 export const FP_CONNECTOR = 'first_party'
@@ -249,7 +250,15 @@ export const FP_WITHDRAWALS_DDL = `
     last_purge_at  INTEGER
   );
 `
-export function migrateFirstParty(db: import('better-sqlite3').Database): void { db.exec(FP_WITHDRAWALS_DDL) }
+export function migrateFirstParty(db: import('better-sqlite3').Database): void {
+  db.exec(FP_WITHDRAWALS_DDL)
+  db.transaction(() => {
+    const columns = db.pragma('table_info(lead_enrichments)') as { name: string }[]
+    if (!columns.some(column => column.name === 'inquiry_sender_domain')) {
+      db.exec('ALTER TABLE lead_enrichments ADD COLUMN inquiry_sender_domain TEXT')
+    }
+  }).immediate()
+}
 
 // ---- events ---------------------------------------------------------------------------------------------------------------
 
@@ -324,6 +333,19 @@ function signalText(e: Accepted): string {
 }
 
 const FP_LEADS_SQL = 'SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.source_kind = ?'
+
+export async function readCompanyInquiries(db: Db, tenantId: string, website: string, firstKnownAt: number | undefined) {
+  const domain = normDomain(website)
+  if (firstKnownAt === undefined || !isSiteDomain(domain)) return []
+  // Use the domain at intake, not the research lead's website, which a later crawl can change.
+  return db.all<{ id: string; value: string; source_date: string; source_url: string }>(`
+    SELECT e.id, e.value, e.source_date, e.source_url
+    FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id
+    WHERE e.tenant_id = ? AND j.user_id = e.tenant_id AND l.quarantined_at IS NULL
+      AND e.connector = ? AND e.kind = ? AND e.inquiry_sender_domain = ? AND e.retrieved_at >= ?
+    ORDER BY e.source_date DESC, e.insert_seq DESC
+  `, [tenantId, FP_CONNECTOR, FP_EVENT_KIND, domain, firstKnownAt])
+}
 
 function* eraseLeads(t: Tx, tenantId: string, where: string, params: (string | number)[]): TxBody<number> {
   const ids = (yield* t.all<{ id: string }>(`${FP_LEADS_SQL} ${where}`, [tenantId, FP_SOURCE_KIND, ...params])).map(r => r.id)
@@ -437,8 +459,9 @@ export async function ingest(db: Db, tenantId: string, rawBody: string, receipt:
           'Dated by your own signed first-party event record; dazl did not check this date against a public page'])
       }
       const label = `${e.identity}; consent basis ${cfg.basis} (${cfg.policy}); receipt ${digest}${e.label ? `; ${e.label}` : ''}`.slice(0, 200)
-      yield* t.run('INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [randomBytes(12).toString('hex'), leadId, tenantId, FP_CONNECTOR, FP_EVENT_KIND, e.eventKey, label, IDENTITY_CONFIDENCE[e.identity], e.pageUrl, day(e.at), now])
+      const inquiryDomain = e.identity === 'self_submitted' && e.companyDomain && !REGIONAL_MAILBOX_DOMAINS.has(e.companyDomain) ? e.companyDomain : null
+      yield* t.run('INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at, inquiry_sender_domain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [randomBytes(12).toString('hex'), leadId, tenantId, FP_CONNECTOR, FP_EVENT_KIND, e.eventKey, label, IDENTITY_CONFIDENCE[e.identity], e.pageUrl, day(e.at), now, inquiryDomain])
     }
     const counts: Record<string, number> = {}
     for (const r of results) counts[r.outcome] = (counts[r.outcome] ?? 0) + 1

@@ -19,6 +19,8 @@ interface SavedLead extends Omit<CardLead, 'source_url'> {
   job_id: string
   company: string
   company_domain: string
+  created_at: number
+  dedup_key: string | null
   signal: string
   source_url: string | null
   contact: string | null
@@ -39,7 +41,7 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
   const host = discoverSite(domain)
   if (!host) return []
   const rows = await db.all<SavedLead>(`
-    SELECT l.id, j.id AS job_id, l.company, l.company_domain, l.signal, l.source_url, l.contact, l.review_reason, l.human_confirmed_from,
+    SELECT l.id, j.id AS job_id, l.company, l.company_domain, l.created_at, l.dedup_key, l.signal, l.source_url, l.contact, l.review_reason, l.human_confirmed_from,
       l.source_kind, l.signal_kind, l.event_date, l.event_date_proof, l.timing_note, l.intent, l.human_confirmed_at,
       l.fit, l.evidence_excerpt, l.date_status, l.why, l.icp_match, j.icp, j.query, j.run_budget
     FROM scan_jobs j JOIN leads l ON l.scan_job_id = j.id
@@ -95,6 +97,7 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
       }
     }
     const person = holdReason ? null : leadPerson(enrichments, buyerRolesOf(row.icp), undefined, identityOf(row, enrichments))
-    return { id: row.id, jobId: row.job_id, company: row.company, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
+    const isInquiry = row.source_kind === 'first_party' && row.dedup_key?.startsWith('fp:p:') === true
+    return { id: row.id, jobId: row.job_id, company: row.company, createdAt: row.created_at, isInquiry, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
   })
 }

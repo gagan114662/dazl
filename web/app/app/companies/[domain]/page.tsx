@@ -8,6 +8,8 @@ import { readCompanyDeal } from '@/lib/scan/company-deal'
 import { listUpcomingRenewals, readCompanyRenewal } from '@/lib/scan/company-renewal'
 import { readSavedCompany } from '@/lib/scan/saved-company'
 import { interactiveScanDb, requireUser } from '@/lib/scan/service'
+import { readCompanyInquiries } from '@/lib/signals/first-party'
+import { fpTypeLabel } from '@/lib/signals/first-party-labels'
 import { can } from '@/lib/workspaces'
 import { plainResearchText } from '../../leads/plain-research-text'
 import { DealForm } from './deal-form'
@@ -21,20 +23,39 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
   const scanDb = interactiveScanDb()
   const workspaceDb = await getDb()
   const { tenantId } = user
-  const [leads, renewalDate] = await Promise.all([
+  const [saved, renewalDate] = await Promise.all([
     readSavedCompany(scanDb, tenantId, domain),
     readCompanyRenewal(workspaceDb, tenantId, domain),
   ])
-  if (!leads.length && !renewalDate) notFound()
-  const [deal, upcoming] = await Promise.all([
+  if (!saved.length && !renewalDate) notFound()
+  const known = saved.filter(lead => !lead.isInquiry)
+  const leads = known.length ? known : saved
+  const [deal, upcoming, inquiries] = await Promise.all([
     leads.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
     listUpcomingRenewals(workspaceDb, tenantId),
+    readCompanyInquiries(workspaceDb, tenantId, domain, known.at(-1)?.createdAt),
   ])
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link className="inline-flex min-h-11 items-center underline" href="/app/leads">Back to Leads</Link>
       <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0]?.company ?? domain}</h1>
+      {!!inquiries.length && (
+        <section aria-labelledby="incoming-inquiries">
+          <h2 id="incoming-inquiries" className="mb-2 mt-7 text-lg font-semibold">Incoming inquiries</h2>
+          <p className="mb-2 text-sm text-[var(--ink-2)]">Submitted with consent. Buying need and outreach consent are not verified.</p>
+          <ul className="card divide-y divide-[var(--line)]">
+            {inquiries.map(inquiry => {
+              const source = publicSourceUrl(inquiry.source_url)
+              return <li key={inquiry.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm">
+                <span className="font-medium">{fpTypeLabel(inquiry.value)}</span>
+                <time dateTime={inquiry.source_date}>{inquiry.source_date}</time>
+                {source && <a className="underline" href={source} target="_blank" rel="noopener noreferrer nofollow">Source page</a>}
+              </li>
+            })}
+          </ul>
+        </section>
+      )}
       {!!leads.length && (<>
         <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
         <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
