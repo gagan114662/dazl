@@ -1,4 +1,4 @@
-// Owner decision 2026-12-12: the signed-in app is four menu items, a Home that is one question and one field, a Settings
+// Owner decision 2026-12-12: the signed-in app is four menu items, a Home search with one question and one field, a Settings
 // page of three sections, and the home page's own look. The rendered check is the pre-switch look check on the compiled
 // candidate (release tooling look-check.mjs); these hold the source to the same contract in `npm test`.
 import test from 'node:test'
@@ -16,9 +16,9 @@ test('the sidebar is exactly Search, Leads, Inbox, Settings: no groups, no More,
   assert.match(code('app/app/layout.tsx'), /<Suspense fallback=\{null\}><Nav \/><\/Suspense>/)
 })
 
-test('Home is one question, one field and Start search; what you sell and the second New search button are gone', () => {
+test('Home keeps one search question and field, with the workspace goal before results (#2341)', () => {
   const page = code('app/app/page.tsx')
-  assert.deepEqual([...page.matchAll(/<([A-Z]\w+) \/>/g)].map(m => m[1]), ['HomeSearch', 'HomeResultsPanel'])
+  assert.deepEqual([...page.matchAll(/<([A-Z]\w+) \/>/g)].map(m => m[1]), ['HomeSearch', 'HomeGoal', 'HomeResultsPanel'])
   for (const gone of ['NewSearchLink', 'Welcome to dazl', 'ReadyCard', 'Journey', 'Readiness', 'FeatureDiscovery', 'setup-details', '<details'])
     assert.equal(page.includes(gone), false, gone)
   const box = code('app/app/leads/app-search-start.tsx')
@@ -29,7 +29,7 @@ test('Home is one question, one field and Start search; what you sell and the se
     assert.equal(box.includes(gone), false, gone)
 })
 
-test('Home shows nothing under the field until there is something to show, and never a tile of zero', () => {
+test('Home results stay hidden until there is something to show, and never render a tile of zero', () => {
   const results = code('app/app/home-results.tsx')
   assert.match(results, /=> n === 0 \? null : \(/)
   assert.match(results, /\{!noneReady && <Link href=\{readyHref\}/)

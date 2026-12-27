@@ -296,6 +296,29 @@ test('Pipedrive create counter: one person created however many times the lead i
 
 // ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
 const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; lookup = lookupDown; read = truthfulRead }
+test('#2352: unreadable CRM credential is repairable and the status omits credential details', async () => {
+  const tenant = 'connection-repair-fixture'
+  const stored = db.prepare("UPDATE tenant_connectors SET ciphertext = ? WHERE tenant_id = ? AND connector = 'crm'")
+  const get = () => crm.GET(new NextRequest('http://localhost/api/crm'))
+  const outboundCalls = calls.length + reads.length
+  as(tenant)
+  saveCrmConfig(db, tenant, { provider: 'hubspot', key: 'synthetic-before' })
+  stored.run('unreadable-fixture-credential', tenant)
+  const broken = await get()
+  assert.equal(broken.status, 503)
+  assert.deepEqual(await broken.json(), { error: 'The saved CRM connection could not be read.', code: 'crm_credential_unreadable' })
+  as('B')
+  assert.deepEqual(await (await get()).json(), { configured: true, provider: 'hubspot' })
+  setUser({ id: tenant, business_name: tenant, role: 'viewer' })
+  assert.equal((await post({ action: 'save', provider: 'pipedrive', key: 'synthetic-replacement' })).status, 403)
+  assert.equal((await get()).status, 503)
+  as(tenant)
+  const repaired = await post({ action: 'save', provider: 'pipedrive', key: 'synthetic-replacement' })
+  assert.equal(repaired.status, 200)
+  assert.deepEqual(await (await get()).json(), { configured: true, provider: 'pipedrive' })
+  assert.equal(calls.length + reads.length, outboundCalls)
+})
+
 const shown = async (ids: string) => ((await (await crm.GET(new NextRequest(`http://localhost/api/crm?leads=${ids}`)))!.json()) as { leads?: Record<string, { state: string; result: string | null; text: string; external_id: string | null; at: number | null; tracked: boolean }> }).leads ?? {}
 const hubspotHas = (id: string) => () => new Response(JSON.stringify({ id, properties: { email: 'pat@synthetic.example', firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
 const notThere = () => new Response(JSON.stringify({ message: 'resource not found' }), { status: 404 })

@@ -35,6 +35,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/health/live',
   '/api/health/ready',
   '/api/health/scheduler',
+  '/api/home/goal',
   '/api/home/ready',
   '/api/home/results',
   '/api/hooks/calcom',

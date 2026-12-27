@@ -302,7 +302,7 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
     '0072_li_extension_tasks.sql', '0073_scan_native_search_calls.sql', '0075_apollo_credit_ledger.sql',
     '0080_plan_interest.sql', '0086_mailbox_connections.sql', '0090_whatsapp_phone_optouts.sql',
     '0097_workspace_stall_state.sql', '0098_sequence_linkedin_steps.sql', '0105_company_deals.sql', '0106_company_renewals.sql',
-    '0108_inbox_thread_claims.sql',
+    '0107_workspace_goals.sql', '0108_inbox_thread_claims.sql',
   ]
     .flatMap(f => [...readFileSync(new URL(`../lib/db/migrations/pg/${f}`, import.meta.url), 'utf8').matchAll(/CREATE TRIGGER (tomb_\w+) BEFORE/g)].map(m => m[1])).sort()
   const live = c.kind === 'sqlite'
