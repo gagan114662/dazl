@@ -1,5 +1,4 @@
-/* dazl's shared theme: ONE source for the look of every public page (colours and type from the written spec, #1601).
- * The signed-in shell keeps its own palette in app-linear.css (owner decision 2026-12-12).
+/* dazl's shared theme: one source for the public and workspace brand (colours and type from the written spec, #1601).
  * Headings: Inter Tight (public/fonts/dazl-display.*.woff2, licence InterTight-OFL.txt). Body: Inter (dazl-sans.*.woff2,
  * licence Inter-LICENSE.txt). Orange is #c93000, the spec's text orange: #fe3c01 is under 4.5:1 with white or on the canvas.
  * test/design-tokens-1601.test.ts holds the values and contrast. Marketing sizes scale between 320px and 1240px. */
@@ -21,6 +20,7 @@
   --color-dazl-notice-line: #e6d4bd;   /* .status-card border */
   --color-dazl-alert: #9b2c1d;         /* .field-note[data-over] */
   --radius-dazl-control: 6px;          /* .button, .field input */
+  --radius-dazl-action: 9px;           /* primary and secondary actions */
   --radius-dazl-notice: 8px;           /* .status-card */
   --radius-dazl-card: 10px;            /* .card */
   --radius-dazl-prompt: 14px;          /* .hero-prompt */

@@ -1,17 +1,16 @@
 /* Keep the brief, the saved offer and the next action together at every width. */
 .app-shell .goal-entry {
-  --rust: #9d5837;
-  --goal-line: #d8d5d0;
-  --goal-muted: #68645f;
-  --goal-ink: #292827;
+  --goal-line: var(--line);
+  --goal-muted: var(--ink-2);
+  --goal-ink: var(--ink);
 }
 .app-shell .search-home .goal-entry #app-search-heading,
 .app-shell .goal-entry.welcome h1 {
   margin: 0 0 10px;
   max-width: none;
   color: var(--goal-ink);
-  font: 490 clamp(34px, 3.1vw, 38px)/1.16 var(--font-dazl-body);
-  letter-spacing: -.043em;
+  font: var(--font-weight-dazl-display) clamp(34px, 3.1vw, 42px)/1.07 var(--font-dazl-display);
+  letter-spacing: var(--tracking-dazl-display);
 }
 .app-shell .goal-entry :is(#app-search-heading, h1) span {
   display: inline;
@@ -30,16 +29,16 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: #fff;
-  border: 1px solid var(--goal-line);
-  border-radius: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-dazl-prompt);
   box-shadow: none;
   padding: 18px 16px 14px 20px;
 }
 .app-shell .goal-entry .search-composer:focus-within,
 .app-shell .goal-entry .welcome-input:focus-within {
   border-color: var(--rust);
-  box-shadow: 0 0 0 2px #9d58371a;
+  box-shadow: 0 0 0 2px var(--pink-bg);
 }
 .app-shell .goal-entry .composer-icon { display: none; }
 .app-shell .goal-entry .search-composer #app-search-query,
@@ -57,7 +56,7 @@
   max-height: max(6em, 32vh);
 }
 .app-shell .goal-entry :is(#app-search-query, #welcome-site)::placeholder {
-  color: #716e69;
+  color: var(--goal-muted);
   opacity: 1;
 }
 .app-shell .goal-entry .search-actions { margin: 0; border: 0; padding: 0; gap: 8px; }
@@ -89,7 +88,7 @@
   box-shadow: none;
 }
 .app-shell .goal-entry .search-actions button.btn-primary:enabled:hover,
-.app-shell .goal-entry .goal-submit:enabled:hover { background: #82452a; }
+.app-shell .goal-entry .goal-submit:enabled:hover { background: var(--color-dazl-accent-hover); }
 .app-shell .goal-entry .goal-submit:focus-visible,
 .app-shell .goal-entry .search-actions button.btn-primary:focus-visible {
   outline: 2px solid var(--rust);
@@ -118,8 +117,6 @@
   @keyframes goal-wait { to { transform: rotate(360deg); } }
 }
 .app-shell .goal-entry.welcome { max-width: 760px; }
-.app-shell .goal-entry.welcome .welcome-step { color: var(--goal-muted); font-size: 13px; }
-.app-shell .goal-entry.welcome .welcome-step::before { content: none; }
 .app-shell .goal-entry.welcome .welcome-greeting { color: var(--goal-muted); font-size: 15px; }
 .app-shell .goal-entry.welcome .welcome-actions { margin-top: 12px; }
 .app-shell .goal-entry.welcome .welcome-preview {
@@ -141,16 +138,83 @@
   padding: 10px 16px;
   font-size: 15px;
 }
-.app-shell .goal-entry.welcome .welcome-actions .goal-submit:enabled:hover { background: #82452a; }
+.app-shell .goal-entry.welcome .welcome-actions .goal-submit:enabled:hover { background: var(--color-dazl-accent-hover); }
 @media (max-width: 640px) {
   .app-shell .goal-entry :is(.search-hint, .welcome-sub) { margin-bottom: 18px; }
   .app-shell .goal-entry :is(.search-composer, .welcome-input) { padding: 15px 12px 12px 16px; }
   .app-shell .goal-entry .search-composer #app-search-query,
   .app-shell .goal-entry .welcome-input #welcome-site { font-size: 16px; }
-  .app-shell .goal-entry.welcome[data-step="review"] .welcome-top { margin-bottom: 18px; }
+  .app-shell .goal-entry.welcome[data-step="suggested"] .welcome-top { margin-bottom: 18px; }
 }
 @media (forced-colors: active) {
   .app-shell .goal-entry :is(.welcome-input, .search-composer):focus-within {
     outline: 2px solid Highlight;
   }
 }
+
+.app-shell .search-pill {
+  min-width: 0;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid var(--color-dazl-line-strong);
+  border-radius: 24px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.app-shell .search-pill:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app-shell .search-pill .search-pill-input,
+.app-shell .search-home .search-pill #app-search-query {
+  display: block;
+  width: 100%;
+  min-height: 3.5em;
+  max-height: max(7em, 32vh);
+  padding: 5px 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  outline: none;
+  color: inherit;
+  background: transparent;
+  font: 450 16px/1.45 var(--font-dazl-body);
+  resize: vertical;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+}
+.app-shell .search-pill-input:focus-visible { outline: 1px solid var(--line-2); }
+.app-shell .search-pill-input::placeholder { color: var(--ink-3); opacity: 1; }
+.app-shell .search-pill-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 9px;
+}
+.app-shell .search-pill-actions .search-offer { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.app-shell .search-pill-actions :is(.btn-primary, .btn-ghost), .app-shell .home-search-results :is(.btn-primary, .btn-ghost) { min-height: 44px; }
+.app-shell .search-pill-actions .btn-primary { border-radius: 999px; background: var(--accent); }
+.app-shell .search-pill-actions .btn-primary:enabled:hover { background: var(--ink); }
+.app-shell .search-pill-actions svg { width: 16px; height: 16px; }
+.app-shell .search-pill-actions .search-pill-arrow { transform: rotate(-90deg); }
+.app-shell .welcome-understood {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.app-shell .welcome-understood dt { color: var(--ink-2); font-size: 13px; }
+.app-shell .welcome-understood dd { margin: 2px 0 0; }
+.app-shell .welcome-workspace { flex: 1 1 100%; padding-inline: 4px; font-size: 14px; }
+.app-shell .home-search-results { margin-top: 16px; overflow-wrap: anywhere; }
+.app-shell .home-search-wave { display: flex; align-items: center; gap: 3px; height: 18px; margin-block: 4px; color: var(--accent); }
+.app-shell .home-search-wave span { display: block; width: 4px; height: 40%; border-radius: 2px; background: currentColor; }
+.app-shell .home-search-wave span:nth-child(3n + 2) { height: 70%; }
+.app-shell .home-search-wave span:nth-child(4n + 3) { height: 95%; }
+@media (prefers-reduced-motion: no-preference) {
+  .app-shell .home-search-wave span { animation: home-search-pulse .85s ease-in-out infinite alternate; animation-delay: calc(var(--bar) * -65ms); }
+  @keyframes home-search-pulse { to { transform: scaleY(.4); opacity: .46; } }
+}
+.app-shell .home-search-results summary { display: list-item; width: fit-content; min-height: 44px; align-content: center; cursor: pointer; color: var(--accent); }

@@ -1,7 +1,6 @@
 'use client'
-import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
-import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
+import { discoverContact, discoverSite, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
@@ -29,10 +28,11 @@ import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notic
 import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
 import { actionFailure } from '../action-failure'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Children, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
+import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, splitNoEvent, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { findContactOffered } from '@/lib/scan/find-contact-eligible'
@@ -58,7 +58,7 @@ import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
-import RejectedLeftOut from './rejected-left-out'
+import RejectedLeftOut, { useRejectedLeftOut } from './rejected-left-out'
 import CompanyListPanel from './company-list'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
@@ -221,6 +221,12 @@ function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, 
   </div>
 }
 
+function LeadCompanyName({ lead, name }: { lead: Lead; name: string }) {
+  const website = lead.company_domain?.trim().toLowerCase()
+  if (lead.quarantined_at || (lead.fit != null && lead.fit <= 1) || !website || !discoverSite(website)) return name
+  return <Link className="underline" href={'/app/companies/' + website} prefetch={false}>{name}</Link>
+}
+
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
   const name = lead.company || lead.name
   if (!lead.company || lead.quarantined_at || !peopleSearchable(lead.review_reason)) return <div className="font-medium">{name}</div>
@@ -372,7 +378,7 @@ export default function LeadsClient() {
   const [heldView, setHeldView] = useState<{ jobId: string; items: { id: string; company: string; source_url: string; signal: string | null; event_date: string | null; hold_reason: string }[] } | null>(null)
   // a new scan never shows the previous scan's held candidates: the list is tied to the job it was read for
   const heldCandidates = heldView?.jobId === jobId ? heldView.items : []
-  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
+  const [resultView, setResultView] = useState<{ jobId: string; showHidden: boolean; partial: boolean; workspace: string | null; counts: CompanyFirstResultCounts | null; marked: boolean; discover?: DiscoverCounts | null } | null>(null)
   const currentView = resultView?.jobId === jobId ? resultView : null
   const leads = currentView ? leadRows : []
   const [, setCost] = useState<{ estimate: { total: { min: number; max: number }; trial_cap_line?: string | null }; actual: { summary: string; model_usd: number | null; within: string } | null; per_verification_pass?: CostPerVerificationPass; model_scope?: string } | null>(null)
@@ -386,7 +392,7 @@ export default function LeadsClient() {
 
   const [spendLimit, setSpendLimit] = useState(false) // the search stopped at the account's own spending limit
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
-  const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // what a finished scan says above its leads: a free scan's spending stop, or a result that is partial and why (lib/scan/done-notice.ts)
+  const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // Finished scans with visible leads show this below the table, linked from the filters.
   const [enrichInterrupted, setEnrichInterrupted] = useState(false) // enrichment started but never ended (crash/restart): contacts and fit may be incomplete
   const [, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
   const [, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
@@ -851,7 +857,7 @@ export default function LeadsClient() {
         const decisions = decisionUpdates.current
         setLeads(decisions.size ? j.leads.map((l: Lead) => ({ ...l, ...decisions.get(l.id) })) : j.leads)
         setHeldView({ jobId, items: j.held ?? [] }); setHiddenCount(j.hidden_count ?? 0); setWorkEmailPage(j.work_email ?? null); setLinkedinDrafts(j.linkedin_drafts === true)
-        setResultView({ jobId, showHidden, partial, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
+        setResultView({ jobId, showHidden, partial, workspace: typeof j.workspace_id === 'string' ? j.workspace_id : null, counts: j.company_first_counts ?? null, marked: j.company_first === true || j.company_first_counts != null, discover: j.discover_counts ?? null })
         trackClient('leads_shown', { count: j.leads.length, job_id: jobId })
         return true
       } catch {
@@ -1234,7 +1240,7 @@ export default function LeadsClient() {
                   <div className="flex items-start gap-3 min-w-0">
                   <Avatar name={c.company} size={40} />
                   <div className="min-w-0 break-words">
-                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && scanEmails?.approved.has(l.id) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}{!l.quarantined_at && scanEmails?.drafted.has(l.id) && <>{' '}<span className="ml-1"><Pill>Draft written</Pill></span></>}</h2>
+                    <h2 className="lead-company font-semibold text-base leading-tight"><LeadCompanyName lead={l} name={c.company} />{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && scanEmails?.approved.has(l.id) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}{!l.quarantined_at && scanEmails?.drafted.has(l.id) && <>{' '}<span className="ml-1"><Pill>Draft written</Pill></span></>}</h2>
                     {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
@@ -1273,6 +1279,7 @@ export default function LeadsClient() {
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}
                   {!l.quarantined_at && <p className="text-xs mt-2 flex flex-wrap gap-2 items-center" data-testid="account-brief">
                     <span className="text-[var(--ink-2)]">Account brief, each statement with its source:</span>
+                    <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=print`}>View printable brief</a>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief`}>Download Word</a>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=csv`}>Download CSV</a>
                   </p>}
@@ -1427,7 +1434,7 @@ export default function LeadsClient() {
     const proof = emailSourceUrl(l.source_url)
     return <div className="lead-card-row p-5 text-sm" data-testid="research-details" key={l.id}>
       <p className="text-xs mb-2 font-semibold text-[var(--rust)]">Research only</p>
-      <h2 className="lead-company font-semibold">{l.company}</h2>
+      <h2 className="lead-company font-semibold"><LeadCompanyName lead={l} name={l.company} /></h2>
       <WebsiteProvenance lead={l} />
       <p className="my-4 text-[var(--ink-2)]">{discoverDateHold(l)} This lead stays out of outreach.</p>
       {channels.email && <ResearchPublishedEmail lead={l} />}
@@ -1441,6 +1448,91 @@ export default function LeadsClient() {
       </div>
     </div>
   }
+
+  const draftNotice = jobId && leads.length > 0 && scanDrafts ? barCopy(scanDrafts) : null
+  const companyList = jobId && <div key={'companies-' + jobId} className={leads.length ? 'mt-4' : undefined}>
+    <CompanyListPanel jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />
+  </div>
+
+  const compactWarnings = !!jobId && status === 'done' && visibleLeads.length > 0
+  const rejected = useRejectedLeftOut(currentView && status === 'done' && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 ? jobId : null)
+  const noticeContents = <>
+    {jobId && status === 'done' && enrichInterrupted && (
+      <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
+        <div>Contacts and fit checks did not finish for this scan.</div>
+        <div className="text-[var(--ink-2)] mt-1">{saved ? 'Some details may be missing. Check each lead’s source before reaching out.' : !awaitingResults && 'No leads are shown here yet.'}</div>
+      </div>
+    )}
+    {jobId && recovery && !spendLimit && (
+      <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
+        <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
+        {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
+        <div className="flex items-center gap-2 flex-wrap">
+          {savedLink}
+          {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
+        </div>
+      </section>
+    )}
+    {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
+      clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
+    {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
+
+    {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
+    {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
+    {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
+    {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+    {jobId && status === 'done' && outcomeNotes?.job === jobId && Array.isArray(outcomeNotes.wordings) && outcomeNotes.wordings.some(w => typeof w?.note === 'string' && w.note) && <SignalNotes wordings={outcomeNotes.wordings} />}
+    {providerIssuesUnknown && status === 'done' && (
+      <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
+    )}
+    {providerIssues && providerIssues.length > 0 && status === 'done' && (
+      <div className="text-xs mb-3 rounded border border-[#e8b04a] bg-[#fff8e6] text-[#8a5a00] px-3 py-2" data-testid="scan-provider-issues" role="status">
+        {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
+      </div>
+    )}
+    {rejected && <RejectedLeftOut key={jobId} list={rejected} />}
+  </>
+  const notices = Children.toArray(noticeContents.props.children)
+  const heldDetails = <>
+    {heldCandidates.length > 0 && (
+      <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
+        <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
+        <p className="text-[var(--ink-2)] mb-2">These results are here for reference. Each one says what is missing and what you can do next.</p>
+        <ul className="space-y-1">
+          {heldCandidates.map(h => (
+            <li key={h.id} data-testid="held-candidate">
+              <span className="font-medium">{h.company}</span>
+              {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
+              {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
+              <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{heldCandidateReasonText(h.hold_reason)}</span>
+              {(step => <span className="block text-[var(--ink-2)]" data-testid="held-next-step">{step.text} <a className="underline" href={step.href} {...(step.external ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}>{step.label}</a></span>)(heldCandidateNextStep(h.hold_reason, h.source_url))}
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+    {heldEnrich.length > 0 && (
+      <section className="card p-4 mb-4 text-sm" aria-label="Contact enrichment needs attention" data-testid="enrich-held">
+        <p className="font-semibold mb-1">Contact enrichment needs attention</p>
+        <p className="text-[var(--ink-2)] mb-3">A company or contact lookup was interrupted and was not repeated automatically because the first result is unknown.</p>
+        <ul className="space-y-3">
+          {heldEnrich.map(h => (
+            <li key={`${h.leadId}:${h.provider}:${h.step}`} className="flex flex-wrap items-center gap-3">
+              <span className="font-semibold">{h.company}</span>
+              <span className="text-[var(--ink-3)]">{h.provider === 'apollo' ? 'Apollo' : 'People Data Labs'} &middot; interrupted {new Date(h.since * 1000).toLocaleString()}</span>
+              <span className="basis-full text-[var(--ink-2)]" data-testid="enrich-held-cost">{h.costText}</span>
+              <button type="button" className="btn-primary btn-sm" disabled={h.retryable !== true || retryingEnrich === `${h.leadId}:${h.provider}:${h.step}`} onClick={() => void retryEnrich(h)} data-testid={`enrich-retry-${h.leadId}-${h.provider}-${h.step}`}>{retryingEnrich === `${h.leadId}:${h.provider}:${h.step}` ? 'Retrying…' : 'Retry lookup'}</button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    )}
+  </>
+  const warningSummary = [
+    notices.length > 0 && 'Search warnings',
+    heldCandidates.length > 0 && `${heldCandidates.length} held by checks`,
+    heldEnrich.length > 0 && 'Contact lookups held',
+  ].filter(Boolean).join(' · ')
 
   if (!jobId && invalidSearchLink) return (
     <div className="p-4 sm:p-8 max-w-3xl">
@@ -1458,8 +1550,14 @@ export default function LeadsClient() {
           <h1 className="text-3xl font-bold tracking-tight">Leads</h1>
           <p className="text-[var(--ink-2)] text-sm mt-1">{jobId ? 'Open a lead to check the source and choose how to reach out.' : 'Start a new search or return to a previous one.'}<InfoTip>Each lead includes a reason for the match and a source. Check the fit before contacting anyone.</InfoTip></p>
         </div>
-        {showResultActions && <div className="flex gap-2 items-center">
-          <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
+        {(showResultActions || draftNotice) && <div className="flex flex-wrap gap-2 items-center">
+          {draftNotice && <div className="flex flex-wrap items-center gap-2" data-testid="approved-bar" role="status">
+            <span className="max-w-xs text-xs text-[var(--ink-2)]">{draftNotice}</span>
+            <a className="btn-primary btn-sm" href={`/app/outreach?job_id=${jobId}`}>{scanDrafts?.drafts ? 'Review drafts' : 'Open in Outreach'}</a>
+          </div>}
+          {showResultActions && <div className="flex">
+            <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
+          </div>}
         </div>}
       </div>
       {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
@@ -1597,13 +1695,13 @@ export default function LeadsClient() {
         {(() => {
           const wn = windowNotice(leads, icp.icp.window_days, new Date(), icp.query)
           if (!wn) return null
-          const widen = wn.widen
+          const widen = resultView?.jobId === jobId && resultView.workspace ? wn.widen : null
           return (
             <div className="text-xs text-[#555] mb-2" data-testid="window-notice">
               <p>{wn.text}</p>
               {/* GetFoolish/dazl-qa#6: a search starts only from the one search form, so widening opens it with the request filled in. */}
               {widen && <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
+                <a className="btn-ghost btn-sm" href={SEARCH_FORM_HREF} data-testid="widen-window" onClick={() => { try { saveSearchDraft(sessionStorage, resultView?.workspace ?? null, widen.request) } catch { /* storage disabled: the form opens empty */ } }}>{widen.label}</a>
                 <span>{widen.note}</span>
               </p>}
             </div>
@@ -1678,12 +1776,6 @@ export default function LeadsClient() {
           </div>
         </div>
       )}
-      {jobId && status === 'done' && enrichInterrupted && (
-        <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
-          <div>Contacts and fit checks did not finish for this scan.</div>
-          <div className="text-[var(--ink-2)] mt-1">{saved ? 'Some details may be missing. Check each lead’s source before reaching out.' : !awaitingResults && 'No leads are shown here yet.'}</div>
-        </div>
-      )}
       {jobId && !statusError && status === 'enriching' && (
         <div className="card p-5 mb-4 space-y-4" role="status" data-testid="scan-progress">
           <Stepper steps={[
@@ -1700,38 +1792,11 @@ export default function LeadsClient() {
           </div>
         </div>
       )}
-      {jobId && recovery && !spendLimit && (
-        <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
-          <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
-          {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
-          <div className="flex items-center gap-2 flex-wrap">
-            {savedLink}
-            {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
-          </div>
-        </section>
-      )}
-      {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
-        clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
-      {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
-
-      {/* A retry reads this tenant's original brief on the server and goes through ordinary admission and spending gates. */}
-      {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
-      {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
-      {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
-      {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
-      {jobId && status === 'done' && outcomeNotes?.job === jobId && <SignalNotes wordings={outcomeNotes.wordings} />}
+      {!compactWarnings && notices}
       {jobId && statusError && (
         <p role="status" className="text-[var(--ink-2)] text-sm mb-4" data-testid="scan-status-error">{statusError === 'not_found'
           ? <>That scan was not found in this account. <Link className="underline text-[#111]" href="/app/leads">View your past scans</Link>.</>
           : <>We couldn’t check progress. This search may still be running. <button type="button" className="btn-ghost btn-sm" onClick={() => { statusFails.current = 0; setStatusError(null) }}>Check progress</button> {savedLink}</>}</p>
-      )}
-      {providerIssuesUnknown && status === 'done' && (
-        <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
-      )}
-      {providerIssues && providerIssues.length > 0 && status === 'done' && (
-        <div className="text-xs mb-3 rounded border border-[#e8b04a] bg-[#fff8e6] text-[#8a5a00] px-3 py-2" data-testid="scan-provider-issues" role="status">
-          {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
-        </div>
       )}
       {awaitingResults && (readError ? (
         <div role="status" className="card p-4 mb-4 flex flex-wrap items-center gap-3 text-sm" data-testid="lead-read-error">
@@ -1752,8 +1817,8 @@ export default function LeadsClient() {
       {/* Not ready leads: listed apart, under the one count, never added to it. */}
       {currentView && status === 'done' && (roleUnconfirmed > 0 || likelyReady > 0) && <p className="text-xs text-[var(--ink-2)] -mt-2 mb-3" data-testid="lead-other-contacts">Not counted above: {roleUnconfirmed > 0 && <span data-testid="lead-role-unconfirmed-total">{roleUnconfirmed} with a contact who is not a confirmed buyer</span>}{roleUnconfirmed > 0 && likelyReady > 0 && ' · '}{likelyReady > 0 && <span data-testid="lead-likely-total">{likelyReady} with a likely email (not verified)</span>}</p>}
       {currentView && status === 'done' && <LookalikeExclusions reasons={quality?.drop_reasons} />}
-      {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={jobId} jobId={jobId} />}
-      {jobId && <CompanyListPanel key={'companies-' + jobId} jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />}
+      {/* The keyed panel moves around the results without losing its page when the first lead arrives. */}
+      {[!leads.length && companyList, <Fragment key="lead-results">
       {process.env.NEXT_PUBLIC_DAZL_STAGING === '1' && <VerificationFixture />}
       {!jobId && pastJobs && pastJobs.length > 0 && (
         <section className="mb-6" aria-labelledby="your-plays">
@@ -1826,53 +1891,7 @@ export default function LeadsClient() {
           </div>}
         </section>
       )}
-      {jobId && leads.length > 0 && scanDrafts && barCopy(scanDrafts) && (
-        <div className="card p-4 mb-4 flex items-center justify-between gap-3 text-sm" data-testid="approved-bar" role="status">
-          <span>{barCopy(scanDrafts)}</span>
-          <a className="btn-primary text-xs px-3 py-1.5 shrink-0" href={`/app/outreach?job_id=${jobId}`}>{scanDrafts.drafts > 0 ? 'Review drafts' : 'Open in Outreach'}</a>
-        </div>
-      )}
-      {heldCandidates.length > 0 && (
-        <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
-          <h2 className="font-medium mb-2">Held by checks ({heldCandidates.length})</h2>
-          <p className="text-[var(--ink-2)] mb-2">These results are here for reference. Each one says what is missing and what you can do next.</p>
-          <ul className="space-y-1">
-            {heldCandidates.map(h => (
-              <li key={h.id} data-testid="held-candidate">
-                <span className="font-medium">{h.company}</span>
-                {h.signal ? <span className="text-[var(--ink-2)]"> · {h.signal}</span> : null}
-                {h.event_date ? <span className="text-[var(--ink-2)]"> · {h.event_date}</span> : null}
-                <span className="ml-1 rounded bg-[var(--bg-2,#f3f3f3)] px-1" data-testid="held-reason">{heldCandidateReasonText(h.hold_reason)}</span>
-                {(step => <span className="block text-[var(--ink-2)]" data-testid="held-next-step">{step.text} <a className="underline" href={step.href} {...(step.external ? { target: '_blank', rel: 'noopener noreferrer nofollow' } : {})}>{step.label}</a></span>)(heldCandidateNextStep(h.hold_reason, h.source_url))}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {heldEnrich.length > 0 && (
-        <section className="card p-4 mb-4 text-sm" aria-label="Contact enrichment needs attention" data-testid="enrich-held">
-          <p className="font-semibold mb-1">Contact enrichment needs attention</p>
-          <p className="text-[var(--ink-2)] mb-3">A company or contact lookup was interrupted and was not repeated automatically because the first result is unknown.</p>
-          <ul className="space-y-3">
-            {heldEnrich.map(h => (
-              <li key={`${h.leadId}:${h.provider}:${h.step}`} className="flex flex-wrap items-center gap-3">
-                <span className="font-semibold">{h.company}</span>
-                <span className="text-[var(--ink-3)]">{h.provider === 'apollo' ? 'Apollo' : 'People Data Labs'} &middot; interrupted {new Date(h.since * 1000).toLocaleString()}</span>
-                <span className="basis-full text-[var(--ink-2)]" data-testid="enrich-held-cost">{h.costText}</span>
-                <button type="button" className="btn-primary btn-sm" disabled={h.retryable !== true || retryingEnrich === `${h.leadId}:${h.provider}:${h.step}`} onClick={() => void retryEnrich(h)} data-testid={`enrich-retry-${h.leadId}-${h.provider}-${h.step}`}>{retryingEnrich === `${h.leadId}:${h.provider}:${h.step}` ? 'Retrying…' : 'Retry lookup'}</button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {jobId && (() => {
-        const rows=undatedProofProspects([...remainingResearch,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
-        return rows.length>0 ? <details className="mb-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
-          <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
-          <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
-          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
-        </details>:null
-      })()}
+      {!compactWarnings && heldDetails}
       {jobId && savedLink && <div id="saved-leads" tabIndex={-1} className="scroll-mt-20" />}
       {jobId && (visibleLeads.length > 0 || chosen === 'research') && (() => {
         const n = cardCounts([...decisionLeads, ...rejectedHeld], scanEmails?.approved ?? null)
@@ -1889,6 +1908,7 @@ export default function LeadsClient() {
             })}
           </div>
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Write a message makes a draft. A lead moves to Approved once you approve its email in Outreach.</span>}</InfoTip>
+          {compactWarnings && warningSummary && <a href="#search-warnings" className="text-xs underline text-[var(--rust)]">{warningSummary}</a>}
         </div>
       })()}
       {jobId && cardResult && leads.some(l => l.id === cardResult.id) && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
@@ -1920,9 +1940,26 @@ export default function LeadsClient() {
           <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!scanEmails?.approved.has(l.id) : !l.quarantined_at && !scanEmails?.approved.has(l.id))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={scanEmails?.drafted ?? null} approved={Object.fromEntries([...scanEmails?.approved ?? []].map(id => [id, true]))} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
+      {compactWarnings && warningSummary && <section className="mt-4" aria-labelledby="search-warnings">
+        <h2 id="search-warnings" tabIndex={-1} className="w-fit scroll-mt-20 text-sm font-semibold mb-2">Search warnings and held results</h2>
+        {notices}
+        {heldDetails}
+      </section>}
+      {/* #1038: a search with leads gives the top of the page to the list (15 rows at 1440x900); the research kept with no
+          date and the folded list of matching companies follow it. */}
+      {jobId && (() => {
+        const rows=undatedProofProspects([...remainingResearch,...reviewSplit.review]).filter(l=>peopleSearchable(l.review_reason))
+        return rows.length>0 ? <details className="mt-4 text-xs text-[var(--ink-2)]" data-testid="proof-undated-prospects">
+          <summary className="cursor-pointer">{rows.length} more kept for research, with no date on the source</summary>
+          <p className="text-xs my-2">Kept for research, not counted as ready to contact. The source does not show a date for this. No date has been invented; these prospects will not be emailed automatically.</p>
+          {rows.map(l=><div key={l.id} className="py-2 border-t"><strong>{l.company}</strong> — {l.name || 'Contact not found'}<span className="ml-2 text-xs">Date not shown on source</span><ResearchPublishedEmail lead={l}/><CompanyPhones lead={l}/><a className="text-xs underline" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">Open proof</a></div>)}
+        </details>:null
+      })()}
+      </Fragment>, leads.length > 0 && companyList]}
       {/* One lead, opened beside the list: everything about it and every action on it lives here, not on the row. */}
       {panelLead && <aside data-testid="lead-panel" aria-label={`${panelLead.company}: details`} className="lead-panel">
         {panelHeader}
+        <LeadHeatBadge lead={panelLead} holdOnly />
         {researchIds.has(panelLead.id)
           ? researchDetails(panelLead)
           : <>{leadCard(panelLead)}</>}

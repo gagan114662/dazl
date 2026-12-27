@@ -7,7 +7,7 @@ import { stripHtml } from '../page-markup.ts'
 // A posting older than the one reason-age limit (lib/discover/reason-dates.ts) is background, not a reason to write now.
 import { boardNamesCompany, companyKey } from '../scan/evidence.ts'
 import { reasonLimitDays } from './reason-dates.ts'
-import { atsPostingRef, atsRecord, postingDay, type AtsRecord } from '../sources/ats-posting.ts'
+import { atsPostingRef, atsRecord, atsRecordUrl, postingDay, type AtsRecord } from '../sources/ats-posting.ts'
 import { atsPosting, withoutLocale, type AtsPlatform, type AtsPosting } from './ats-posting-url.ts'
 export { atsPosting, type AtsPlatform, type AtsPosting }
 
@@ -235,25 +235,29 @@ export async function atsDate(
 ): Promise<AtsDate | null> {
   const rec = atsPosting(url)
   if (!rec) return null
+  const ref = atsPostingRef(String(url))
+  if (rec.platform === 'ashby' && !ref) return null
+  // For spaced boards, only the exact listed record can supply a date.
+  const spacedAshby = ref?.kind === 'ashby' && ref.org.includes(' ')
+  const apiUrl = spacedAshby ? atsRecordUrl(ref) : rec.apiUrl
   try {
-    const r = await fetchImpl(rec.apiUrl, {
+    const r = await fetchImpl(apiUrl, {
       redirect: 'follow',
       signal: AbortSignal.timeout(Math.min(timeoutMs, 8_000)),
       headers: { accept: 'application/json' },
     })
     if (!r.ok) return null
     const body = await r.json()
-    const date = dayOf(rec.read(body), now, maxAgeDays)
+    const record = ref ? atsRecord(body, ref) : null
+    if (record === 'missing' || (spacedAshby && !record)) return null
+    const date = dayOf(spacedAshby ? record?.posted : rec.read(body), now, maxAgeDays)
     if (!date) return null
-    const result = { date, sourceUrl: rec.apiUrl, platform: rec.platform }
+    const result = { date, sourceUrl: apiUrl, platform: rec.platform }
     // Only the exact, listed record whose own title is in the hiring claim
     // can upgrade a display date to machine proof. Never use a redirected API.
-    if (r.redirected || (r.url && r.url !== rec.apiUrl)) return null
-    const ref = atsPostingRef(String(url))
+    if (r.redirected || (r.url && r.url !== apiUrl)) return null
     if (!ref) return result
     if (ref.kind !== 'ashby' && obj(body).id != null && String(obj(body).id).toLowerCase() !== ref.id) return null
-    const record = atsRecord(body, ref)
-    if (record === 'missing') return null
     // A job description can mention a vendor or customer. Use the
     // board's employer identity before attaching this posting's date.
     if (company && record && !boardNamesCompany({ company: record.company, slug: record.org }, companyKey(company))) return null

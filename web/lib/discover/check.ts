@@ -1,6 +1,6 @@
 import { jsonLdBodies, stripHtml, visibleHtml } from '../page-markup.ts'
 import { fetchPublicHtml } from '../net/public-fetch.ts'
-import { atsPostingRef, type AtsRecord } from '../sources/ats-posting.ts'
+import { atsPostingRef, atsRecord, atsRecordUrl, type AtsRecord } from '../sources/ats-posting.ts'
 import { sameCompanyName } from '../connectors/free-site-finder.ts'
 // Reads a lead's proof page ourselves and labels the lead. It never hides one (launch brief, Step 3): a page we could not
 // read, or that does not name the company, lowers what we say about the lead and is shown to the user as such.
@@ -632,15 +632,22 @@ function validDay(t: number, now: Date): string | null {
   const age = Math.floor(now.getTime() / 86_400_000) - Math.floor(t / 86_400_000)
   return age < 0 || age > reasonLimitDays() ? null : new Date(t).toISOString().slice(0, 10)
 }
-export function postingRecord(u: URL): { url: string; day: (j: unknown) => unknown } | null {
+export function postingRecord(raw: string | URL): { url: string; day: (j: unknown) => unknown } | null {
+  const u = typeof raw === 'string' ? new URL(raw) : raw
   const h = u.hostname.toLowerCase(), seg = u.pathname.split('/').filter(Boolean)
   const obj = (j: unknown) => (j && typeof j === 'object' ? j as Record<string, unknown> : {})
   if (/(^|\.)greenhouse\.io$/.test(h) && seg.length >= 3 && seg[1] === 'jobs' && /^\d+$/.test(seg[2]))
     return { url: `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(seg[0])}/jobs/${seg[2]}`, day: j => obj(j).first_published }
   if (/^jobs\.(?:eu\.)?lever\.co$/.test(h) && seg.length >= 2 && /^[0-9a-f-]{36}$/i.test(seg[1]))
     return { url: `${h === 'jobs.eu.lever.co' ? 'https://api.eu.lever.co/v0/postings/' : 'https://api.lever.co/v0/postings/'}${encodeURIComponent(seg[0])}/${seg[1]}`, day: j => obj(j).createdAt }
-  if (h === 'jobs.ashbyhq.com' && seg.length >= 2 && /^[0-9a-f-]{36}$/i.test(seg[1]))
-    return { url: `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(seg[0])}`, day: j => { const jobs = obj(j).jobs; const hit = Array.isArray(jobs) ? jobs.find(x => obj(x).id === seg[1] || String(obj(x).jobUrl ?? '').includes(seg[1])) : null; return obj(hit).publishedAt } }
+  if (h === 'jobs.ashbyhq.com') {
+    const ref = atsPostingRef(String(raw))
+    if (!ref || ref.kind !== 'ashby') return null
+    return { url: atsRecordUrl(ref), day: body => {
+      const record = atsRecord(body, ref)
+      return record && record !== 'missing' ? record.posted : null
+    } }
+  }
   return null
 }
 // The named person's own LinkedIn profile, when the proof page links it (Quest, staging rerun 2026-11-23: a job posting linked the
@@ -677,7 +684,7 @@ async function fromPage(c: CheckedLead, html: string | null, u: URL | null, fetc
   // the source. That covers first_published, createdAt, published_on and the board listings; the page/JSON-LD path stays for
   // everything else.
   if (needDate && u) {
-    const ats = await atsDate(u, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '', c.company,
+    const ats = await atsDate(c.evidence_url, fetchImpl, now, reasonLimitDays(), timeoutMs, hiring && c.quote_on_page && c.signal_seen ? claim : '', c.company,
       record => quotedClaim(c) && ownPostingLine(c.evidence_quote, recordText(record)))
     if (ats?.date) {
       // Some postings state the role as a bare title. When the entire

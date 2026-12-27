@@ -14,7 +14,7 @@ import { migrateWarm } from '../lib/warm/connections.ts'
 import { migrateReplies, classifyReply } from '../lib/outreach/replies.ts'
 import { FixtureError } from '../lib/outreach/test-fixture.ts'
 import { setTestAddresses } from '../lib/outreach/sequences.ts'
-import { TEST_INBOX } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 
 const TEST_TENANT = 'dazl-verification-fixture-test-tenant'
 process.env.OUTREACH_TEST_TENANT_ID = TEST_TENANT

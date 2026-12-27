@@ -1,3 +1,4 @@
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { migrateConnectors } from '../lib/connectors/store.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,13 +17,16 @@ import { accountSendCount } from '../lib/outreach/send-budget.ts'
 
 const NOW = 1800000000, DAY = 86400
 const master = randomBytes(32)
-const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
+// These values exist only in this process. The OAuth HTTP exchange is stubbed.
+const fixtureRefreshToken = randomBytes(16).toString('hex')
+const fixtureAccessToken = randomBytes(16).toString('hex')
+const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: randomBytes(16).toString('hex'), PUBLIC_BASE_URL: 'https://app.test' }
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v),{ status })
 async function setup() {
   const db = new Database(':memory:')
   migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db); migrateSequences(db)
   const state = new URL(startOAuth(db,'A',{ env,now: NOW })).searchParams.get('state')!
-  await completeOAuth(db,'A','c',state,{ env,master,now: NOW,fetchImpl: (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.'+Buffer.from(JSON.stringify({email:'me@acme.example',email_verified:true})).toString('base64url')+'.y' })) as typeof fetch })
+  await completeOAuth(db,'A','c',state,{ env,master,now: NOW,fetchImpl: (async () => json({ refresh_token: fixtureRefreshToken, scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.'+Buffer.from(JSON.stringify({email:'me@acme.example',email_verified:true})).toString('base64url')+'.y' })) as typeof fetch })
   saveSettings(db,'A',{sender_name:'Pat',postal_address:'1 King St W, Toronto ON M5H 1A1'})
   acceptReadConsent(db,'A')
   return db
@@ -43,7 +47,7 @@ function mock(reply?: string, syncFail = false) {
   const calls: string[] = []
   const fetchImpl = (async (u: unknown) => {
     const url = String(u)
-    if (url.includes('oauth2')) return json({ access_token: 'at' })
+    if (url.includes('oauth2')) return json({ access_token: fixtureAccessToken })
     if (url.includes('/threads/')) return syncFail ? json({},500) : json({messages: reply ? [{id:'reply-1',internalDate:String((NOW+1)*1000),payload:{mimeType:'text/plain',headers:[{name:'From',value:'lead@acme.example'}],body:{data:Buffer.from(reply).toString('base64url')}}}] : []})
     if (url.includes('messages?q=')) return json({ messages: [] }) // no daemon notices in these fixtures
     return json({},404)
@@ -97,8 +101,8 @@ test('test timing is server allowlist only; no flag accelerates a prospect',asyn
 })
 
 test('test timing: the designated test account keeps minute gaps for its test inbox',async()=>{
-  const db=await setup(); setTestAddresses(db,'A',['instinct114114@gmail.com'])
-  const s=add(db,'instinct114114@gmail.com'),m=mock()
+  const db=await setup(); setTestAddresses(db,'A',[TEST_INBOX])
+  const s=add(db,TEST_INBOX),m=mock()
   process.env.OUTREACH_TEST_TENANT_ID='A'
   try {
     await start(db,s,m)
@@ -184,7 +188,7 @@ test('editing while first-step token refresh is in flight cannot change approved
   const db=await setup(),s=add(db),m=mock();approval(db,s)
   let release!:()=>void
   const gate=new Promise<void>(r=>{release=r})
-  const sending=sendMessage(db,'A',s.mid,{...m,fetchImpl:(async()=>{await gate;return json({access_token:'at'})}) as typeof fetch})
+  const sending=sendMessage(db,'A',s.mid,{...m,fetchImpl:(async()=>{await gate;return json({access_token: fixtureAccessToken})}) as typeof fetch})
   await new Promise(r=>setTimeout(r,0))
   assert.throws(()=>editSequenceStep(db,'A',s.seq,2,{subject:'New subject',body:'This edit must not be allowed while sending.'}),/not_editable/)
   release();await sending
@@ -219,8 +223,8 @@ test('already approved active sequence stops when lead becomes held',async()=>{
 })
 
 test('removing test grant blocks an already approved consumer sequence',async()=>{
- const db=await setup(); setTestAddresses(db,'A',['instinct114114@gmail.com'])
- const s=add(db,'instinct114114@gmail.com'),m=mock()
+ const db=await setup(); setTestAddresses(db,'A',[TEST_INBOX])
+ const s=add(db,TEST_INBOX),m=mock()
  process.env.OUTREACH_TEST_TENANT_ID='A'
  try {
   await start(db,s,m)
@@ -247,7 +251,7 @@ test('known recruitment context holds sequence approval/execution without cancel
 
 test('sequence context restriction appearing during token await releases step without send',async()=>{
  const db=await setup(),s=add(db),m=mock();await start(db,s,m);await runSequences(db,'A','',{...m,now:NOW+1})
- const fetchImpl=(async(u:unknown)=>{if(String(u).includes('oauth2')){db.prepare("UPDATE leads SET evidence_excerpt='Send your CV to lead@acme.example' WHERE id=?").run(s.lead);return json({access_token:'at'})}return json({messages:[]})}) as typeof fetch
+ const fetchImpl=(async(u:unknown)=>{if(String(u).includes('oauth2')){db.prepare("UPDATE leads SET evidence_excerpt='Send your CV to lead@acme.example' WHERE id=?").run(s.lead);return json({access_token: fixtureAccessToken})}return json({messages:[]})}) as typeof fetch
  assert.equal((await runSequences(db,'A','',{...m,fetchImpl,now:NOW+3*DAY})).sent,0)
  assert.equal(m.calls.length,1);assert.deepEqual(db.prepare('SELECT status,claimed_at FROM sequence_steps WHERE step=2').get(),{status:'approved',claimed_at:null})
 })

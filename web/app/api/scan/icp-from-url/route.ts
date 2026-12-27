@@ -19,6 +19,7 @@ import { latestQueryJob } from '@/lib/scan/store'
 import { denied } from '@/lib/workspace-access'
 import { audit } from '@/lib/audit-route'
 import { DESCRIPTION_ACTION, SITE_READ_ACTION, siteReadOutcome } from '@/lib/scan/activation'
+import { SEARCH_WORKSPACE_HEADER } from '@/lib/search-entry'
 
 // Turns the user's own homepage into an editable ICP draft (returned, never saved).
 // Tight rate limit: it fetches an arbitrary URL server-side and makes an LLM call. Without the user's own key the call
@@ -106,12 +107,13 @@ export async function POST(req: NextRequest) {
       : out.error === 'js_only' || out.error === 'not_html' ? 422 : 502
     return NextResponse.json({ error: out.error, ...('trial' in out && out.trial ? { trial: out.trial } : {}) }, { status })
   }
+  const headers = { [SEARCH_WORKSPACE_HEADER]: user.tenantId }
   if (typed && 'icp' in out) {
-    return NextResponse.json({ icp: out.icp, sells: out.sells })
+    return NextResponse.json({ icp: out.icp, sells: out.sells }, { headers })
   }
   let draftReceipt: string | null = null
   if ('icp' in out && out.icp.research && siteKey(out.source) === siteKey(out.icp.research.site)) {
     try { draftReceipt = issueWebsiteDraftReceipt(getMasterKey(), user, out.source) } catch { /* no receipt without signing configuration */ }
   }
-  return NextResponse.json({ ...out, ...(draftReceipt ? { website_draft_receipt: draftReceipt } : {}), ...(ineligible && 'free' in out && !('trial' in out) ? { trial: 'workspace_not_eligible' } : {}), intelligence: decisions?.trace })
+  return NextResponse.json({ ...out, ...(draftReceipt ? { website_draft_receipt: draftReceipt } : {}), ...(ineligible && 'free' in out && !('trial' in out) ? { trial: 'workspace_not_eligible' } : {}), intelligence: decisions?.trace }, { headers })
 }

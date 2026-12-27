@@ -1,4 +1,4 @@
-// The one notice the results page shows above a FINISHED scan's leads, read from the scan's own status (lib/scan/status-read-service.ts).
+// Read from the finished scan's own status (lib/scan/status-read-service.ts). Leads links to this notice below the table when rows are visible.
 //   trial_stop: a free scan that stopped at its spending limit, in the words of its recorded outcome.
 //   partial:    a scan that kept leads but did not do everything it set out to do (a source answered in part, or the discovery run
 //               was cut short: lib/scan/progress.ts). The recorded outcome carries the cause after "Partial: ".

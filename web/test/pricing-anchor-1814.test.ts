@@ -41,12 +41,13 @@ test('#1814 that anchor sits on a <section> that holds the pricing copy', () => 
   assert.match(block, /data-testid="free-beta-card"/, 'the section holds the pricing card')
 })
 
-test('06caf3e3: /pricing renders its own plain beta pricing page, with nothing to buy', () => {
+test('#1814 and #1601: public pricing has a free sign-up link and no checkout path', () => {
   const page = read('../app/pricing/page.tsx')
   assert.doesNotMatch(page, /\bredirect\(/, '/pricing is a page, not a redirect')
   assert.match(page, /<h1[^>]*>Plans and pricing<\/h1>/)
   assert.match(page, /Free during beta\. No credit card required\./)
-  assert.match(page, /Payments are not available\. There is nothing to buy on this page\./)
+  assert.match(page, /if \(!liveBillingAvailable\(\)\) return compact \? 'Payments are not available\. See your remaining free searches in Settings under Plan\.' : null/)
+  assert.match(page, /<Link href="\/sign-up"[^>]*>Create a free account/)
   assert.doesNotMatch(page, /checkout|stripe/i, 'no payment path on the page')
 })
 
@@ -60,7 +61,6 @@ test('pricing connects the homepage, live allowance, beta terms and workspace us
   assert.ok(!read('./smoke/preview.mjs').includes("'/pricing': '/'"))
   assert.ok(pricing.includes('{FREE_BETA_TERMS}'))
   assert.ok(pricing.includes('href="/app"'))
-  assert.match(pricing, /if \(!liveBillingAvailable\(\)\) return compact \? .* : null/)
   assert.match(pricing, /PLAN_PRICE_USD_MONTHLY\.pro/)
   assert.ok(pricing.includes('href="/app/billing"'))
   assert.doesNotMatch(pricing, /\$49|api\/billing\/checkout/)

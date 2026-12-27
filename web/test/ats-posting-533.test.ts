@@ -63,6 +63,36 @@ test('#533 posting URLs: only the documented Ashby / Greenhouse / Lever posting 
   assert.equal(isAtsRecordUrl('https://jobs.ashbyhq.com/acmeco'), false)
 })
 
+test('#2738 the exact listed Ashby posting and publish date survive an embedded space in the board name', async () => {
+  const link = `https://jobs.ashbyhq.com/Acme%20Studio/${ID}`
+  const board = 'https://api.ashbyhq.com/posting-api/job-board/Acme%20Studio'
+  const asked: { url: string; accept: string }[] = []
+  const restore = fakeHttps(u => u === board
+    ? { status: 200, type: 'application/json', body: JSON.stringify({ jobs: [ASHBY_BOARD.jobs[0], { ...ASHBY_BOARD.jobs[1], id: undefined, jobUrl: link }] }) }
+    : { status: 404, type: 'text/html', body: '' }, asked)
+  try {
+    const result = await fetchPageDetailed(`${link}/application?utm_source=example`, async () => null)
+    assert.ok(!isFail(result))
+    assert.equal(result.postedAt, '2026-10-15')
+    assert.equal(result.title, ASHBY_BOARD.jobs[1].title)
+    assert.equal(asked.length, 1)
+    assert.equal(asked[0].url, board)
+    assert.deepEqual(atsPostingRef(link), { kind: 'ashby', org: 'Acme Studio', id: ID })
+    const ref = atsPostingRef(link)!
+    assert.equal(atsRecord({ jobs: [{ ...ASHBY_BOARD.jobs[1], id: undefined, jobUrl: link.replace('Acme%20Studio', 'Other%20Studio') }] }, ref), 'missing')
+    assert.equal(atsRecord({ jobs: [{ ...ASHBY_BOARD.jobs[1], jobUrl: link, isListed: false }] }, ref), 'missing')
+  } finally { restore() }
+})
+
+test('#2738 malformed Ashby board paths do not select a board or another posting', () => {
+  for (const path of ['%20Acme', 'Acme%20', 'Acme%2FStudio', 'Acme%5CStudio', 'Acme%09Studio', 'Acme%2520Studio', 'Acme%2e%2e', 'Acme/../Studio', 'Acme//Studio']) {
+    assert.equal(atsPostingRef(`https://jobs.ashbyhq.com/${path}/${ID}`), null, path)
+  }
+  assert.equal(atsPostingRef(`https://jobs.ashbyhq.com/Acme%20Studio//${ID}`), null)
+  assert.equal(atsPostingRef(`https://jobs.lever.co/Acme%20Studio/${ID}`), null)
+  assert.equal(atsPostingRef('https://boards.greenhouse.io/Acme%20Studio/jobs/123'), null)
+})
+
 test('#533 the record: exactly this posting, its first-published day only (never updated_at); closed and undated postings prove nothing', () => {
   const a = atsRecord(ASHBY_BOARD, { kind: 'ashby', org: 'acmeco', id: ID })
   assert.ok(a && a !== 'missing'); assert.equal(a.posted, '2026-10-15'); assert.equal(a.title, 'Senior Revenue Operations Manager - Sales Ops & Strategy')

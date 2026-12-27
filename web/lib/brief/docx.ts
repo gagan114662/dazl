@@ -2,7 +2,7 @@
 // Headings use Word's built-in Title and Heading 1 styles and the document names its title and language, so a screen
 // reader can move by heading and announce the file; every source is a real hyperlink beside the statement it backs.
 import { crc32, deflateRawSync } from 'node:zlib'
-import { BRIEF_SECTIONS, type AccountBrief, type BriefSection } from './account-brief.ts'
+import { BRIEF_SECTIONS, briefEventDateText, type AccountBrief, type BriefSection } from './account-brief.ts'
 
 // XML 1.0 refuses most control characters; scraped page text can carry them, and one would make Word refuse the whole file.
 const NOT_XML = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu
@@ -32,7 +32,7 @@ export function briefDocument(brief: AccountBrief, now: Date): { document: strin
   ]
   for (const { key, title } of BRIEF_SECTIONS) {
     body.push(para(run(title), 'Heading1'))
-    if (key === 'why') body.push(para(run(brief.eventDate ? `Event date: ${brief.eventDate}, as the source page shows it.` : 'Event date: not confirmed on the source page.')))
+    if (key === 'why') body.push(para(run(briefEventDateText(brief.eventDate))))
     const rows = brief.statements.filter(s => s.section === key)
     if (!rows.length) body.push(para(run(key === 'why' && brief.leftOutUnconfirmed ? 'Left out until you check this lead\'s source on its card.' : empty(key))))
     for (const s of rows) body.push(para(run(s.text)), para(run('Source: ') + link(s.source), undefined, true))

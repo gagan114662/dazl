@@ -1,11 +1,12 @@
 'use client'
-// The Leads list uses one compact row per lead (owner decision 2026-12-12: lists, not cards). Long hold reasons can wrap in the fixed Status column.
+// The Leads list uses one compact row per lead (owner decision 2026-12-12: lists, not cards). A long hold reason stays on its row's one line, whole on hover.
 // A row has no action buttons: clicking it (or Enter on
 // the company) opens the lead beside the list, where its proof and every action live. A row can be ticked (#1038); the
 // bar for ticked rows is leads-bulk-bar.tsx, which runs the same single-lead requests as the panel. Sortable by fit and date; the
 // choice survives reloads via leads-table-sort.ts. On a phone only the company and person columns show.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '../ui/icons'
+import InfoTip from '../ui/info-tip'
 import { allProspects, contactFilters, filterProspects, type ListFilters } from './leads-table-filter.ts'
 import { useSearchView } from './search-view'
 import { discoverHeat, discoverHeatRank, discoverRequestReply } from '@/lib/discover/card'
@@ -105,7 +106,7 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
           <p className="result-counts" data-testid="result-counts" role="status" aria-atomic="true">
             <span><strong>{totals.companies}</strong> {totals.companies === 1 ? 'company' : 'companies'}</span>
             <span><strong>{totals.emails}</strong> sourced {totals.emails === 1 ? 'email' : 'emails'}</span>
-            <span><strong>{totals.lines}</strong> {totals.lines === 1 ? 'main line' : 'main lines'}</span>
+            <span><strong>{totals.lines}</strong> {totals.lines === 1 ? 'main line' : 'main lines'}{totals.lines > 0 && <InfoTip label="Calling and texting consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</InfoTip>}</span>
           </p>
           <span className="result-shown" role="status" aria-atomic="true">
             {active && <>Showing {rows.length} of {leads.length} <button type="button" onClick={() => { change(allProspects); search.current?.focus() }}>Clear filters</button></>}
@@ -131,7 +132,6 @@ export default function LeadsTable({ leads, jobId, tab, icpWho, drafted, approve
           </div>
         </div>
       </div>
-      {totals.lines > 0 && <p className="result-consent">Before calling or texting a U.S. or Canadian number, check consent and do-not-call rules.</p>}
       {selectable && <LeadsBulkBar scope={scope} actions={tab === 'research' ? { reject: bulk.reject } : bulk} note={mine.note}
         reasons={tab === 'research' ? REJECT_PRESETS.filter(p => picked.every(id => { const lead = leads.find(l => l.id === id); return lead && presetsFor(lead).some(option => option.code === p.code) })) : undefined}
         chosen={picked}
