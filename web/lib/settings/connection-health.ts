@@ -21,12 +21,15 @@ function epoch(value: Timestamp | undefined): number | null {
 }
 
 async function readMailbox(db: Reader, tenantId: string): Promise<ConnectionHealth | null> {
-  const row = await db.get<{ provider: 'smtp' | 'outlook'; imap_state: string | null; imap_read_at: Timestamp }>(
-    "SELECT provider, imap_state, imap_read_at FROM mailbox_connections WHERE tenant_id = ? AND provider IN ('smtp','outlook')", [tenantId])
+  const row = await db.get<{ provider: 'smtp' | 'outlook'; imap_state: string | null; imap_read_at: Timestamp; created_at: string }>(
+    "SELECT provider, imap_state, imap_read_at, created_at FROM mailbox_connections WHERE tenant_id = ? AND provider IN ('smtp','outlook')", [tenantId])
   if (!row) return null
   const microsoft = row.provider === 'outlook'
-  return { id: 'mailbox', name: microsoft ? 'Microsoft mailbox' : 'App-password mailbox', lastWorkedLabel: 'Last successful reply read',
-    lastWorkedAt: epoch(row.imap_read_at), error: imapProblemLine(row.imap_state, microsoft ? 'microsoft' : 'app_password'), reconnectHref: '#smtp-title' }
+  const replyRead = epoch(row.imap_read_at)
+  const verified = epoch(Math.floor(Date.parse(row.created_at) / 1000))
+  const replyIsLatest = replyRead !== null && (verified === null || replyRead > verified)
+  return { id: 'mailbox', name: microsoft ? 'Microsoft mailbox' : 'App-password mailbox', lastWorkedLabel: replyIsLatest ? 'Last successful reply read' : 'Last verified connection',
+    lastWorkedAt: replyIsLatest ? replyRead : verified, error: imapProblemLine(row.imap_state, microsoft ? 'microsoft' : 'app_password'), reconnectHref: '#smtp-title' }
 }
 
 async function readGmail(db: Reader, tenantId: string): Promise<ConnectionHealth | null> {

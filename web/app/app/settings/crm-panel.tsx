@@ -4,12 +4,17 @@ import { useEffect, useState } from 'react'
 import { panelError } from './panel-error'
 
 type CrmConnection = { configured: boolean; provider: string | null }
-// Whether a CRM is connected, and which. null when the server could not say: the panel keeps what it shows.
-async function readCrm(): Promise<CrmConnection | null> { const r = await fetch('/api/crm'); return r.ok ? await r.json() as CrmConnection : null }
+// Keep the last status on a transient read failure. An unreadable credential has an explicit repair path.
+async function readCrm(): Promise<CrmConnection | 'unreadable' | null> {
+  const response = await fetch('/api/crm').catch(() => null)
+  const body = await response?.json().catch(() => null)
+  if (response?.status === 503 && body?.code === 'crm_credential_unreadable') return 'unreadable'
+  return response?.ok && body ? body as CrmConnection : null
+}
 
 export default function CrmPanel({ canReconnect }: { canReconnect: boolean }) {
   const router = useRouter()
-  const [cfg, setCfg] = useState<CrmConnection | null>(null)
+  const [cfg, setCfg] = useState<CrmConnection | 'unreadable' | null>(null)
   const [provider, setProvider] = useState('hubspot')
   const [secret, setSecret] = useState('')
   const [reconnecting, setReconnecting] = useState(false)
@@ -33,11 +38,13 @@ export default function CrmPanel({ canReconnect }: { canReconnect: boolean }) {
     void readCrm().then(j => { if (j) setCfg(j) })
   }
   if (!cfg) return null
+  const unreadable = cfg === 'unreadable'
   return (
     <div className="card p-6 mb-4">
       <h2 className="font-semibold mb-1">CRM</h2>
       <p className="text-[#555] text-sm mb-3">Push leads to your CRM with one click from the Leads page. Your key is stored encrypted and never shown again.</p>
-      {cfg.configured && !reconnecting ? (
+      {unreadable && <p role="status" className="text-sm mb-3">The saved CRM connection could not be read.</p>}
+      {unreadable && !canReconnect ? null : cfg !== 'unreadable' && cfg.configured && !reconnecting ? (
         <div className="text-sm space-y-2">
           <div>Connected: <span className="font-medium">{cfg.provider === 'webhook' ? 'Generic webhook' : cfg.provider === 'hubspot' ? 'HubSpot' : 'Pipedrive'}</span></div>
           <div className="flex flex-wrap gap-3">
@@ -64,7 +71,7 @@ export default function CrmPanel({ canReconnect }: { canReconnect: boolean }) {
               {provider === 'hubspot' && <p id="crm-hubspot-help" className="text-[#555] text-sm mt-2">In HubSpot, create a service key under Settings &gt; Development &gt; Keys &gt; Service Keys (on older accounts, a private app) with these scopes: crm.objects.contacts.read, crm.objects.contacts.write, crm.objects.companies.read, crm.objects.companies.write. Paste its token here.</p>}
             </>
           )}
-          <button className="btn-primary" disabled={!secret.trim()} onClick={() => act(provider === 'webhook' ? { action: 'save', provider, url: secret.trim() } : { action: 'save', provider, key: secret.trim() })}>{reconnecting ? 'Save connection' : 'Connect'}</button>
+          <button className="btn-primary" disabled={!secret.trim()} onClick={() => act(provider === 'webhook' ? { action: 'save', provider, url: secret.trim() } : { action: 'save', provider, key: secret.trim() })}>{reconnecting || unreadable ? 'Save connection' : 'Connect'}</button>
           {reconnecting && <button type="button" className="btn-ghost min-h-11" onClick={() => { setSecret(''); setReconnecting(false) }}>Cancel</button>}
         </div>
       )}

@@ -23,8 +23,13 @@ test('#2352 reads only the active workspace and clears a mailbox error when it r
   const raw = new DatabaseSync(':memory:')
   try {
     raw.exec(`
-      CREATE TABLE mailbox_connections (tenant_id TEXT, provider TEXT, imap_state TEXT, imap_read_at INTEGER);
-      INSERT INTO mailbox_connections VALUES ('own', 'smtp', 'sign_in', 1700000000), ('other', 'outlook', 'timeout', 1900000000);
+      CREATE TABLE mailbox_connections (tenant_id TEXT, provider TEXT, imap_state TEXT, imap_read_at INTEGER, created_at TEXT);
+      INSERT INTO mailbox_connections VALUES ('own', 'smtp', 'sign_in', 1700000000, '2023-01-01T00:00:00.000Z'),
+        ('other', 'outlook', 'timeout', 1900000000, '2023-01-01T00:00:00.000Z'),
+        ('smtp-only', 'smtp', NULL, NULL, '2025-01-01T00:00:00.000Z'),
+        ('outlook-only', 'outlook', NULL, NULL, '2025-01-01T00:00:00.000Z'),
+        ('stale-cursor', 'smtp', NULL, 1700000000, '2025-01-01T00:00:00.000Z'),
+        ('invalid-date', 'outlook', NULL, NULL, 'not-a-date');
       CREATE TABLE gmail_accounts (tenant_id TEXT, connected_at INTEGER, status TEXT);
       INSERT INTO gmail_accounts VALUES ('other', 1900000000, 'needs_reconnect');
       CREATE TABLE tenant_connectors (tenant_id TEXT, connector TEXT, enabled INTEGER, created_at INTEGER);
@@ -44,6 +49,13 @@ test('#2352 reads only the active workspace and clears a mailbox error when it r
     assert.deepEqual(first.connections.map(row => row.id), ['mailbox', 'crm', 'calendar'])
     assert.match(first.connections[0].error ?? '', /refused the app password/)
     assert.equal(first.connections[0].lastWorkedAt, 1700000000)
+    assert.equal(first.connections[0].lastWorkedLabel, 'Last successful reply read')
+    for (const tenant of ['smtp-only', 'outlook-only', 'stale-cursor']) {
+      const { connections } = await readConnectionHealth(db, db, tenant, async () => null)
+      assert.equal(connections[0].lastWorkedAt, 1735689600, tenant)
+      assert.equal(connections[0].lastWorkedLabel, 'Last verified connection', tenant)
+    }
+    assert.equal((await readConnectionHealth(db, db, 'invalid-date', async () => null)).connections[0].lastWorkedAt, null)
     assert.match(first.connections[1].error ?? '', /push failed/)
     assert.equal(first.connections[1].lastWorkedAt, 20)
     assert.equal(first.connections[2].lastWorkedAt, null)
