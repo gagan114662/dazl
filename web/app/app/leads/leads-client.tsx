@@ -1,7 +1,6 @@
 'use client'
-import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 import { liveProgressLine, type LiveProgress } from '@/lib/scan/live-progress'
-import { discoverContact, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
+import { discoverContact, discoverSite, isDiscoverLead, type DiscoverCounts } from '@/lib/discover/card'
 import type { HomeResults } from '@/lib/outreach/home-results'
 import type { HomeReady } from '@/lib/outreach/home-ready'
 import type { CompanyFirstResultCounts } from '@/lib/scan/company-first-results'
@@ -33,6 +32,7 @@ import { Children, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, u
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
+import { WAITING_LIST_COPY } from '@/lib/scan/waiting-list-copy'
 import { emptyLeadsMessage, heldCandidateNextStep, heldCandidateReasonText, scanPollMs, statusFailLimit, readyRepeats, reviewListSplit, splitNoEvent, reviewTimingCopy, scanCountTags, scoreLabel, quoteNote, timingHeadline, visibleReadyLeads, type CurrentScanSplit } from '@/lib/scan/leads-view'
 import { eventTypeLabel } from '@/lib/events/labels'
 import { findContactOffered } from '@/lib/scan/find-contact-eligible'
@@ -219,6 +219,12 @@ function LeadContactActions({ lead: l, visibleRecipient, companyFirst, pending, 
     </div>}
     {message && <p role="status">{message}</p>}
   </div>
+}
+
+function LeadCompanyName({ lead, name }: { lead: Lead; name: string }) {
+  const website = lead.company_domain?.trim().toLowerCase()
+  if (lead.quarantined_at || (lead.fit != null && lead.fit <= 1) || !website || !discoverSite(website)) return name
+  return <Link className="underline" href={'/app/companies/' + website} prefetch={false}>{name}</Link>
 }
 
 function ReviewCompanyWebsite({ lead }: { lead: Lead }) {
@@ -1234,7 +1240,7 @@ export default function LeadsClient() {
                   <div className="flex items-start gap-3 min-w-0">
                   <Avatar name={c.company} size={40} />
                   <div className="min-w-0 break-words">
-                    <h2 className="lead-company font-semibold text-base leading-tight">{l.company_domain ? <a className="hover:underline" href={`https://${l.company_domain}`} target="_blank" rel="noopener noreferrer nofollow">{c.company}</a> : c.company}{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && scanEmails?.approved.has(l.id) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}{!l.quarantined_at && scanEmails?.drafted.has(l.id) && <>{' '}<span className="ml-1"><Pill>Draft written</Pill></span></>}</h2>
+                    <h2 className="lead-company font-semibold text-base leading-tight"><LeadCompanyName lead={l} name={c.company} />{!!l.watch_new && <>{' '}<span className="ml-1"><Pill tone="mint">new</Pill></span></>}{l.quarantined_at && <>{' '}<span className="ml-1"><Pill tone="pink">Rejected</Pill></span></>}{!l.quarantined_at && scanEmails?.approved.has(l.id) && <>{' '}<span className="ml-1"><Pill tone="mint">Approved</Pill></span></>}{!l.quarantined_at && scanEmails?.drafted.has(l.id) && <>{' '}<span className="ml-1"><Pill>Draft written</Pill></span></>}</h2>
                     {/* #1037: the person to contact, on the row itself (name, title, LinkedIn or source), or plainly none yet. */}
                     {/* A public request post has no named buyer or work email to find: the row says how to answer the post instead. */}
                     {discoverRequestReply(l) ? <RequestReply lead={l} /> : <>
@@ -1427,7 +1433,7 @@ export default function LeadsClient() {
     const proof = emailSourceUrl(l.source_url)
     return <div className="lead-card-row p-5 text-sm" data-testid="research-details" key={l.id}>
       <p className="text-xs mb-2 font-semibold text-[var(--rust)]">Research only</p>
-      <h2 className="lead-company font-semibold">{l.company}</h2>
+      <h2 className="lead-company font-semibold"><LeadCompanyName lead={l} name={l.company} /></h2>
       <WebsiteProvenance lead={l} />
       <p className="my-4 text-[var(--ink-2)]">{discoverDateHold(l)} This lead stays out of outreach.</p>
       {channels.email && <ResearchPublishedEmail lead={l} />}
