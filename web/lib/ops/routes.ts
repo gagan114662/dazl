@@ -20,6 +20,8 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   '/api/campaigns',
   '/api/campaigns/[id]',
   '/api/client-errors',
+  '/api/companies/deal',
+  '/api/companies/renewal',
   '/api/crm',
   '/api/csp-report',
   '/api/enrich/held',
