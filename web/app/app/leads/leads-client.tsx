@@ -1547,7 +1547,9 @@ export default function LeadsClient() {
             <span className="max-w-xs text-xs text-[var(--ink-2)]">{draftNotice}</span>
             <a className="btn-primary btn-sm" href={`/app/outreach?job_id=${jobId}`}>{scanDrafts?.drafts ? 'Review drafts' : 'Open in Outreach'}</a>
           </div>}
-          {showResultActions && <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>}
+          {showResultActions && <div className="flex">
+            <a className="btn-ghost btn-sm" href={jobId ? `/api/leads/export?job_id=${jobId}` : '/api/leads/export'}>Download CSV</a>
+          </div>}
         </div>}
       </div>
       {audience && !statusError && <SearchLine query={audience} profile={submitted?.profile} />}
