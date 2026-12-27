@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getDb } from '@/lib/db/client'
 import { rateLimit } from '@/lib/rate-limit'
-import { firstPartyAvailable, ingest, MAX_BODY, readConfig, verifyRequest } from '@/lib/signals/first-party'
+import { interactiveScanDb } from '@/lib/scan/service'
+import { firstPartyAvailable, ingest, MAX_BODY } from '@/lib/signals/first-party'
 
 // #390 first-party signal receiver: the tenant's own server posts its consented form submissions, demo requests and
 // company-level visit/product events here. No session: the tenant id in the URL (?u=) picks the config, and
@@ -46,20 +47,11 @@ export async function POST(req: NextRequest) {
   const raw = await readBodyBounded(req, MAX_BODY)
   if (raw === null) return NextResponse.json({ error: 'Too large' }, { status: 413 })
   const db = await getDb()
-  const c = await readConfig(db, tenantId)
-  // Unknown tenant, no recorded config, and every authentication failure all answer the same 404: the endpoint does
-  // not reveal which tenant ids have a first-party config to anyone without a valid signature.
-  if (!c) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const sig = req.headers.get('x-dazl-signature')
-  const check = verifyRequest(c.config.secret, req.headers.get('x-dazl-timestamp'), sig, raw)
-  if (check !== 'ok') return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  if (!c.enabled) return NextResponse.json({ error: 'Collection is off for this workspace' }, { status: 403 })
-  // #921: ingest re-verifies these exact headers and bytes against the config it locks, so a re-record/erase that lands
-  // between the check above and ingest's config lock cannot carry this request into the replacement config.
-  const r = await ingest(db, tenantId, raw, { timestamp: req.headers.get('x-dazl-timestamp'), signature: sig })
-  if (r.status === 'unauthenticated') return NextResponse.json({ error: 'Not found' }, { status: 404 })
+  const auth = { timestamp: req.headers.get('x-dazl-timestamp'), signature: req.headers.get('x-dazl-signature') }
+  const r = await ingest(db, tenantId, raw, auth, undefined, undefined, interactiveScanDb)
+  // Do not reveal whether the workspace has a config to anyone without a valid signature.
+  if (r.status === 'unauthenticated' || r.status === 'not_configured') return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (r.status === 'off') return NextResponse.json({ error: 'Collection is off for this workspace' }, { status: 403 })
-  if (r.status === 'not_configured') return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (r.status === 'bad_body') return NextResponse.json({ error: 'Send {"events":[...]} with 1-50 events' }, { status: 400 })
   return NextResponse.json({ ok: true, results: r.results, counts: r.counts })
 }

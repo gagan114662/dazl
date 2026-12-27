@@ -1,9 +1,9 @@
 // #390: consent-aware first-party demand signals. The tenant's OWN website forms, demo requests and (optionally) company-level
 // visits/product events, posted server-to-server to a per-tenant signed endpoint (app/api/hooks/first-party). Nothing here
 // installs a tracker, sets a cookie, looks up an IP or calls any third party: an event says only what the tenant's own systems
-// already know, and dazl never resolves a visitor to a company or a person.
+// already know. A submitted business mailbox can tie an inquiry to a saved company by its exact website domain.
 //
-// Storage, no schema change (the tech_scan precedent in tech-observations.ts):
+// Storage:
 //   - config: one tenant_connectors row, connector 'first_party' (encrypted JSON: signing secret, site domain, recorded consent
 //     basis, privacy notice URL, retention days, who recorded it and when). enabled = 0 is the tenant's opt-out: collection stops.
 //     Every config change is also a connector_audit row (the recorded basis, when).
@@ -12,7 +12,8 @@
 //     form address is not a published address, docs/DECISIONS.md), not in any row.
 //   - dated signals: one lead_enrichments row per accepted event, connector 'first_party', kind 'first_party_event', value
 //     '<type>:<event hash>' (the dedup/replay key), source_url = the tenant's own page (query/fragment stripped), source_date = the
-//     event day, label = identity basis + consent basis + receipt digest of the signed request (the proof).
+//     event day, label = identity basis + consent basis + receipt digest of the signed request (the proof). Store the
+//     company match on the event so a website learned after receipt cannot match it retroactively.
 //
 // Rules this module keeps (fail closed):
 //   - No recorded config, or collection off: nothing is read or stored.
@@ -28,7 +29,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Db, Tx, TxBody } from '../db/client.ts'
 import { decryptSecret, encryptSecret } from '../secrets.ts'
-import { CONSUMER_DOMAINS } from '../billing/trial-budget.ts'
+import { CONSUMER_DOMAINS, REGIONAL_MAILBOX_DOMAINS } from '../billing/trial-budget.ts'
+import { readVisibleCompanyRows } from '../scan/saved-company.ts'
 import { FP_TYPE_LABEL } from './first-party-labels.ts'
 
 export const FP_CONNECTOR = 'first_party'
@@ -249,7 +251,15 @@ export const FP_WITHDRAWALS_DDL = `
     last_purge_at  INTEGER
   );
 `
-export function migrateFirstParty(db: import('better-sqlite3').Database): void { db.exec(FP_WITHDRAWALS_DDL) }
+export function migrateFirstParty(db: import('better-sqlite3').Database): void {
+  db.exec(FP_WITHDRAWALS_DDL)
+  db.transaction(() => {
+    const columns = db.pragma('table_info(lead_enrichments)') as { name: string }[]
+    if (!columns.some(column => column.name === 'inquiry_company_domain')) {
+      db.exec('ALTER TABLE lead_enrichments ADD COLUMN inquiry_company_domain TEXT')
+    }
+  }).immediate()
+}
 
 // ---- events ---------------------------------------------------------------------------------------------------------------
 
@@ -325,6 +335,31 @@ function signalText(e: Accepted): string {
 
 const FP_LEADS_SQL = 'SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.source_kind = ?'
 
+const independentLead = (lead: { source_kind: string | null }) => lead.source_kind !== FP_SOURCE_KIND
+const businessSender = (e?: Accepted) => e?.identity === 'self_submitted' && e.companyDomain && !REGIONAL_MAILBOX_DOMAINS.has(e.companyDomain) ? e.companyDomain : null
+
+export async function readCompanyInquiries<Lead extends { id: string; jobId: string; source_kind: string | null; company: string }>(
+  db: Db, tenantId: string, website: string, savedLeads: readonly Lead[],
+) {
+  const domain = normDomain(website)
+  const company = savedLeads.find(independentLead)?.company ?? null
+  if (!company || !isSiteDomain(domain)) return { company, inquiries: [], leads: savedLeads }
+  const rows = await db.all<{ id: string; lead_id: string; value: string; source_date: string; source_url: string }>(`
+    SELECT e.id, e.lead_id, e.value, e.source_date, e.source_url
+    FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id
+    WHERE e.tenant_id = ? AND j.user_id = e.tenant_id AND l.quarantined_at IS NULL
+      AND e.connector = ? AND e.kind = ? AND e.inquiry_company_domain = ?
+    ORDER BY e.source_date DESC, e.insert_seq DESC
+  `, [tenantId, FP_CONNECTOR, FP_EVENT_KIND, domain])
+  const savedById = new Map(savedLeads.map(lead => [lead.id, lead]))
+  const represented = new Set(rows.map(row => row.lead_id))
+  return {
+    company,
+    inquiries: rows.map(row => ({ ...row, lead: savedById.get(row.lead_id) })),
+    leads: savedLeads.filter(lead => !represented.has(lead.id)),
+  }
+}
+
 function* eraseLeads(t: Tx, tenantId: string, where: string, params: (string | number)[]): TxBody<number> {
   const ids = (yield* t.all<{ id: string }>(`${FP_LEADS_SQL} ${where}`, [tenantId, FP_SOURCE_KIND, ...params])).map(r => r.id)
   for (const id of ids) {
@@ -362,15 +397,36 @@ export interface FpAuth { timestamp: string | null; signature: string | null }
 // secret are bound together, so a request authenticated under a secret that a re-record/erase replaced between the
 // route's check and this lock is refused ('unauthenticated'), never stored under the replacement config (#921). A bare
 // string receipt is the legacy caller-asserted form (the caller already verified with this config's secret).
-export async function ingest(db: Db, tenantId: string, rawBody: string, receipt: string | FpAuth, now = Math.floor(Date.now() / 1000), master?: Buffer): Promise<IngestResult> {
+export async function ingest(db: Db, tenantId: string, rawBody: string, receipt: string | FpAuth,
+  now = Math.floor(Date.now() / 1000), master?: Buffer, scanDb: () => Db = () => db,
+): Promise<IngestResult> {
   const auth = typeof receipt === 'string' ? null : receipt
-  receipt = typeof receipt === 'string' ? receipt : (receipt.signature ?? '')
+  const signature = typeof receipt === 'string' ? receipt : (receipt.signature ?? '')
   const empty = (status: IngestResult['status']): IngestResult => ({ status, results: [], counts: {} })
+  const configStatus = (c: Awaited<ReturnType<typeof readConfig>>) => !c ? 'not_configured' :
+    auth && verifyRequest(c.config.secret, auth.timestamp, auth.signature, rawBody, now) !== 'ok' ? 'unauthenticated' :
+    !c.enabled ? 'off' : 'ok'
+  const snapshot = await readConfig(db, tenantId, master)
+  const status = configStatus(snapshot)
+  if (status !== 'ok' || !snapshot) return empty(status)
   let body: { events?: unknown }
   try { body = JSON.parse(rawBody) } catch { return empty('bad_body') }
   if (!body || !Array.isArray(body.events) || body.events.length === 0 || body.events.length > MAX_EVENTS) return empty('bad_body')
   const events: unknown[] = body.events
-  const digest = sha(receipt).slice(0, 16)
+  // Scan visibility may live in a different store. Snapshot it after authentication and before the event transaction.
+  const domains = new Set(events.map(raw => businessSender(classifyEvent(raw, snapshot.config, tenantId, now).event)))
+  const matches = new Set<string>()
+  let lookupFailed = false
+  for (const domain of domains) {
+    if (!domain) continue
+    try {
+      if ((await readVisibleCompanyRows(scanDb(), tenantId, domain)).some(independentLead)) matches.add(domain)
+    } catch {
+      lookupFailed = true
+    }
+  }
+  if (lookupFailed) console.warn('First-party company lookup failed; skipping unconfirmed matches while processing events.')
+  const digest = sha(signature).slice(0, 16)
   return db.tx(function* (t) {
     // The config is read INSIDE the transaction behind a shared config lock: a concurrent re-record (a new secret, a
     // retention change, a new acceptance floor) either lands entirely before this ingest or waits for it - no batch
@@ -378,10 +434,8 @@ export async function ingest(db: Db, tenantId: string, rawBody: string, receipt:
     // fp_withdraw person keys below.
     yield* lockConfig(t, tenantId, false)
     const c = yield* readConfigTx(t, tenantId, master)
-    if (!c) return empty('not_configured')
-    // Checked before 'off' so a stale secret learns nothing about the replacement config's state.
-    if (auth && verifyRequest(c.config.secret, auth.timestamp, auth.signature, rawBody, now) !== 'ok') return empty('unauthenticated')
-    if (!c.enabled) return empty('off')
+    const lockedStatus = configStatus(c)
+    if (lockedStatus !== 'ok' || !c) return empty(lockedStatus)
     const cfg = c.config
     const classified = events.map(e => classifyEvent(e, cfg, tenantId, now))
     // Per-event results start from the classification; the transaction refines created -> attached / duplicate.
@@ -437,8 +491,10 @@ export async function ingest(db: Db, tenantId: string, rawBody: string, receipt:
           'Dated by your own signed first-party event record; dazl did not check this date against a public page'])
       }
       const label = `${e.identity}; consent basis ${cfg.basis} (${cfg.policy}); receipt ${digest}${e.label ? `; ${e.label}` : ''}`.slice(0, 200)
-      yield* t.run('INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [randomBytes(12).toString('hex'), leadId, tenantId, FP_CONNECTOR, FP_EVENT_KIND, e.eventKey, label, IDENTITY_CONFIDENCE[e.identity], e.pageUrl, day(e.at), now])
+      const sender = businessSender(e)
+      const matchedDomain = sender && matches.has(sender) ? sender : null
+      yield* t.run('INSERT INTO lead_enrichments (id, lead_id, tenant_id, connector, kind, value, label, confidence, source_url, source_date, retrieved_at, inquiry_company_domain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [randomBytes(12).toString('hex'), leadId, tenantId, FP_CONNECTOR, FP_EVENT_KIND, e.eventKey, label, IDENTITY_CONFIDENCE[e.identity], e.pageUrl, day(e.at), now, matchedDomain])
     }
     const counts: Record<string, number> = {}
     for (const r of results) counts[r.outcome] = (counts[r.outcome] ?? 0) + 1

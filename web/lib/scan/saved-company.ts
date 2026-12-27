@@ -35,7 +35,7 @@ interface SavedLead extends Omit<CardLead, 'source_url'> {
   query: string | null
 }
 
-export async function readSavedCompany(db: Db, tenantId: string, domain: string) {
+export async function readVisibleCompanyRows(db: Db, tenantId: string, domain: string) {
   const host = discoverSite(domain)
   if (!host) return []
   const rows = await db.all<SavedLead>(`
@@ -55,7 +55,11 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
   for (const jobId of gatedJobs) {
     visibility.set(jobId, (await companyFirstResults(db, tenantId, jobId))?.visibleIds)
   }
-  const visibleRows = companyRows.filter(row => !gatedJobs.has(row.job_id) || visibility.get(row.job_id)?.has(row.id))
+  return companyRows.filter(row => !gatedJobs.has(row.job_id) || visibility.get(row.job_id)?.has(row.id))
+}
+
+export async function readSavedCompany(db: Db, tenantId: string, domain: string) {
+  const visibleRows = await readVisibleCompanyRows(db, tenantId, domain)
   const gateHolds = new Map<string, Set<string>>()
   for (const jobId of new Set(visibleRows.map(row => row.job_id))) {
     gateHolds.set(jobId, await requiredGateHeldForJob(db, tenantId, jobId))
@@ -95,6 +99,6 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
       }
     }
     const person = holdReason ? null : leadPerson(enrichments, buyerRolesOf(row.icp), undefined, identityOf(row, enrichments))
-    return { id: row.id, jobId: row.job_id, company: row.company, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
+    return { id: row.id, jobId: row.job_id, company: row.company, source_kind: row.source_kind, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
   })
 }
