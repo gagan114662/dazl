@@ -35,7 +35,7 @@ export const DEGRADED: Record<string, Degraded> = {
   scan: 'closed', icp: 'closed', icpurl: 'closed', qualify: 'closed', 'qualify-preview': 'closed', 'evidence-recheck': 'closed', 'hiring-feed': 'closed',
   'hiring-feed-retry': 'closed', 'page-signals': 'closed', 'source-review': 'closed', 'play-research': 'closed', 'find-contact': 'closed', 'work-email': 'closed', 'missing-field': 'closed',
   'settings:enrichment': 'closed', 'enrich-retry': 'closed', polish: 'closed', seo: 'closed', 'seo-brief': 'closed', newsjack: 'closed',
-  'seo-idx': 'closed', 'commenter-import': 'closed', 'csv-import': 'closed', 'csv-resume': 'closed', crm: 'closed',
+  'seo-idx': 'closed', 'commenter-import': 'closed', 'csv-import': 'closed', 'csv-resume': 'closed', crm: 'closed', 'crm-inventory': 'closed',
   workers: 'closed', // runtime worker runs (app/api/workers): shared host capacity, so no runs while limits cannot be counted
   // Connect LinkedIn (#1037): pairing codes, the extension's calls (per IP and per workspace) and the account check
   'adv-pair': 'closed', 'adv-me': 'closed', 'ext-li': 'closed', 'ext-li-ip': 'closed', 'ext-task-ip': 'closed',

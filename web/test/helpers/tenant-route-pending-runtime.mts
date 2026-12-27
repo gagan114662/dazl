@@ -22,6 +22,7 @@ process.env.DB_PATH ??= path.join(mkdtempSync(path.join(tmpdir(), 'dazl-pending-
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 
 const crm = await import('../../app/api/crm/route.ts')
+const inventory = await import('../../app/api/crm/inventory/route.ts')
 const hiringFeed = await import('../../app/api/leads/hiring-feed/route.ts')
 const polish = await import('../../app/api/outreach/polish/route.ts')
 const reopen = await import('../../app/api/outreach/reopen/route.ts')
@@ -103,6 +104,23 @@ test("tenant B cannot read or change tenant A's rows through the list, body-id a
   }
   const is404 = (s: number) => s === 404
   await asB('GET /api/crm', () => crm.GET(), s => s === 200)
+  const defaultFetch = globalThis.fetch
+  const inventoryPaths = new Set<string>()
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input))
+    assert.equal(url.origin, 'https://api.hubapi.com')
+    assert.equal(init?.method, 'GET')
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-crm-key-B')
+    inventoryPaths.add(url.pathname)
+    return Response.json({ results: [{ id: 'B-fixture' }] })
+  }
+  try {
+    await asB('GET /api/crm/inventory', () => inventory.GET(req('/api/crm/inventory?tenant=A', 'GET')), (status, body) =>
+      status === 200 && Object.values(JSON.parse(body)).every(row => (row as { count?: number }).count === 1))
+    assert.equal(inventoryPaths.size, 4)
+  } finally {
+    globalThis.fetch = defaultFetch
+  }
   await asB('POST /api/crm', () => crm.POST(req('/api/crm', 'POST', { action: 'push', lead_id: f.lead })), is404)
   await asB('GET /api/leads/hiring-feed', () => hiringFeed.GET(req(`/api/leads/hiring-feed?job_id=${f.job}`, 'GET')), is404) // #830: a foreign id is not found, never an empty 2xx
   await asB('POST /api/leads/hiring-feed', () => hiringFeed.POST(req('/api/leads/hiring-feed', 'POST', { retry_job_id: f.job })), is404) // #830: a foreign id is not found, never an empty 2xx
