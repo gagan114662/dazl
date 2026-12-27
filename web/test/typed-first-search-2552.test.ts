@@ -64,6 +64,32 @@ test('#2552 leaves a lookup source on the audience side of a clearly stated offe
   assert.match(mixed.error, /after who you want to find/)
 })
 
+test('#2552 does not count a statement about running or supplying the lookup as an offer', () => {
+  for (const request of [
+    'We run this search using our member directory; find translation firms.',
+    'Our team provides the vendor lookup using our supplier records; find industrial distributors.',
+    'I provide our client export for this lead search; find independent retailers.',
+    'We run our member directory to identify translators; find local agencies.',
+  ]) {
+    const result = typedFirstSearch(request)
+    assert.ok(result && 'error' in result, request)
+    assert.match(result.error, /what you sell/, request)
+  }
+})
+
+test('#2552 distinguishes a stated business or product from a lookup operation', () => {
+  for (const [sells, query] of [
+    ['We build inventory forecasting software', 'specialty food wholesalers'],
+    ['We run a payroll consultancy', 'independent home-care agencies'],
+    ['Our company builds site search software', 'independent publishers'],
+  ]) {
+    const result = typedFirstSearch(`${sells}; find ${query}`)
+    assert.ok(result && 'read' in result, sells)
+    assert.equal(result.read.sells, sells)
+    assert.equal(result.query, query)
+  }
+})
+
 test('#2552 asks for one audience rather than choosing between competing instructions', () => {
   const ambiguous = typedFirstSearch('We sell appointment scheduling software; find dental clinics in Oakville and look for dental suppliers in Burlington')
   assert.ok(ambiguous && 'error' in ambiguous)
