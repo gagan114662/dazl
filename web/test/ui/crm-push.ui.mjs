@@ -13,6 +13,8 @@
 //      answers it again with the resolution choices, not a second create;
 //   5. a lead the CRM already has shows the recorded record (the route never creates it again);
 //   6. every control is on screen and is what a click there hits, with no horizontal scroll.
+//   7. the CRM warning is visible after reload and the original-account form is usable; other legacy actions stay hidden.
+// --lead-panel runs just the signed-in lead-panel regression.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -30,13 +32,13 @@ try { ({ chromium } = require('playwright')) } catch (e) { notRun(e.message.spli
 if (!existsSync(path.join(dir, '.next/BUILD_ID'))) notRun('no production build (run npm run build first)')
 const Database = require('better-sqlite3'); const { createHash, randomBytes } = require('crypto')
 const { migrateAllSqlite } = await import(path.join(dir, 'lib/db/sqlite-migrations.ts'))
-const tmp = mkdtempSync(path.join(tmpdir(), 'dazl-crmpush-')); const DB = path.join(tmp, 'app.db'); const db = new Database(DB)
+const tmp = mkdtempSync(path.join(process.env.CRM_BROWSER_TMP || tmpdir(), 'dazl-crmpush-')); const DB = path.join(tmp, 'app.db'); const db = new Database(DB)
 migrateAllSqlite(db)
 const JOB = 'a'.repeat(24)
 db.prepare("INSERT INTO users (id, email, password_hash, salt, email_verified_at) VALUES ('u1', 's@example.test', 'x', 'y', 1)").run()
 const token = randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(createHash('sha256').update(token).digest('hex'), 'u1', Math.floor(Date.now() / 1000) + 3600)
-db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query) VALUES (?, 'u1', 'Synthetic Co', 'i', 'l', 'running', 'Synthetic buyers hiring')").run(JOB)
-db.prepare("INSERT INTO leads (id, scan_job_id, company, name, contact, signal, source_url, evidence_excerpt, confidence, fit, intent, why) VALUES ('lead-synth-1', ?, 'Synthetic Buyer International Holdings', 'Pat Example', 'pat@buyer.example', 'Hiring a sales lead', 'https://news.example/a', 'Synthetic Buyer is hiring a sales lead.', 80, 4, 4, 'synthetic')").run(JOB)
+db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query) VALUES (?, 'u1', 'Synthetic Co', 'i', 'l', 'running', 'Synthetic buyer companies')").run(JOB)
+db.prepare("INSERT INTO leads (id, scan_job_id, company, name, contact, signal, source_url, evidence_excerpt, confidence, fit, intent, why, company_domain, source_kind, human_confirmed_at) VALUES ('lead-synth-1', ?, 'Synthetic Buyer International Holdings', 'Pat Example', 'pat@buyer.example', 'Hiring a sales lead', 'https://news.example/a', 'Synthetic Buyer is hiring a sales lead.', 80, 4, 4, 'synthetic', 'buyer.example', 'query', 1)").run(JOB)
 db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(JOB); db.close()
 const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
 const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
@@ -50,18 +52,22 @@ async function scenario(w, name, answer, run) {
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const page = await ctx.newPage(); const calls = []
   await page.route(u => u.origin !== base, r => r.abort())
-  await page.route('**/api/crm', async r => {
-    if (r.request().method() === 'GET') return r.fulfill({ json: { configured: true, provider: 'hubspot' } })
-    const body = JSON.parse(r.request().postData() || '{}'); calls.push(body.action)
+  const warning = 'The evidence note could not be confirmed. Push again to check it.'
+  await page.route(url => url.origin === base && url.pathname === '/api/crm', async r => {
+    if (r.request().method() === 'GET') {
+      const leads = name === 'lead-panel' ? { 'lead-synth-1': { state: 'done', text: warning } } : {}
+      return r.fulfill({ json: { configured: true, provider: 'hubspot', leads } })
+    }
+    const body = r.request().postDataJSON(); calls.push(body.action)
     const a = answer(body, calls); if (a.delay) await sleep(a.delay)
     return r.fulfill({ status: a.status ?? 200, json: a.json })
   })
+  const panel = page.getByTestId('lead-panel')
   const open = async () => {
-    await page.waitForFunction(() => document.querySelectorAll('details').length > 0, null, { timeout: 15000 })
-    await page.evaluate(() => document.querySelectorAll('details').forEach(d => { d.open = true }))
-    await page.getByTestId('crm-push').waitFor()
+    if (!(await panel.isVisible())) await page.getByTestId('open-lead').click({ timeout: 10000 })
+    await panel.getByText('Why we picked them', { exact: true }).click({ timeout: 10000 })
+    await panel.getByTestId('why-picked-reason').waitFor({ state: 'visible', timeout: 10000 })
   }
-  await page.goto(`${base}/app/leads?job_id=${JOB}`, { waitUntil: 'networkidle' }); await open()
   // what the control shows, and that each of its buttons is on screen and is what a click at its centre hits
   const state = async tag => {
     const el = page.getByTestId('crm-push'); await el.scrollIntoViewIfNeeded()
@@ -73,10 +79,40 @@ async function scenario(w, name, answer, run) {
     return { text: (await el.innerText()).replace(/\s+/g, ' ').trim(), labels: buttons.map(x => `${x.label.toLowerCase()}${x.disabled ? ' (disabled)' : ''}`) }
   }
   const click = label => page.getByTestId('crm-push').locator('button', { hasText: new RegExp(label, 'i') }).click()
-  try { await run({ page, state, click, calls, open }) } finally { await ctx.close() }
+  try {
+    await page.goto(`${base}/app/leads?job_id=${JOB}`); await open()
+    await run({ page, state, click, calls, open, panel, warning })
+  } finally { await ctx.close() }
 }
 try {
   for (const w of [1280, 390]) {
+    await scenario(w, 'lead-panel', body => {
+      if (!body.confirm_link) return { status: 409, json: { outcome: 'confirm_link', provider: 'hubspot', external_id: '1234' } }
+      assert.deepEqual(body.confirm_link, { provider: 'hubspot', external_id: '1234', account_id: '96' })
+      return { json: { ok: true, result: 'updated', message: 'Contact updated in HubSpot (contact 1234)' } }
+    }, async ({ page, panel, warning, open, calls }) => {
+      await page.reload(); await open()
+      const control = panel.getByTestId('crm-push')
+      const saved = control.getByRole('status', { includeHidden: true }).filter({ hasText: warning })
+      await saved.waitFor({ state: 'attached', timeout: 8000 })
+      if (process.env.SHOTS) await panel.getByTestId('why-picked-reason').locator('..').screenshot({ path: path.join(process.env.SHOTS, `lead-panel-${w}.png`) })
+      assert.ok(await saved.isVisible(), 'the saved CRM warning is visible after reopening the lead after reload')
+      const legacy = panel.getByText('Set aside (wrong company or contact)', { exact: true })
+      assert.equal(await legacy.count(), 1)
+      assert.equal(await legacy.isVisible(), false, 'the legacy set-aside action remains hidden')
+      assert.deepEqual(calls, [], 'loading the warning does not send a push')
+      await control.getByRole('button', { name: 'Push again' }).click()
+      const account = control.getByLabel('Original CRM account ID')
+      await account.waitFor({ state: 'visible' })
+      assert.equal(await account.inputValue(), '')
+      if (process.env.SHOTS) await control.screenshot({ path: path.join(process.env.SHOTS, `confirm-account-${w}.png`) })
+      await account.fill('96')
+      await control.getByRole('button', { name: 'Confirm and refresh' }).click()
+      await control.getByText('Contact updated in HubSpot (contact 1234)', { exact: true }).waitFor({ state: 'visible' })
+      assert.deepEqual(calls, ['push', 'push'])
+      console.log(`${w}px: the saved warning is visible after reload, the same record can be confirmed, and the legacy action stays hidden`)
+    })
+    if (process.argv.includes('--lead-panel')) continue
     await scenario(w, 'double-click', () => ({ delay: 1500, json: { ok: true, message: 'Contact created in HubSpot', external_id: '1234' } }), async ({ page, state, calls }) => {
       const btn = page.getByTestId('crm-push').locator('button')
       await btn.click(); await btn.click({ force: true, timeout: 500 }).catch(() => {}); await btn.click({ force: true, timeout: 500 }).catch(() => {})
@@ -139,9 +175,10 @@ try {
       assert.deepEqual((await state('reloaded')).labels, ['push to crm'])
       await click('Push to CRM'); await sleep(400)
       assert.deepEqual((await state('after-reconnect')).labels, ['look it up, then push', 'it is in my crm', 'it is not there'], 'the server hold answers; no second create')
+      assert.deepEqual(calls, ['push', 'push'], 'only the two explicit clicks reach the CRM route')
     })
   }
-  console.log('CRM push UI check passed at 1280 and 390: one push per double click, bounded read-only recheck after in progress, Try again after failure, resolution-only after unknown, reconnect and reload keep the hold, every control reachable')
+  if (!process.argv.includes('--lead-panel')) console.log('CRM push UI check passed at 1280 and 390: one push per double click, bounded read-only recheck after in progress, Try again after failure, resolution-only after unknown, reconnect and reload keep the hold, every control reachable')
 } finally {
   await b.close(); srv.kill(); rmSync(tmp, { recursive: true, force: true })
 }

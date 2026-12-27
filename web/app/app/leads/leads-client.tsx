@@ -1389,8 +1389,8 @@ export default function LeadsClient() {
             <span className="text-gray-500 text-xs mr-3">{l.confidence === null ? (l.human_confirmed_at ? quoteNote(l.source_check?.quote_match).confirmed : 'not verified') : `confidence ${l.confidence}`}{`, ${leadCardDateLine(l)}`}</span>
             <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
             <DiscoveredVia l={l} />
-            {crmOn && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
               </div>
+              {crmOn && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
             </details>
           </div>
   )
