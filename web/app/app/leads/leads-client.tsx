@@ -28,7 +28,7 @@ import TrialRefusalNotice, { takeGoogleLinkResult } from '../trial-refusal-notic
 import { acknowledged, count, HttpError, record, requestJson, UnexpectedResponse } from '../request-state'
 import { actionFailure } from '../action-failure'
 import { planInterestState, type PlanInterestState } from '@/lib/plan-interest-copy'
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Children, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { providerIssueText, type ProviderIssue } from '@/lib/scan/provider-issue-text'
 import type { CostPerVerificationPass } from '@/lib/scan/cost-per-verification-pass'
@@ -1447,15 +1447,15 @@ export default function LeadsClient() {
   </div>
 
   const compactWarnings = !!jobId && finished && visibleLeads.length > 0
-  const notices = [
-    jobId && status === 'done' && enrichInterrupted && (
-      <div className="card p-4 mb-4 text-sm" role="status" key="enrich-interrupted" data-testid="enrich-interrupted">
+  const noticeContents = <>
+    {jobId && status === 'done' && enrichInterrupted && (
+      <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
         <div>Contacts and fit checks did not finish for this scan.</div>
         <div className="text-[var(--ink-2)] mt-1">{saved ? 'Some details may be missing. Check each lead’s source before reaching out.' : !awaitingResults && 'No leads are shown here yet.'}</div>
       </div>
-    ),
-    jobId && recovery && !spendLimit && (
-      <section className="card p-4 mb-4 text-sm space-y-2" role="status" key="search-interrupted" data-testid="search-interrupted">
+    )}
+    {jobId && recovery && !spendLimit && (
+      <section className="card p-4 mb-4 text-sm space-y-2" role="status" data-testid="search-interrupted">
         <h2 className="font-semibold">{recovery === 'storage' ? SAVE_FAILED_LABEL : recovery === 'stopped' ? 'Search stopped' : 'This search ended early'}{saved && ' · Leads saved'}</h2>
         {recovery === 'storage' ? <p>{SAVE_FAILED_DETAIL}</p> : saved && <p>{recovery === 'research' ? 'We couldn’t finish checking every company. ' : 'Some details may be missing. '}You can review saved leads without running the search again.</p>}
         <div className="flex items-center gap-2 flex-wrap">
@@ -1463,26 +1463,27 @@ export default function LeadsClient() {
           {recovery !== 'storage' && !awaitingResults && !otherActiveJobId && <RetrySearch key={jobId} jobId={jobId} label="Run search again" previousResults={saved} className="btn-ghost btn-sm" wrap="" />}
         </div>
       </section>
-    ),
-    jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={`failed-${jobId}`} jobId={jobId} spendLimit={spendLimit}
-      clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />,
-    jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" key="free-search-not-used" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>,
+    )}
+    {jobId && (!recovery || spendLimit) && status === 'failed' && <FailedSearch key={jobId} jobId={jobId} spendLimit={spendLimit}
+      clarify={stopReason === 'buyer_intent_unresolved' && clarification?.job === jobId ? clarification.query : undefined} />}
+    {jobId && status === 'failed' && outcomeNotes?.job === jobId && outcomeNotes.freeSearchKept && <p className="text-sm mb-4" role="status" data-testid="free-search-not-used">{FREE_SEARCH_NOT_USED}</p>}
 
-    jobId && status === 'failed' && failedRefusal === 'own_key' && <p key="settings" className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>,
-    jobId && marketNotice?.job === jobId && <p key="market" className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>,
-    jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" key="capacity-note" data-testid="capacity-note">{capacityNote.text}</p>,
-    jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice key="done" notice={doneNote} />,
-    jobId && status === 'done' && outcomeNotes?.job === jobId && Array.isArray(outcomeNotes.wordings) && outcomeNotes.wordings.some(w => typeof w?.note === 'string' && w.note) && <SignalNotes key="signals" wordings={outcomeNotes.wordings} />,
-    providerIssuesUnknown && status === 'done' && (
-      <p className="text-xs text-[var(--ink-2)] mb-3" key="provider-unknown" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
-    ),
-    providerIssues && providerIssues.length > 0 && status === 'done' && (
-      <div className="text-xs mb-3 rounded border border-[#e8b04a] bg-[#fff8e6] text-[#8a5a00] px-3 py-2" key="provider-issues" data-testid="scan-provider-issues" role="status">
+    {jobId && status === 'failed' && failedRefusal === 'own_key' && <p className="text-sm mb-4"><a className="underline" href="/app/settings" data-testid="scan-refused-key">Open Settings</a></p>}
+    {jobId && marketNotice?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status">{marketNotice.text}</p>}
+    {jobId && capacityNote?.job === jobId && <p className="card p-3 mb-4 text-sm" role="status" data-testid="capacity-note">{capacityNote.text}</p>}
+    {jobId && status === 'done' && !awaitingResults && doneNote && (!zeroResultScan || visibleLeads.length > 0) && <ScanDoneNotice notice={doneNote} />}
+    {jobId && status === 'done' && outcomeNotes?.job === jobId && Array.isArray(outcomeNotes.wordings) && outcomeNotes.wordings.some(w => typeof w?.note === 'string' && w.note) && <SignalNotes wordings={outcomeNotes.wordings} />}
+    {providerIssuesUnknown && status === 'done' && (
+      <p className="text-xs text-[var(--ink-2)] mb-3" data-testid="scan-provider-issues-unknown">Provider failures can&apos;t be shown for this scan: the record of provider calls isn&apos;t available. This is not an all-clear.</p>
+    )}
+    {providerIssues && providerIssues.length > 0 && status === 'done' && (
+      <div className="text-xs mb-3 rounded border border-[#e8b04a] bg-[#fff8e6] text-[#8a5a00] px-3 py-2" data-testid="scan-provider-issues" role="status">
         {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
       </div>
-    ),
-    currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={`rejected-${jobId}`} jobId={jobId} />,
-  ].filter(Boolean)
+    )}
+    {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={`rejected-${jobId}`} jobId={jobId} />}
+  </>
+  const notices = Children.toArray(noticeContents.props.children)
   const heldDetails = <>
     {heldCandidates.length > 0 && (
       <section className="card p-4 mb-4 text-sm" aria-label="Held by checks" data-testid="held-candidates">
@@ -1895,8 +1896,8 @@ export default function LeadsClient() {
               </button>
             })}
           </div>
-          {compactWarnings && warningSummary && <a href="#search-warnings" className="text-xs underline text-[var(--rust)]">{warningSummary}</a>}
           <InfoTip label="About these counts"><span data-testid="card-counts-scope">Cards below, not counting Needs your review{!showSeen && repeats.collapsible ? ' or hidden already-seen leads' : ''}. </span>{n.approved === null ? <span data-testid="card-counts-note">Drafts could not be loaded, so Approved is unknown.</span> : <span data-testid="card-counts-note">Write a message makes a draft. A lead moves to Approved once you approve its email in Outreach.</span>}</InfoTip>
+          {compactWarnings && warningSummary && <a href="#search-warnings" className="text-xs underline text-[var(--rust)]">{warningSummary}</a>}
         </div>
       })()}
       {jobId && cardResult && leads.some(l => l.id === cardResult.id) && <div className="card px-4 py-3 mb-3 flex flex-wrap items-center gap-3 text-sm" role="status" data-testid="card-result" data-kind={cardResult.kind}>
@@ -1928,8 +1929,8 @@ export default function LeadsClient() {
           <LeadsTable leads={visibleLeads.filter(l => leadTab === 'rejected' ? !!l.quarantined_at : leadTab === 'research' ? researchIds.has(l.id) : researchIds.has(l.id) ? false : leadTab === 'approved' ? !l.quarantined_at && !!scanEmails?.approved.has(l.id) : !l.quarantined_at && !scanEmails?.approved.has(l.id))} tab={leadTab} jobId={jobId} icpWho={icp && icp.icp.who.length > 0 ? icp.icp.who.join('; ') : ''} drafted={scanEmails?.drafted ?? null} approved={Object.fromEntries([...scanEmails?.approved ?? []].map(id => [id, true]))} researchIds={researchIds} onVisibleIds={setVisibleIds} bulk={bulkActions} openId={panelLead?.id ?? null} onOpen={openLeadPanel} />
         )}
       </div>
-      {compactWarnings && warningSummary && <section id="search-warnings" tabIndex={-1} className="mt-4 scroll-mt-20" aria-labelledby="search-warnings-title">
-        <h2 id="search-warnings-title" className="text-sm font-semibold mb-2">Search warnings and held results</h2>
+      {compactWarnings && warningSummary && <section className="mt-4" aria-labelledby="search-warnings">
+        <h2 id="search-warnings" tabIndex={-1} className="w-fit scroll-mt-20 text-sm font-semibold mb-2">Search warnings and held results</h2>
         {notices}
         {heldDetails}
       </section>}
