@@ -219,6 +219,10 @@ export const TRIAL_BUDGET_REASON = 'trial_budget_reached'
 // against this list, so a new reason cannot ship without words a customer can read (#1095).
 export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap', 'plan_month_cap'] as const
 export type TrialRefusal = typeof TRIAL_REFUSALS[number]
+type TrialDecision = TrialRefusal | 'password_attempts_cap'
+
+const publicTrialRefusal = (reason: TrialDecision | null): TrialRefusal | null =>
+  reason === 'password_attempts_cap' ? 'google_required' : reason
 // #402: the account setup every free-trial run (scan or website read) needs before admission, as the product truth record's
 // `requires` tokens (lib/product-truth.ts). refusal() below enforces exactly this list, so the record and the gate cannot drift.
 export const TRIAL_REQUIRES = ['google_account'] as const
@@ -498,7 +502,7 @@ export async function proAllowanceFor(db: Db, tenantId: string, env: Record<stri
 // The attempts counter is the account's trial SCANS only (ledger: a website read is money in the wallet, not an
 // attempt), and it is checked for every kind: an account that used its three scan attempts gets no funded read either
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
-function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null, scan = false): TxBody<TrialRefusal | null> {
+function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null, scan = false): TxBody<TrialDecision | null> {
   // The operator's explicitly listed subscription searches cannot spend API-key dollars. Match the transport's
   // no-daily-cap identity exactly, only for scans: website reads, API-key mode and everyone else keep this ceiling.
   // Keep reservations and every other trial/plan check; do not reset historical estimates to make room.
@@ -549,7 +553,7 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   // a small tolerance for float sums (0.1 + 0.2), far below a cent
   // three admitted attempts that can cost dazl money per account, paid failures and cancellations included
   // (#1095: one without Google; past it the answer is to link Google, which opens the rest)
-  if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'google_required' : 'attempts_cap'
+  if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'password_attempts_cap' : 'attempts_cap'
   if (!exempt && l.account + reserveUsd > caps.accountTotalUsd + 1e-9) return 'account_total_cap'
   // dazl-qa#48: searches that keep being refused at no cost are not an unlimited loop (releasedInARowToday)
   if (!exempt && releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
@@ -571,7 +575,7 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
     const pro = o.includedPlan ? yield* proFor(t, user.id, o.env ?? process.env) : null
     const reserveUsd = pro?.reserveUsd ?? caps.reserveUsd
-    const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro, true)
+    const why = publicTrialRefusal(yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro, true))
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
     yield* t.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, NULL, ?, ?, ?)', [id, user.id, reserveUsd, day, now])
@@ -590,7 +594,7 @@ export async function admitTrialSiteReadBudget(db: Db, user: { id: string; email
   const day = platformDay(now)
   return db.tx(function* (t: Tx): TxBody<Admission> {
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
-    const why = yield* refusal(t, user, caps, day, TRIAL_SITE_READ_RESERVE_USD, o.env ?? process.env)
+    const why = publicTrialRefusal(yield* refusal(t, user, caps, day, TRIAL_SITE_READ_RESERVE_USD, o.env ?? process.env))
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
     yield* t.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES (?, ?, NULL, ?, ?, ?, 'site_read')", [id, user.id, TRIAL_SITE_READ_RESERVE_USD, day, now])
@@ -611,16 +615,27 @@ export async function settleTrialSiteRead(db: Db, tenantId: string, reservation:
 // For the free-scans counter: why a trial scan would be refused right now (null = it would run), without reserving.
 // kind 'site_read' asks the same for a website read instead: the wallet's ceilings only (trialWalletCaps), against the
 // read's reserve, so it agrees with admitTrialSiteReadBudget. reserveUsd overrides the amount checked.
-export async function trialRefusal(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read'; includedPlan?: boolean } = {}): Promise<TrialRefusal | null> {
+type TrialRefusalOptions = { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read' }
+
+export async function trialRefusal(db: Db, user: { id: string; email: string }, o: TrialRefusalOptions = {}): Promise<TrialRefusal | null> {
+  return publicTrialRefusal(await readTrialDecision(db, user, o, true))
+}
+
+// A scheduled repeat uses the free rules. Keep the password exhaustion detail for its preview only.
+export function scheduledTrialRefusal(db: Db, user: { id: string; email: string }, o: Pick<TrialRefusalOptions, 'now' | 'env'> = {}) {
+  return readTrialDecision(db, user, o, false)
+}
+
+async function readTrialDecision(db: Db, user: { id: string; email: string }, o: TrialRefusalOptions, includedPlan: boolean): Promise<TrialDecision | null> {
   const read = o.kind === 'site_read'
   const caps = read ? trialWalletCaps(o.env) : trialCaps(o.env)
   if (!caps) return 'not_configured'
   // #2054 (as corrected): the day checked is the platform (UTC) day, the same for every account
   const day = platformDay(o.now ?? Math.floor(Date.now() / 1000))
   const env = o.env ?? process.env
-  return db.tx(function* (t: Tx): TxBody<TrialRefusal | null> {
+  return db.tx(function* (t: Tx): TxBody<TrialDecision | null> {
     // a website read keeps the free rules: only a search draws on the Pro allowance
-    const pro = read || o.includedPlan === false ? null : yield* proFor(t, user.id, env)
+    const pro = read || !includedPlan ? null : yield* proFor(t, user.id, env)
     const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : pro?.reserveUsd ?? (caps as TrialCaps).reserveUsd)
     return yield* refusal(t, user, caps, day, reserveUsd, env, pro, !read)
   })
