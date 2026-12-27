@@ -1,7 +1,8 @@
 'use client'
 import Link from 'next/link'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { dayOf, playsPageItems, type OncePlay, type PlaysAnswer, type SavedPlay } from '@/lib/saved-plays'
+import { whenOf, dayOf, playsPageItems, type OncePlay, type PlaysAnswer, type SavedPlay } from '@/lib/saved-plays'
+import { playAllowance, playConfirmation, previewWatchTime, readPlayPreview } from '@/lib/play-preview'
 import type { PlayRun, PlayRuns } from '@/lib/play-runs'
 import type { PlayNew } from '@/lib/play-now'
 import { newLabel, playStatusLabel, readSeen, runEnded, runNowMessage, RUN_POLL_MAX, RUN_POLL_MS, writeSeen, type RunNowAnswer } from '@/lib/play-new-view'
@@ -109,10 +110,26 @@ export default function PlaysClient() {
 
   async function act(p: SavedPlay, action: 'pause' | 'resume' | 'delete') {
     if (action === 'delete' && !window.confirm(`Delete "${p.name}"? Its past runs stay in Leads; it stops repeating.`)) return
+    let reviewed: number | undefined
+    if (action === 'resume') {
+      setBusy(p.id); setErr('')
+      const preview = await readPlayPreview(p.autoRepeat ? p.id : undefined)
+      if (!preview || (p.kind === 'watch' && !p.intervalSeconds)) {
+        setErr('Could not check the next run or search allowance. Try again.')
+        setBusy(null)
+        return
+      }
+      const { now, usage } = preview
+      if (p.kind === 'watch' && p.intervalSeconds) reviewed = previewWatchTime(now, p.intervalSeconds)
+      const at = reviewed ?? p.scheduledAt
+      const next = at == null ? 'Time not recorded' : at <= now ? 'Due on the next scheduled check' : whenOf(at)
+      const allowance = playAllowance(usage, p.intervalSeconds === 86400)
+      if (!window.confirm(playConfirmation(p.sentence, next, allowance, 'Resume'))) { setBusy(null); return }
+    }
     setBusy(p.id); setErr('')
     const json = { 'content-type': 'application/json' }
     const r = await (p.kind === 'watch'
-      ? fetch('/api/watch', { method: 'POST', headers: json, body: JSON.stringify({ action, id: p.id }) })
+      ? fetch('/api/watch', { method: 'POST', headers: json, body: JSON.stringify({ action, id: p.id, next_run_at: reviewed }) })
       : action === 'delete' ? fetch(`/api/monitors/${p.id}`, { method: 'DELETE' })
       : fetch(`/api/monitors/${p.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ enabled: action === 'resume' }) })).catch(() => null)
     const j = r ? await r.json().catch(() => null) : null

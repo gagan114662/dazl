@@ -153,6 +153,15 @@ class BoundedCompletion(unittest.TestCase):
         self.assertEqual(len([x for x in calls if x[0] == 'create']), 1)
 
 class AuthenticatedGateway(unittest.IsolatedAsyncioTestCase):
+    async def test_2726_unsupported_plan_transport_reports_no_dispatch(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        calls = []
+        async with TestClient(TestServer(gateway.create_app('fixture-service-token', calls.append, codex_ready=False))) as client:
+            response = await client.post('/api/hermes/analyze', headers={'Authorization': 'Bearer fixture-service-token'},
+                                         json={'prompt': 'Extract the buyer location', 'transport': 'plans'})
+            self.assertEqual((response.status, await response.json()), (400, {'error': 'invalid_completion', 'not_dispatched': True}))
+            self.assertEqual(calls, [])
+
     async def test_local_setup_errors_do_not_reserve_a_billable_call(self):
         from aiohttp.test_utils import TestClient, TestServer
         from unittest.mock import patch
@@ -836,6 +845,13 @@ class ClaudeCodeRoute(unittest.TestCase):
             self.assertIn(flag, command)
         self.assertEqual(kwargs['env'], self.ENV)
         self.assertEqual(kwargs['input'], 'say hi')
+
+    def test_2726_missing_cli_usage_is_not_replaced_with_zero_counters(self):
+        for usage in (None, {'input_tokens': 12}, {'input_tokens': 12, 'output_tokens': 3, 'cache_read_input_tokens': 14}):
+            with self.subTest(usage=usage):
+                run, _ = self.run_with(self.stream(self.INIT, {**self.RESULT, 'usage': usage}))
+                out = gateway.claude_code_complete({'prompt': 'Read the search request'}, run=run, environ=self.ENV)
+                self.assertEqual(out['usage'], usage or {})
 
     def test_a_rejected_rate_limit_event_is_a_spent_plan_with_the_time_it_resets(self):
         info = {'status': 'rejected', 'resetsAt': 5000}

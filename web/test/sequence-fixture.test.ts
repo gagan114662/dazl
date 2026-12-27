@@ -9,20 +9,24 @@ import { migrateAutopilot } from '../lib/outreach/autopilot.ts'
 import { migrateLedger } from '../lib/outreach/ledger.ts'
 import { migrateReplies, acceptReadConsent } from '../lib/outreach/replies.ts'
 import { completeOAuth, startOAuth, GMAIL_READ_SCOPE } from '../lib/gmail/oauth.ts'
-import { saveSettings, approve, sendMessage, leadHeld, recipientAllowed, isSuppressed, OutreachError, TEST_INBOX } from '../lib/outreach/service.ts'
+import { saveSettings, approve, sendMessage, leadHeld, recipientAllowed, isSuppressed, OutreachError } from '../lib/outreach/service.ts'
+import { TEST_INBOX } from './helpers/test-inbox.ts'
 import { migrateSequences, setTestAddresses, approveSequence, runSequences, SequenceError } from '../lib/outreach/sequences.ts'
 import { createSequenceTestFixture, createReplyStopTestFixture, fixtureAvailable, FixtureError, FIXTURE_STEPS, REPLY_FIXTURE_STEPS } from '../lib/outreach/test-fixture.ts'
 
 const NOW = 1800000000
 const master = randomBytes(32)
-const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: 'secret', PUBLIC_BASE_URL: 'https://app.test' }
+// These values exist only in this process. The OAuth HTTP exchange is stubbed.
+const fixtureRefreshToken = randomBytes(16).toString('hex')
+const fixtureAccessToken = randomBytes(16).toString('hex')
+const env = { GOOGLE_CLIENT_ID: 'client', GOOGLE_CLIENT_SECRET: randomBytes(16).toString('hex'), PUBLIC_BASE_URL: 'https://app.test' }
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status })
 
 async function setup() {
   const db = new Database(':memory:')
   migrateScan(db); migrateOutreach(db); migrateConnectors(db); migrateAutopilot(db); migrateLedger(db); migrateReplies(db); migrateSequences(db)
   const state = new URL(startOAuth(db, 'A', { env, now: NOW })).searchParams.get('state')!
-  await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: 'test-token', scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: TEST_INBOX, email_verified: true })).toString('base64url') + '.y' })) as typeof fetch })
+  await completeOAuth(db, 'A', 'c', state, { env, master, now: NOW, fetchImpl: (async () => json({ refresh_token: fixtureRefreshToken, scope: `https://www.googleapis.com/auth/gmail.send ${GMAIL_READ_SCOPE}`, id_token: 'x.' + Buffer.from(JSON.stringify({ email: TEST_INBOX, email_verified: true })).toString('base64url') + '.y' })) as typeof fetch })
   saveSettings(db, 'A', { sender_name: 'Dazl', postal_address: '1122 International Blvd, Ste 700, Burlington, ON L7L 6Z8' })
   acceptReadConsent(db, 'A')
   return db
@@ -33,7 +37,7 @@ function mock() {
   const calls: string[] = []
   const fetchImpl = (async (u: unknown) => {
     const url = String(u)
-    if (url.includes('oauth2')) return json({ access_token: 'at' })
+    if (url.includes('oauth2')) return json({ access_token: fixtureAccessToken })
     if (url.includes('/threads/')) return json({ messages: [] })
     if (url.includes('messages?q=')) return json({ messages: [] }) // no daemon notices in these fixtures
     return json({}, 404)
@@ -201,7 +205,7 @@ test('reply-stop fixture: a human reply before step 2 stops the sequence and ste
 
   // A neutral human reply lands in the thread before step 2 is due.
   const reply = { id: 'g-reply', threadId: 'thread-1', internalDate: String((NOW + 60) * 1000), payload: { mimeType: 'text/plain', body: { data: Buffer.from('Hi, this is a test reply for the dazl sequence test. Nothing is needed.').toString('base64url') }, headers: [{ name: 'From', value: 'Owner <owner@example.com>' }] } }
-  const withReply = { ...m, fetchImpl: (async (u: unknown) => { const url = String(u); if (url.includes('oauth2')) return json({ access_token: 'at' }); if (url.includes('/threads/')) return json({ messages: [reply] }); return json({}, 404) }) as typeof fetch }
+  const withReply = { ...m, fetchImpl: (async (u: unknown) => { const url = String(u); if (url.includes('oauth2')) return json({ access_token: fixtureAccessToken }); if (url.includes('/threads/')) return json({ messages: [reply] }); return json({}, 404) }) as typeof fetch }
 
   // Activation tick sees the reply and stops the sequence; the +3m tick sends nothing.
   assert.equal((await withTenantAsync(() => runSequences(db, 'A', '', { ...withReply, now: NOW + 1 }))).sent, 0)

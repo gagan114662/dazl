@@ -12,6 +12,7 @@ const PAID_CALL = /\.(?:complete|completeDetailed)!?\(|\.research\(/
 
 // Modules that call the provider through ownerGuarded (they must name it).
 const OWNER_GUARDED = [
+  'app/api/leads/[lead]/brief/route.ts',
   'lib/outreach/draft-llm.ts', 'lib/outreach/sequences.ts', 'lib/replies/threads.ts', 'lib/scan/icp-from-site.ts',
   'lib/seo/brief.ts', 'lib/seo/newsjack.ts',
 ]

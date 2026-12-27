@@ -1,5 +1,7 @@
 // Signed-in customers always search inside the app. The separate root marketing
 // site is not an authenticated composer, even when HOME_SEARCH_FORM is enabled.
+export const SEARCH_WORKSPACE_HEADER = 'X-Dazl-Search-Workspace'
+export const WORKSPACE_SWITCHED_KEY = 'dazl:workspace-switched'
 export const APP_SEARCH_HREF = '/app#new-search'
 export const SEARCH_FORM_HREF = APP_SEARCH_HREF
 export const NEW_SEARCH_LABEL = 'New search'

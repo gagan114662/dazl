@@ -7,6 +7,17 @@ import { ResendConfirmation, ResendConfirmationButton } from '../resend-confirma
 
 const errorClass = 'text-dazl-alert text-sm font-medium mb-4 bg-red-50 border border-red-200 rounded-dazl-notice px-3 py-2'
 
+function AuthFrame({ children }: { children: ReactNode }) {
+  return (
+    <main id="main" className="auth-shell min-h-screen flex items-center justify-center bg-dazl-canvas px-4 py-10">
+      <div className="w-full max-w-md sm:py-6">
+        <Link href="/" className="dazl-wordmark mb-2 inline-flex min-h-11 items-center sm:mb-3">dazl<span aria-hidden="true">✳</span></Link>
+        {children}
+      </div>
+    </main>
+  )
+}
+
 // After signing in: the home page's search form (lib/search-entry.ts), an invitation or a preview claim. The home page is
 // another app on this origin, so the browser loads the address; the router would look for a route of this app.
 function leaveFor(to: string) { window.location.assign(to) }
@@ -59,42 +70,40 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
   // capped address and a failed send, so the page never claims delivery it cannot know happened.
   if (sent || sentWithoutScript) {
     return (
-      <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
-        <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm text-center" role="status">
-          <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 py-2 -mt-2 mb-4">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
-          <h1 className="text-2xl font-medium mb-3">Check your email</h1>
+      <AuthFrame>
+        <div className="card p-5 sm:p-8" role="status">
+          <h1 className="text-3xl leading-tight mb-3">Check your email</h1>
           <p className="text-dazl-muted text-sm mb-4">Look for an email from dazl at {sent ? <span className="text-dazl-ink break-all">{sent}</span> : 'the address you entered'}. Open the latest confirmation link, then sign in with your password. The link works once, for up to 24 hours.</p>
           <p className="text-dazl-muted text-sm">Nothing arrived? Check your spam folder or request another link.</p>
           {sent ? <ResendConfirmationButton email={sent} /> : <ResendConfirmation result={resendResult} />}
           <a href="/sign-in" className="btn-primary inline-block !py-3 px-6">Sign in</a>
         </div>
-      </main>
+      </AuthFrame>
     )
   }
 
   return (
-    <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
-      <div className="card p-4 sm:p-8 w-full max-w-md shadow-sm">
-        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 mx-auto py-2 -mt-2 sm:mb-2">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
-        <h1 className="text-3xl leading-8 font-medium mb-1 text-center">Create your account</h1>
-        <p className="text-dazl-muted text-sm mb-1 sm:mb-4 text-center">
+    <AuthFrame>
+      <div className="card p-4 sm:p-8">
+        <h1 className="text-3xl leading-tight sm:text-4xl mb-2">Create your account</h1>
+        <p className="text-dazl-muted text-sm mb-1 sm:mb-4">
           A search is one run that looks for businesses that need what you sell. {trialRule ? 'No card needed.' : 'Free searches are unavailable right now.'}
         </p>
         <ClaimContextBanner business={claim.business} action="Create your account" />
-        <a href={claim.googleHref} data-testid="google-primary" className="btn-primary !py-3 hover:!bg-dazl-accent w-full flex items-center justify-center gap-2 text-sm">Continue with Google</a>
+        <a href={claim.googleHref} data-testid="google-primary" className="btn-primary w-full">Continue with Google</a>
         {/* Said only where a free first search can really run (#1428: the rule is empty otherwise); the spacing stays the same either way. */}
         <p className="text-xs text-dazl-muted text-center mt-1 sm:mt-2 mb-2 sm:mb-3" data-testid="trial-rule">{trialRule}</p>
         <div className="flex items-center gap-3 text-dazl-muted text-xs mb-1 sm:mb-3"><span className="h-px flex-1 bg-dazl-line" />or use email<span className="h-px flex-1 bg-dazl-line" /></div>
         {error && <p role="alert" className={errorClass}>{error}</p>}
         {/* action (#1116): before or without the script, the browser posts the form to the same route the script calls, which
             answers a native post with a redirect back here (?sent=1 / ?error=code). It used to post to this page and reload silently. */}
-        <form method="post" action="/api/auth/signup" onSubmit={handleSubmit} className="flex flex-col gap-1.5 sm:gap-2.5" data-testid="sign-up-form">
+        <form method="post" action="/api/auth/signup" onSubmit={handleSubmit} className="flex flex-col gap-1 sm:gap-2.5" data-testid="sign-up-form">
           {/* #2259: the page's signed stamp (lib/signup-stamp.ts), posted by both the scripted and the native submit. */}
           <input type="hidden" name="form_stamp" value={stamp} />
           {/* #1782: the short fields pair up on wider screens (name + company, email + password) and stack on
               phones, where a paired column is ~153px and too cramped; the password rules line stays under the
               password field. Phone spacing is tighter so the stacked card still fits the viewport. */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-2.5">
             <label className="flex flex-col gap-1 text-sm text-dazl-ink">Your name
             <input name="name" type="text" required placeholder="Your name" autoComplete="name"
               className="field" />
@@ -104,7 +113,7 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
               className="field" />
             </label>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 sm:gap-2.5">
             <label className="flex flex-col gap-1 text-sm text-dazl-ink">Email
             <input name="email" type="email" required placeholder="you@company.com" autoComplete="email"
               className="field" />
@@ -118,7 +127,7 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
             </div>
           </div>
           <button type="submit" disabled={loading}
-            className="flex items-center justify-center gap-2 bg-transparent text-dazl-ink border border-dazl-ink hover:bg-dazl-wash px-6 py-2.5 sm:py-3 min-h-11 rounded-dazl-control font-bold transition text-sm disabled:opacity-50">
+            className="btn-ghost disabled:opacity-50">
             {loading ? 'Creating account…' : 'Create your account'}
           </button>
         </form>
@@ -129,7 +138,7 @@ export default function SignUpForm({ trialRule = '', stamp = '', sentWithoutScri
           By creating an account you agree to the <a href="/terms" className="underline underline-offset-2 hover:text-dazl-ink">Terms</a> and <a href="/privacy" className="underline underline-offset-2 hover:text-dazl-ink">Privacy Policy</a>.
         </p>
       </div>
-    </main>
+    </AuthFrame>
   )
 }
 
@@ -189,19 +198,18 @@ export function SignInForm({ trialRule = '', confirmed = false, email = '' }: { 
   }
 
   return (
-    <main id="main" className="min-h-screen flex items-center justify-center glow px-4 py-10">
-      <div className="card p-8 sm:p-10 w-full max-w-sm shadow-sm">
-        <Link href="/" className="text-2xl leading-7 font-extrabold tracking-[-0.085em] block w-fit min-w-11 mx-auto py-2 -mt-2 mb-2">dazl<span aria-hidden="true" className="ml-1 align-top text-base leading-5 text-dazl-accent">✳</span></Link>
+    <AuthFrame>
+      <div className="card p-5 sm:p-8">
         {confirmed ? <>
-          <h1 className="text-2xl leading-8 font-medium mb-1 text-center" aria-live="polite">Your email is confirmed.</h1>
-          <p className="text-dazl-muted text-sm mb-6 text-center">Sign in to start finding buyers.</p>
+          <h1 className="text-3xl leading-tight mb-2" aria-live="polite">Your email is confirmed.</h1>
+          <p className="text-dazl-muted text-sm mb-4">Sign in to start finding buyers.</p>
         </> : <>
-          <h1 className="text-3xl leading-8 font-medium mb-1 text-center">Sign in</h1>
-          <p className="text-dazl-muted text-sm mb-6 text-center">Continue with Google or sign in with your email.</p>
+          <h1 className="text-3xl leading-tight sm:text-4xl mb-2">Sign in</h1>
+          <p className="text-dazl-muted text-sm mb-4">Continue with Google or sign in with your email.</p>
         </>}
         <ClaimContextBanner business={claim.business} action="Sign in" />
         {!confirmed && <>
-        <a href={claim.googleHref} data-testid="google-primary" className="btn-primary !py-3 hover:!bg-dazl-accent w-full flex items-center justify-center gap-2 text-sm">Continue with Google</a>
+        <a href={claim.googleHref} data-testid="google-primary" className="btn-primary w-full">Continue with Google</a>
         <p className="text-xs text-dazl-muted text-center mt-2 mb-4" data-testid="trial-rule">{trialRule}</p>
         <div className="flex items-center gap-3 text-dazl-muted text-xs mb-4"><span className="h-px flex-1 bg-dazl-line" />or use email<span className="h-px flex-1 bg-dazl-line" /></div>
         </>}
@@ -220,7 +228,7 @@ export function SignInForm({ trialRule = '', confirmed = false, email = '' }: { 
               className="field" />
           </label>
           <button type="submit" disabled={loading}
-            className={confirmed ? 'btn-primary !py-3 w-full text-sm disabled:opacity-50' : 'flex items-center justify-center gap-2 bg-transparent text-dazl-ink border border-dazl-ink hover:bg-dazl-wash px-6 py-3 rounded-dazl-control font-bold transition text-sm mt-1 disabled:opacity-50'}>
+            className={confirmed ? 'btn-primary w-full' : 'btn-ghost disabled:opacity-50'}>
             {loading ? 'Signing in…' : confirmed ? 'Sign in and continue' : 'Sign in'}
           </button>
         </form>
@@ -229,6 +237,6 @@ export function SignInForm({ trialRule = '', confirmed = false, email = '' }: { 
           No account? <a href="/sign-up" className="inline-flex items-center min-h-11 text-dazl-ink underline underline-offset-2 hover:underline">Create an account</a>
         </p>}
       </div>
-    </main>
+    </AuthFrame>
   )
 }

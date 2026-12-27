@@ -11,7 +11,7 @@ import { createWatch, listWatches, runDueWatches, watchAction, type Fence } from
 import { createMonitor, runDueMonitors } from '../lib/monitors.ts'
 import { FIRST_PLAY_WINDOW_S, REPEAT_INTERVAL_S, repeatFirstPlays, repeatIcp } from '../lib/play-repeat.ts'
 import { MAIL_LIST_MAX, MAIL_WINDOW_S, composePlayRunMail, oneLine, sendPlayRunMails } from '../lib/play-mail.ts'
-import { isFirstPlayRepeat, trialPauseReason } from '../lib/play-funding.ts'
+import { isFirstPlayRepeat, scheduledTrialPreview, trialPauseReason } from '../lib/play-funding.ts'
 import { admitTrialScan, trialDay } from '../lib/billing/trial-budget.ts'
 import { NEW_LIMIT, playNew, runPlayNow, seenThrough } from '../lib/play-now.ts'
 import { runEnded, runNowMessage } from '../lib/play-new-view.ts'
@@ -572,4 +572,25 @@ test('#1042 the play note never promises an email the host cannot send', () => {
   assert.match(noteOf(true, false)!, /search again every day/); assert.doesNotMatch(noteOf(true, false)!, /email/)
   assert.match(noteOf(false, true)!, /email/)
   assert.equal(savedPlays([{ id: 'x', query: 'q', icp: null, active: true, next_run_at: NOW + DAY, last_run_at: null, paused_reason: null, last_job_id: null, last_status: null, new_leads: 0 }], null, 'UTC', NOW)[0].note, null)
+})
+
+bothEngines('#2345 a used password allowance is exhausted on Pro while other sign-in refusals stay unavailable', async ({ db }) => {
+  const options = { now: NOW, env: TRIAL_ENV }
+  await account(db, A, 'fixture-a@example.test', { google: false })
+  await account(db, B, 'fixture-b@example.net', { google: false, verified: false })
+  await db.run("INSERT INTO tenant_plans (tenant_id, plan) VALUES (?, 'pro')", [A])
+  const first = (await createWatch(db, A, Q, ICP, null, NOW)).watch!
+  const blocked = (await createWatch(db, B, Q, ICP, null, NOW)).watch!
+  await scan(db, A, NOW - 3600, { watchId: first.id })
+  await scan(db, B, NOW - 3600, { watchId: blocked.id })
+
+  assert.deepEqual(await scheduledTrialPreview(db, A, first.id, options), { cap: 1, state: 'eligible' })
+  assert.deepEqual(await scheduledTrialPreview(db, B, blocked.id, options), { cap: 1, state: 'unavailable' })
+  assert.equal(await scheduledTrialPreview(db, B, first.id, options), null)
+  assert.equal(await num(db, 'SELECT count(*) AS n FROM trial_reservations'), 0, 'preview is read-only')
+  const founder = { id: A, email: 'fixture-a@example.test' }
+  assert.equal((await admitTrialScan(db, founder, options)).ok, true)
+  assert.deepEqual(await admitTrialScan(db, founder, options), { ok: false, reason: 'google_required' })
+  assert.deepEqual(await scheduledTrialPreview(db, A, first.id, options), { cap: 1, state: 'exhausted' })
+  assert.equal(await num(db, 'SELECT count(*) AS n FROM trial_reservations'), 1)
 })

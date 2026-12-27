@@ -290,15 +290,8 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
   const want = guardTriggers(scope).map(g => g.name).sort()
   const accountCols = Object.entries(ACCOUNT_COLUMNS).filter(([t]) => scope.some(s => s.table === t)).reduce((n, [, cs]) => n + cs.length, 0)
   assert.equal(want.length, 2 * (scope.length + 2 + accountCols), `${scope.length} guarded tables, users and organizations, ${accountCols} account column(s): two guards each`)
-  assert.equal(want.length, 244) // Adds INSERT and UPDATE guards for workspace_stall_state (0097, #1090) and sequence_linkedin_steps (0098, #1039).
-  // The static Postgres migrations must carry exactly this generated set, not the fork's: only the sqlite path derives
-  // its guards from the live schema, so a stale migration leaves post-fork tables unguarded on pg (#554 review). Tables
-  // added after 0039 carry their own guards in their own migration (migrations are immutable once applied): 0040 guards
-  // scan_traces (#463), 0041 guards audit_events (#464), 0042 guards bounce_records and mail_bounce_scan_consent (#513),
-  // 0043 guards the three onboarding tables (#417; renumbered from 0042 after #513 landed first), 0044 guards lead_feedback (#385), 0045 guards worker_grants and worker_runs (runtime workers, #355; renumbered from 0051 to close the gap against main),
-  // 0046 guards the three monitor event-detection tables (#387; renumbered from 0045 after #623 landed first), 0048 guards scan_spend_calls (#377; 0047 is ALTER-only), 0049 guards first_party_withdrawals (#618; placeholder number, reassigned to main's highest + 1 at merge time),
-  // 0052 guards lead_need_evidence (#401/#379; 0050 and 0051 predate it and carry no guards, 0053/0054 are ALTER-only),
-  // 0055 guards crawl_pages (#871), 0059 guards adv_budget_lock and adv_requests (#192 shared request budget), 0060 adds the words_rev trigger (#929; no tomb_ guards), 0061 guards work_email_lookups (#1036), 0068 guards play_alerts (#883), 0090 guards phone_suppressions (contact depth).
+  // Only SQLite derives its guards from the live schema. New PostgreSQL tables ship their guards in a new
+  // migration so an already-applied migration stays immutable (#554).
   const pgNames = [
     '0039_tenant_lifecycle.sql', '0040_scan_traces.sql', '0041_audit_events.sql',
     '0042_bounce_scan.sql', '0043_onboarding_policy.sql', '0044_lead_feedback.sql',
@@ -308,13 +301,18 @@ bothEngines('guard count: every guarded table has an INSERT and an UPDATE guard,
     '0068_play_alerts.sql', '0070_published_work_email_display.sql', '0071_company_first_published_email_display.sql',
     '0072_li_extension_tasks.sql', '0073_scan_native_search_calls.sql', '0075_apollo_credit_ledger.sql',
     '0080_plan_interest.sql', '0086_mailbox_connections.sql', '0090_whatsapp_phone_optouts.sql',
-    '0097_workspace_stall_state.sql', '0098_sequence_linkedin_steps.sql',
+    '0097_workspace_stall_state.sql', '0098_sequence_linkedin_steps.sql', '0105_company_deals.sql', '0106_company_renewals.sql',
+    '0107_workspace_goals.sql', '0108_inbox_thread_claims.sql',
   ]
     .flatMap(f => [...readFileSync(new URL(`../lib/db/migrations/pg/${f}`, import.meta.url), 'utf8').matchAll(/CREATE TRIGGER (tomb_\w+) BEFORE/g)].map(m => m[1])).sort()
-  assert.deepEqual(pgNames, want, 'the static PG migrations drifted from the generated guard set')
   const live = c.kind === 'sqlite'
     ? (await c.db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'tomb_%'")).map(r => r.name)
     : (await c.db.all<{ name: string }>("SELECT DISTINCT trigger_name AS name FROM information_schema.triggers WHERE trigger_schema = current_schema() AND trigger_name LIKE 'tomb_%'")).map(r => r.name)
+  // #2348: a deal must not be created for or moved to a workspace whose deletion has started.
+  for (const name of ['tomb_company_deals', 'tomb_upd_company_deals']) {
+    assert.ok(live.includes(name), `company deal guard missing on ${c.kind}: ${name}`)
+  }
+  assert.deepEqual(pgNames, want, 'the static PG migrations drifted from the generated guard set')
   assert.deepEqual(live.sort(), want)
   for (const g of guardTriggers(scope)) assert.match(g.sql, g.name.startsWith('tomb_upd_') ? /BEFORE UPDATE OF \w+ ON/ : /BEFORE INSERT ON/, g.name)
 })

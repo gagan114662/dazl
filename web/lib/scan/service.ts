@@ -28,6 +28,7 @@ import { migrateBounceLedger } from '../outreach/bounce-ledger.ts'
 import { migrateBounceScan } from '../outreach/bounce-scan.ts'
 import { migrateThreadReplies } from '../replies/threads.ts'
 import { migrateTrial } from './trial.ts'
+import { migrateCompanyDeals } from './company-deal.ts'
 import { migratePreviewClaim } from './preview-claim.ts'
 import { migrateCompetitors } from '../signals/competitor-reddit.ts'
 import { migrateNeedEvidence } from './need-evidence.ts'
@@ -41,6 +42,7 @@ export function getScanDb() {
   if (!ready) {
     migrateSchedulerRuns(db)
     migrateScan(db)
+    migrateCompanyDeals(db)
     migratePreviewClaim(db)
     migrateSourceReview(db)
     migratePlayResearch(db)

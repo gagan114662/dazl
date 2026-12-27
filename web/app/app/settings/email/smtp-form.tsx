@@ -1,5 +1,6 @@
 'use client'
 
+import { useRouter } from 'next/navigation'
 import { useEffect, useState, type FormEvent } from 'react'
 import { performReplyAction } from '@/lib/outreach/replies-view'
 import { imapProblemLine } from '@/lib/email/imap-state-copy'
@@ -39,6 +40,7 @@ function readingLine(incoming: Incoming, consent: Consent | null, signIn: Mailbo
 }
 
 export default function SmtpForm() {
+  const router = useRouter()
   const [password, setPassword] = useState('')
   const [saving, setSaving] = useState(false)
   const [loadingMailbox, setLoadingMailbox] = useState(true)
@@ -89,6 +91,7 @@ export default function SmtpForm() {
       } else if (response.ok) {
         setLoaded({ ...NONE, microsoft: loaded.microsoft })
         setStatus('Mailbox disconnected.')
+        router.refresh()
         window.dispatchEvent(new Event('reply-reading-updated'))
       } else {
         const result = await response.json()
@@ -133,6 +136,7 @@ export default function SmtpForm() {
         body: JSON.stringify({ id: mailbox.id, part: 'incoming' }),
       })
       setLoaded(await loadMailbox())
+      if (response.ok) router.refresh()
       setStatus(response.ok ? 'Incoming server removed. This mailbox now only sends.' : response.status === 409 ? 'The mailbox changed. Review the current connection.' : 'Could not remove the incoming server.')
     } catch {
       setStatus('Could not remove the incoming server. Try again.')
@@ -169,6 +173,7 @@ export default function SmtpForm() {
         }
         setConfirmation(null)
         setStatus('Mailbox connected.')
+        router.refresh()
         window.dispatchEvent(new Event('reply-reading-updated'))
       } else if (result.error === 'incoming_server_from_other_mailbox') {
         setStatus(`${String(fields.get('imapHost'))} is the incoming server saved for ${result.saved_for}. To use it with this address, type it in again; otherwise clear the field.`)

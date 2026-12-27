@@ -22,6 +22,7 @@ import AccountPanel from './account-panel'
 import SearchMarketPanel from './search-market-panel'
 import AuditPanel from './audit-panel'
 import SellsPanel from './sells-panel'
+import ConnectionsPanel from './connections-panel'
 import OpenOnHash from './open-on-hash'
 import { Suspense } from 'react'
 import { connection } from 'next/server'
@@ -40,6 +41,7 @@ async function SettingsBody() {
   // the audit trail is for owners and admins; nobody else's page load asks for it (a refused read is a recorded event)
   await connection() // #988: the session check reads the clock; request time first, so the prerender never sees Date.now()
   const user = await requireUser()
+  const canConfigure = user ? can(user.role, 'configure') : false
   // Three sections and nothing else on the surface (owner decision 2026-12-12): Plan, Account, Connect your email. Everything
   // that used to be its own tab is still here, inside the closed group of the section it belongs to.
   return (
@@ -83,15 +85,16 @@ async function SettingsBody() {
             <UsagePanel />
             <LinkedInExtensionPanel />
             <div id="social" className="scroll-mt-6"><AdvancedPanel /></div>
-            <div id="crm" className="scroll-mt-6"><CrmPanel /></div>
-            <CalcomPanel />
+            {user && <ConnectionsPanel tenantId={user.tenantId} canReconnect={canConfigure} />}
+            <div id="crm" className="scroll-mt-6"><CrmPanel canReconnect={canConfigure} /></div>
+            <div id="calendar" className="scroll-mt-6"><CalcomPanel /></div>
             <div id="enrichment" className="scroll-mt-6"><EnrichmentPanel /></div>
           </div>
         </details>
       </section>
       <section id="gmail" className="scroll-mt-6 mb-10" aria-labelledby="h-email">
         <h2 id="h-email" className="text-xl font-bold mb-3">Connect your email</h2>
-        {user && can(user.role, 'configure') && <SmtpForm />}
+        {canConfigure && <SmtpForm />}
         <GmailPanel />
         <details className="drawer card mb-4" data-testid="settings-more-email">
           <summary>Replies and follow-ups</summary>

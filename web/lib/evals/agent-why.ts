@@ -12,8 +12,10 @@ export interface Agents {
   events: readonly SpanRow[]
   /** failures, stops and red check rows of the last `hours` */
   recent: readonly SpanRow[]
-  /** every tool call that returned an error in the last `hours`; toolErrors() names the task of each */
-  errors: readonly ToolError[]
+  /** null when the diagnostic read failed; a successful read can be empty */
+  errors: readonly ToolError[] | null
+  /** tool failures outside the payload scope; null when the count could not be established */
+  outside: number | null
   /** each task's newest row of any kind, in milliseconds, over the same period as `events` */
   seen: ReadonlyMap<string, number>
   /** null map: GitHub could not be read in full; null entry: an open PR has no usable number */
@@ -55,22 +57,30 @@ const checkLabel = (raw: string) => {
 // Mistakes seen in more than one task. `rule` says what an agent does instead; `zeroFrom` is the day by which the fix has reached every
 // agent. From then on one more call means the fix did not work. To fix a mistake: change what lets it happen (a rule in AGENTS.md, a
 // skill, a script), then set zeroFrom here in the same pull request. Never delete a line: that hides a mistake that comes back.
-interface Mistake { what: string; seen: (e: ToolError) => boolean; zeroFrom?: string }
+interface Mistake { what: string; seen: (e: ToolError) => boolean; zeroFrom?: string; rule?: string }
 export const MISTAKES: readonly Mistake[] = [
   { what: 'an infinitary-…-axi command called as a tool instead of in the shell', seen: e => /No such tool available: infinitary-/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'a reviewer-… agent asked for in a session that does not have it', seen: e => /^Agent type 'reviewer-\w+' not found/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'gh run without naming the repository', seen: e => /none of the git remotes configured for this repository point to a known GitHub host/.test(e.output), zeroFrom: '2026-12-28' },
   { what: 'npm run why without the trace key', seen: e => /TrajectDB could not be read \(HTTP 40[13]\)/.test(e.output), zeroFrom: '2026-12-28' },
+  {
+    what: 'a Python HTTP read ended with an unhandled peer reset',
+    seen: e => e.name === 'tool Bash' && /\burlopen\b/.test(e.output) && /^ConnectionResetError: \[Errno \d+\] Connection reset by peer\s*$/m.test(e.output),
+    zeroFrom: '2026-12-28',
+    rule: 'Stop the read and report an unknown result. Check the service before trying again.',
+  },
 ]
 // The app or the owner stopped the call: nobody's mistake.
 const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToolUse:\w+ hook error: Infinitary stopped|Request interrupted)/
-// Errors that no line above names are told apart by the line that says what went wrong, without its numbers, ids and paths but with
-// its error code: HTTP 429 and HTTP 500 are two causes. That line is
-// compared, never printed. A shell command that only ended with a status (grep found nothing) says no such thing and is left out.
+// Group by the diagnostic, not a shell status, shared stack frame, or log footer. The normalized text is never printed.
 const SAYS_ERROR = /error|cannot|can't|not found|no such|denied|refused|failed|unknown|invalid/i
+const NPM_BOILERPLATE = /^npm (?:error|ERR!)(?:\s*$|\s+(?:Did you mean|To see a list of scripts|npm run\b|A complete log\b))/i
+const PYTHON_EXCEPTION = /^(?:[\w.]+\.)?\w*(?:Error|Exception|Warning|Interrupt|Exit)(?::|$)/
 const shapeOf = (e: ToolError): string | null => {
-  const said = /^Exit code \d+/.test(e.output) ? e.output.split('\n').slice(1).filter(l => SAYS_ERROR.test(l)).at(-1) : e.output.split('\n')[0]
-  return said ? `${e.name} ${said.trim().replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
+  const lines = e.output.split(/\r?\n/).map(line => line.trim())
+  const exception = lines.includes('Traceback (most recent call last):') ? lines.findLast(l => PYTHON_EXCEPTION.test(l)) : undefined
+  const said = exception ?? (/^Exit code \d+$/.test(lines[0]) ? lines.slice(1).find(l => SAYS_ERROR.test(l) && !NPM_BOILERPLATE.test(l)) : lines[0])
+  return said ? `${e.name} ${said.replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
 }
 /** A session's calls carry the session's id. They share a trace with the events of the task it worked for, so that names the task: a
  *  restarted task is one task, and another project's calls have none here. */
@@ -83,7 +93,7 @@ export function toolErrors(rows: readonly SpanRow[], events: readonly SpanRow[],
   })
 }
 
-interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean }
+interface Repeated { text: string; calls: number; tasks: number; last: number; back: boolean; waiting: boolean; named: boolean; rule?: string }
 /** Mistakes made in at least two tasks, or at all once their fix should have worked. The ones that came back are first, then by tasks. */
 export function repeatedMistakes(errors: readonly ToolError[], now: number): Repeated[] {
   const groups = new Map<string, { mistake?: Mistake; rows: ToolError[] }>()
@@ -100,7 +110,7 @@ export function repeatedMistakes(errors: readonly ToolError[], now: number): Rep
     const kept = fixed ? rows.filter(e => e.at >= zero) : rows, tasks = new Set(kept.map(e => e.task)).size
     if (!kept.length || (!fixed && tasks < 2)) continue
     const newest = kept.reduce((a, b) => b.at > a.at ? b : a)
-    out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake,
+    out.push({ calls: kept.length, tasks, last: newest.at, back: fixed, waiting: zero !== null && !fixed, named: !!mistake, rule: mistake?.rule,
       text: mistake?.what ?? `an error nobody has named yet (${PUBLIC_TOOLS.has(newest.name) ? newest.name : OTHER_TOOL}, last in ${newest.task})` })
   }
   const rank = (r: Repeated) => r.back ? 0 : r.waiting ? 2 : 1
@@ -222,13 +232,22 @@ export function agentReport(d: Agents): string {
   }
   table('Why tasks failed (tasks per cause):', [...causes].map(([k, v]) => [k, v.size]))
   table('Checks that failed most (different PR versions each failed on):', [...red.byCheck])
-  table('Tools that returned an error (calls):', publicToolCounts(d.errors.filter(e => e.task !== null).reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
-  const unlinked = d.errors.filter(e => e.task === null).length
-  if (unlinked) lines.push(`  ${unlinked} more failed call(s) match no ${d.project} task on record, so they are not counted.`)
-  const mistakes = repeatedMistakes(d.errors, d.now)
+  const errors = d.errors ?? []
+  if (d.errors === null) lines.push('', '  Tool-call diagnostics could not be read. Their counts are unknown.')
+  table('Tools that returned an error (calls):', publicToolCounts(errors.filter(e => e.task !== null).reduce((m, e) => m.set(e.name, (m.get(e.name) ?? 0) + 1), new Map<string, number>())))
+  if (d.outside === null) lines.push(`  How many failed calls match no ${d.project} task is unknown.`)
+  else {
+    const unlinked = d.outside + errors.filter(e => e.task === null).length
+    if (unlinked) lines.push(`  ${unlinked} more failed call(s) match no ${d.project} task on record, so they are not counted.`)
+  }
+  const mistakes = repeatedMistakes(errors, d.now)
   if (mistakes.length) {
     lines.push('', 'Mistakes agents repeat (calls, tasks, last seen):')
-    for (const m of mistakes.slice(0, 6)) lines.push(`  ${String(m.calls).padStart(3)}  ${String(m.tasks).padStart(3)}  ${ago((d.now - m.last) / MIN)} ago  ${m.text}${m.back ? ': CAME BACK after its fix' : m.waiting ? ': a fix is on its way to the agents' : ''}`)
+    for (const m of mistakes.slice(0, 6)) {
+      const status = m.back ? ': CAME BACK after its fix' : m.waiting ? ': a fix is on its way to the agents' : ''
+      const guidance = m.waiting && m.rule ? `. ${m.rule}` : ''
+      lines.push(`  ${String(m.calls).padStart(3)}  ${String(m.tasks).padStart(3)}  ${ago((d.now - m.last) / MIN)} ago  ${m.text}${status}${guidance}`)
+    }
   }
   if (stops.size) lines.push('', `Tasks stopped or redirected while they ran: ${stops.size}`)
 
@@ -242,7 +261,7 @@ export function agentReport(d: Agents): string {
     : dropped.length ? `Check whether the work in ${name(dropped[0])} shipped elsewhere or was abandoned.`
     : null
   const mistake = mistakes.find(m => !m.waiting)
-  const fix = mistake?.back ? `"${mistake.text}" came back in ${mistake.tasks} task(s) after its fix. Find why agents still do it, and fix that.`
+  const fix = mistake?.back ? `"${mistake.text}" came back in ${mistake.tasks} task(s) after its fix. ${mistake.rule ? `${mistake.rule} ` : ''}Find why agents still do it, and fix that.`
     : mistake ? `${mistake.named ? `"${mistake.text}"` : `Read ${mistake.text}. If it is a mistake, name it in MISTAKES (web/lib/evals/agent-why.ts) and fix it: it`} was made in ${mistake.tasks} tasks.`
     : topCause ? `Find what is behind "${topCause[0]}", which stopped ${topCause[1].size} tasks, and fix it once.`
     : topCheck ? `Find why ${topCheck[0]} failed on ${topCheck[1]} PR versions, and make agents run it before they push.`
@@ -255,8 +274,10 @@ export function agentReport(d: Agents): string {
     : activityMissing || ownershipActivityMissing ? 'Check the missing task activity in TrajectDB before assigning work.'
     : age > QUIET_MIN ? `Check that the agents run and still write to TrajectDB: the newest record is ${ago(age)} old.${step ? ` If they do: ${step}` : ''}`
     : step ?? 'No lost work is recorded. Take the next step from `npm run why`.'
+  const noFix = d.errors === null ? 'Tool-call mistakes are unknown; check the diagnostic read.'
+    : mistakes.some(m => m.waiting) ? 'Repeated mistakes are deferred until their fixes reach the agents.' : 'none was repeated.'
   lines.push('', 'Do both steps in this run. A run ends with a pull request, or with an open issue and who is on it now. A report is not an end.',
-    `Mistake to fix: ${fix ?? 'none was repeated.'}`, `Next: ${next}`)
+    `Mistake to fix: ${fix ?? noFix}`, `Next: ${next}`)
   return lines.join('\n')
 }
 

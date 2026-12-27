@@ -15,7 +15,7 @@ test('a weekly watch shows who, signal, schedule, last and next run, status and 
     id: 'a'.repeat(24), kind: 'watch', name: undefined, sentence: 'Dental practices in Leeds opening a second location',
     audience: 'Independent dental practices · Leeds, UK', signal: 'opening a second location, hiring a practice manager', schedule: 'Weekly',
     lastRun: '26 Oct 2026, 12:00, 3 new', lastHref: `/app/leads?job_id=${'b'.repeat(24)}`, nextRun: '2 Nov 2026, 12:00',
-    status: { tone: 'live', label: 'Live' }, active: true, note: null,
+    status: { tone: 'live', label: 'Live' }, active: true, note: null, intervalSeconds: 604800, autoRepeat: false,
   })
   assert.ok(p.name.length > 0 && p.name.length <= 60)
 })

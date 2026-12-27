@@ -1,11 +1,11 @@
 /* The workspace shares the public site's typography and palette. Keep the
    product controls compact and the type hierarchy distinct from the hero. */
 .app-ui.app-shell {
-  --canvas: #fcfbf7; --panel: #fffefa; --row: #fffefa;
-  --ink: #211d1a; --ink-2: #544f48; --ink-3: #706961;
-  --line: #dedad2; --line-2: #c9c3b9; --soft: #f2efe8;
-  --rust: #b83610; --accent: var(--rust);
-  --pink: var(--rust); --pink-bg: #fae9df;
+  --canvas: var(--color-dazl-canvas); --panel: var(--color-dazl-surface); --row: var(--panel);
+  --ink: var(--color-dazl-ink); --ink-2: var(--color-dazl-muted); --ink-3: var(--color-dazl-muted);
+  --line: var(--color-dazl-line); --line-2: var(--color-dazl-line-strong); --soft: var(--color-dazl-subtle);
+  --rust: var(--color-dazl-accent); --accent: var(--rust);
+  --pink: var(--rust); --pink-bg: var(--color-dazl-wash);
   --lav: var(--ink-2); --lav-bg: var(--soft);
   --mint: #255942; --mint-bg: #e6f1e9;
   --peach: #86400f; --peach-bg: #fff0dd;
@@ -19,14 +19,14 @@
 .app-ui.app-shell .text-sm { font-size: 14px; line-height: 1.5; }
 .app-ui.app-shell h1 {
   font-family: var(--font-dazl-display); font-size: clamp(34px, 3.9vw, 52px);
-  line-height: 1.07; font-weight: 510; letter-spacing: -.048em; text-wrap: balance;
+  line-height: 1.07; font-weight: var(--font-weight-dazl-display); letter-spacing: var(--tracking-dazl-display); text-wrap: balance;
 }
 .app-ui.app-shell :is(h2, h3, h4, h5, h6) { font: 600 16px/1.3 var(--font-dazl-body); letter-spacing: -.026em; }
 .app-ui.app-shell h2 { font-size: 20px; }
 .app-ui.app-shell :is(.card, .row-box) { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: none; }
 .app-ui.app-shell .card .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 .app-ui.app-shell :is(.btn-primary, .btn-ghost, .btn-accent) {
-  min-height: 42px; font-size: 14px; line-height: 1.35; font-weight: 550; padding: 9px 16px; border-radius: 9px;
+  min-height: 42px; font-size: 14px; line-height: 1.35; font-weight: 550; padding: 9px 16px; border-radius: var(--radius-dazl-action);
   transition: background-color .16s ease, border-color .16s ease;
 }
 .app-ui.app-shell :is(.btn-primary, .btn-accent) { background: var(--ink); border-color: transparent; color: white; }
@@ -40,13 +40,12 @@
 .app-ui.app-shell .field { background: var(--panel); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 12px; font-size: 15px; line-height: 1.45; }
 .app-ui.app-shell .field:focus { border-color: var(--rust); outline: 2px solid var(--pink-bg); outline-offset: 0; }
 
-.app-ui.app-shell .workspace-brand { width: fit-content; color: var(--ink); font-size: 36px; font-weight: 780; letter-spacing: -.09em; line-height: 1; }
-.app-ui.app-shell .workspace-brand span { display: inline-block; margin-left: 5px; vertical-align: top; color: #e44313; font-size: .59em; line-height: 1.1; }
-.app-ui.app-shell > aside { background: #f6f4ed; }
+.app-ui.app-shell .workspace-brand { width: fit-content; color: var(--ink); }
+.app-ui.app-shell > aside { background: var(--canvas); }
 .app-ui.app-shell > aside nav { gap: 5px; }
-.app-ui.app-shell > aside nav a { min-height: 44px; padding: 0 14px; border-radius: 10px; font-size: 15px; font-weight: 510; gap: 12px; }
-.app-ui.app-shell > aside nav a[aria-current="page"] { background: #f7e5da; color: #9f310f; font-weight: 620; }
-.app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: #ece9e0; color: var(--ink); }
+.app-ui.app-shell > aside nav a { min-height: 44px; padding: 0 14px; border-radius: var(--radius-dazl-action); font-size: 15px; font-weight: 510; gap: 12px; }
+.app-ui.app-shell > aside nav a[aria-current="page"] { background: var(--pink-bg); color: var(--rust); font-weight: 620; }
+.app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: var(--soft); color: var(--ink); }
 .app-ui.app-shell > aside nav a svg { width: 19px; height: 19px; }
 .app-ui.app-shell > aside form { border-top: 1px solid var(--line); padding-top: 12px; }
 @media (min-width: 768px) {
@@ -54,8 +53,6 @@
   .app-ui.app-shell > aside .workspace-brand { margin-bottom: 40px; }
 }
 @media (max-width: 767px) {
-  .app-ui.app-shell .workspace-brand { font-size: 31px; }
-  .app-ui.app-shell .workspace-brand span { align-self: flex-start; margin-top: 6px; }
   .app-ui.app-shell :is(.field, input, select, textarea) { font-size: 16px; }
   .app-ui.app-shell :is(.btn-primary, .btn-accent, .btn-ghost) { min-height: 44px; }
 }
@@ -140,9 +137,6 @@
 .app-shell .welcome { max-width: 628px; padding: clamp(24px, 4.5vh, 48px) 24px 56px; }
 .app-shell .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(24px, 5vh, 56px); }
 .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(42px, 11vh, 112px); }
-.app-shell .welcome-step { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 12px; }
-.app-shell .welcome-step::before { content: ""; width: 60px; height: 4px; border-radius: 3px; background: var(--rust); }
-.app-shell .welcome:is([data-step="site"], [data-step="reading"]) .welcome-step::before { background: linear-gradient(to right, var(--rust) 50%, var(--line) 50%); }
 .app-shell .welcome-greeting { margin-bottom: 10px; color: var(--ink-2); font-size: 18px; }
 .app-shell .welcome h1 { margin-bottom: 16px; font-size: clamp(39px, 5vw, 60px); }
 .app-shell .welcome h1 span { display: inline-block; color: var(--rust); transform: skewX(-10deg); }
@@ -151,8 +145,6 @@
 .app-shell .welcome-input { position: relative; }
 .app-shell .welcome-input > svg { width: 20px; height: 20px; position: absolute; top: 20px; left: 18px; color: var(--rust); pointer-events: none; }
 .app-shell .welcome-input #welcome-site { padding: 17px 16px 17px 48px; line-height: 1.5; background: white; min-height: 88px; max-height: 32vh; box-shadow: 0 2px 5px #33240905; }
-/* The preview title is announced on step change. Only interactive controls need a keyboard ring. */
-.app-shell #welcome-review[tabindex="-1"]:focus { outline: none; }
 .app-shell .welcome-business { display: flex; gap: 12px; align-items: center; margin: 0 0 20px; }
 .app-shell .welcome-business > svg { color: var(--rust); width: 20px; height: 20px; flex-shrink: 0; }
 .app-shell .welcome-business > div { min-width: 0; flex: 1; }
@@ -189,14 +181,13 @@
   .app-shell .welcome { padding: 22px 18px 36px; }
   .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(44px, 9vh, 80px); }
   .app-shell .welcome h1 { margin-bottom: 12px; }
-  .app-shell .welcome[data-step="review"] .welcome-top { margin-bottom: 22px; }
-  .app-shell #welcome-review { font-size: 36px; margin-bottom: 4px; }
+  .app-shell .welcome[data-step="suggested"] .welcome-top { margin-bottom: 22px; }
   /* Put Change beside the label so the offer can use the full line below. */
   .app-shell .welcome-business { display: grid; grid-template-columns: auto 1fr auto; gap: 0 8px; margin-bottom: 16px; }
   .app-shell .welcome-business > div { display: contents; }
   .app-shell .welcome-business p { grid-column: 1 / -1; line-height: 1.45; }
   .app-shell .welcome-business button { grid-area: 1 / 3; }
-  .app-shell .welcome[data-step="review"] .welcome-actions { margin-top: 14px; }
+  .app-shell .welcome[data-step="suggested"] .welcome-actions { margin-top: 14px; }
   .app-shell .welcome-actions .btn-primary { width: 100%; order: -1; justify-content: space-between; }
   .app-shell .welcome-actions > button:first-child { margin-inline: auto; }
   .app-shell .welcome-preview { padding: 16px 16px 4px; }

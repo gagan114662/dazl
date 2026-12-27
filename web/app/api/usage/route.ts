@@ -9,6 +9,9 @@ import { TRIAL_SCANS_PER_ACCOUNT, readTrialStatus } from '@/lib/scan/trial'
 import { billingAvailable } from '@/lib/beta'
 import { can } from '@/lib/workspaces'
 import { trialPrincipal, trialQaExemptAccount, trialRefusal } from '@/lib/billing/trial-budget'
+import { scheduledTrialPreview } from '@/lib/play-funding'
+import { hermesSearchEnabled } from '@/lib/search/hermes-search'
+import { subscriptionLink } from '@/lib/llm/subscription-provider'
 import { readPlanInterest } from '@/lib/plan-interest'
 
 export async function GET(req: NextRequest) {
@@ -33,8 +36,14 @@ export async function GET(req: NextRequest) {
   // and the address the box names (the account's current one, which is the one that will be mailed), so the page
   // needs no second request
   const interest = await readPlanInterest(db, user.actorId)
+  const scheduledWatch = req.nextUrl?.searchParams.get('scheduled_watch') ?? ''
+  const scheduledTrial = !keyed && /^[0-9a-f]{24}$/.test(scheduledWatch)
+    ? await scheduledTrialPreview(db, user.tenantId, scheduledWatch) : null
+  const scheduledModel = hermesSearchEnabled() ? (subscriptionLink() ? 'subscription' : 'unavailable') : 'provider'
   return NextResponse.json({
     finished_searches: finished,
+    scheduled_model: scheduledModel, scheduled_trial: scheduledTrial,
+    preview_now: Math.floor(Date.now() / 1000),
     // GetFoolish/dazl-qa#2: whether a plan can be bought (lib/beta.ts), so no page words a refusal around one that cannot
     billing_available: billingAvailable(),
     can_manage_billing: can(user.role, 'billing'),

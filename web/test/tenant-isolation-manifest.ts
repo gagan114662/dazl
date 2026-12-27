@@ -51,6 +51,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'campaigns/[id]', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-reads-runtime.mts' }, role: 'read' },
   { path: 'campaigns/[id]', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/play-offer-route-runtime.mts' }, role: 'operate' },
   { path: 'client-errors', method: 'POST', auth: 'public', note: 'browser error reports: same origin, 8 KB, rate limited per IP; writes only a scrubbed error record; tenant from the session cookie, never the body' },
+  { path: 'companies/deal', method: 'POST', auth: 'session', crossTenant: { covered: 'company-deal-2348.test.ts' }, role: 'operate' },
+  { path: 'companies/renewal', method: 'POST', auth: 'session', crossTenant: { covered: 'company-renewal-2349.test.ts' }, role: 'operate' },
   { path: 'csp-report', method: 'POST', auth: 'public', note: "browser Content-Security-Policy reports (#1672): never cross-origin, 8 KB, rate limited per IP; logs only the directive, the blocked origin and the page's route template; reads no cookie and no tenant data" },
   { path: 'crm', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-pending-runtime.mts' }, role: 'read' },
   { path: 'crm', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-pending-runtime.mts' }, role: 'operate', fresh: true },
@@ -67,6 +69,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'health/live', method: 'GET', auth: 'public', note: 'liveness: no tenant data, touches no store' },
   { path: 'health/ready', method: 'GET', auth: 'public', note: 'readiness: check names and timings only, no tenant data' },
   { path: 'health/scheduler', method: 'GET', auth: 'public', note: 'scheduler freshness: run state and tenant counts only, no tenant id, name or error text; TinyFish budget platform totals only (#1082)' },
+  { path: 'home/goal', method: 'GET', auth: 'session', crossTenant: { covered: 'workspace-goal-2341.test.ts' }, role: 'read' },
+  { path: 'home/goal', method: 'POST', auth: 'session', crossTenant: { covered: 'workspace-goal-2341.test.ts' }, role: 'operate' },
   { path: 'home/ready', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'home/results', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'ready', method: 'GET', auth: 'public', note: 'readiness (same as health/ready): check names and timings only, no tenant data' },
@@ -93,6 +97,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'leads/[lead]/feedback', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/feedback', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/brief', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'export' },
+  { path: 'leads/[lead]/brief', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/lead-question-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/linkedin-draft', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/linkedin-draft-route-2591-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'read' },
   { path: 'leads/[lead]/warm-path', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
@@ -275,6 +280,9 @@ const STAGING_FIXTURE_ROUTES = new Set([
 // `undriven`: that sweep cannot call it, and why; the
 // test named there covers it instead.
 export const ID_ROUTES: { route: string; undriven?: string }[] = [
+  { route: 'POST /api/companies/deal', undriven: 'Company domain and active workspace are tested together in company-deal-2348.test.ts' },
+  { route: 'POST /api/companies/renewal', undriven: 'Company domain and active workspace are tested together in company-renewal-2349.test.ts' },
+  { route: 'POST /api/home/goal', undriven: 'Active workspace changes are tested in workspace-goal-2341.test.ts' },
   ...[
     'GET /api/campaigns/[id]', 'POST /api/campaigns/[id]',
     'POST /api/leads/[lead]/confirm', 'DELETE /api/leads/[lead]/confirm', 'POST /api/leads/[lead]/domain-review', 'POST /api/leads/[lead]/enrich-retry',
@@ -295,6 +303,7 @@ export const ID_ROUTES: { route: string; undriven?: string }[] = [
     'PATCH /api/workspace/members', 'DELETE /api/workspace/members',
     'POST /api/tasks/complete', // not a session route: the extension's device token names the workspace
   ].map(route => ({ route })),
+  { route: 'POST /api/leads/[lead]/brief', undriven: 'helpers/lead-question-runtime.mts exercises the matched route and foreign id with a local subscription gateway' },
   { route: 'GET /api/leads/[lead]/linkedin-draft', undriven: 'off by default (DAZL_LINKEDIN_DRAFTS), so the sweep would only see its not found: helpers/linkedin-draft-route-2591-runtime.mts turns it on and calls it as B with A\'s lead' },
   { route: 'POST /api/workspace/switch', undriven: 'reads the session cookie through next/headers, which needs a request scope: helpers/workspace-members-runtime.mts' },
 ]

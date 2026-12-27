@@ -5,7 +5,8 @@
 //   npm run why -- --agents [--hours 48]     where the agents that build dazl lose work, and the mistakes they repeat (lib/evals/agent-why.ts), with DAZL_AGENT_REPO
 //                                            (default gagan114662/dazl), DAZL_AGENT_PROJECT (default DAZL) and an optional GITHUB_TOKEN
 // Run it where TrajectDB is. TRAJECTDB_URL (default http://127.0.0.1:4318) and TRAJECTDB_KEY_FILE as for traces-to-trajectdb.mts;
-// DAZL_HEALTH_URL is where the live commit is read. It ends with the next step the loop in AGENTS.md asks for. Exit status 1 when TrajectDB could not be read or holds no run of the search.
+// DAZL_HEALTH_URL is where the live commit is read. Exit status 1 means a required trace read failed or there is no recorded search.
+// With --agents, unavailable tool diagnostics are marked unknown and exit status stays 0 if the work triage is still available.
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { agentReport, LONG_DAYS, pullsOf, seenOf, toolErrors } from '../lib/evals/agent-why.ts'
@@ -95,8 +96,18 @@ async function agents(): Promise<string> {
   // one at a time: each reads much of the store
   const events = await agentRows(`${long} AND name IN ('dispatched', 'pr_opened', 'merged', 'status', 'failed')`)
   const failures = await agentRows(`${recent} AND (name IN ('failed', 'interrupted') OR (name = 'ci' AND attributes.input LIKE '%"red"%'))`)
-  // Not limited to the project's task names: a session's own rows carry its id. toolErrors() keeps the ones that share a trace with a task.
-  const errors = await query(`SELECT trace_id, name, start_time, attributes.run AS run, attributes.output AS output FROM spans WHERE agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000 AND status = 'ERROR' ORDER BY start_time DESC`)
+  // The trace links session rows to their task. Limit output at the store, before unrelated rows can consume the read limit.
+  const traces = [...new Set(events.map(e => e.trace_id).filter(id => /^[0-9a-f]{32}$/i.test(id)))]
+  const scope = [`attributes.run LIKE '${project}-%'`, ...(traces.length ? [`trace_id IN (${traces.map(id => `'${id}'`).join(', ')})`] : [])].join(' OR ')
+  const errorSpans = `FROM spans WHERE agent_name = 'infinitary-agents' AND start_time > ${now - hours * 3_600_000}000000 AND start_time <= ${now}000000 AND status = 'ERROR' AND name LIKE 'tool %'`
+  const errors = await query<Omit<SpanRow, 'attributes'> & { run?: unknown; output?: unknown }>(`SELECT trace_id, name, start_time, attributes.run AS run, attributes.output AS output ${errorSpans} AND (${scope}) ORDER BY start_time DESC`)
+    .then(rows => toolErrors(rows.map(({ trace_id, name, start_time, run, output }) => ({ trace_id, name, start_time, attributes: { run, output } })), events, project))
+    .catch(() => null)
+  // A linked call can arrive between reads. Count only the complement, including rows with no run attribute.
+  const count = errors && await query<{ calls: number | string }>(`SELECT count(*) AS calls ${errorSpans} AND NOT COALESCE((${scope}), false)`).catch(() => null)
+  const rawCount = count?.[0]?.calls
+  const n = typeof rawCount === 'string' && /^\d+$/.test(rawCount) ? Number(rawCount) : rawCount
+  const outside = typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null
   const seen = seenOf(await query<{ task: string; last: number }>(`SELECT attributes.run AS task, max(start_time) AS last FROM spans WHERE ${long} GROUP BY attributes.run ORDER BY last DESC`))
   const live = await liveCommit()
   const open = await pages('pulls?state=open', 10, a => a)
@@ -105,7 +116,7 @@ async function agents(): Promise<string> {
   const ahead = live ? await pages<{ sha?: unknown }>(`compare/${live}...main`, 20, a => (a as { commits?: unknown } | null)?.commits) : null
   return agentReport({
     events, recent: failures, seen,
-    errors: toolErrors(errors.map(({ trace_id, name, start_time, ...attributes }) => ({ trace_id, name, start_time, attributes })), events, project),
+    errors, outside,
     pulls: open && closed ? pullsOf([...closed, ...open]) : null, waiting: ahead && new Set(ahead.map(c => String(c.sha))), now, hours, project,
   })
 }
@@ -120,7 +131,7 @@ else try {
   // the id comes from the store: only one shaped as a trace id goes into the query
   const trace = now[0]?.trace
   const rows = trace && /^[0-9a-f]{32}$/.test(trace)
-    ? await query(`SELECT trace_id, name, attributes FROM spans WHERE trace_id = '${trace}' AND name IN ('lead.decision', 'lead.readiness')`) : []
+    ? await query(`SELECT trace_id, name, attributes FROM spans WHERE trace_id = '${trace}' AND name IN ('lead.decision', 'lead.readiness', 'page.read', 'page.public_reader')`) : []
   console.log(whyReport(request, now, before, reasonsOf(rows), live, asked ? 0 : withoutRise(runs)))
   if (!now.length) process.exitCode = 1
 } catch (error) {

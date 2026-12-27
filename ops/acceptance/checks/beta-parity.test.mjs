@@ -4,7 +4,7 @@ import { verifyParity } from './beta-parity.mjs'
 
 const sha = 'a'.repeat(40)
 const base = 'https://dazl.ai'
-const page = `<main><a href="/">dazl ✳</a> <a href="/app">Open Dazl ↗</a> Plans and pricing Free during beta. No credit card required. Beta access Free With Google: up to 3 free searches. <a href="/app">Get started →</a> What’s included ✓ Find companies Describe who you want to reach and where. Look for changes like a hiring push or a new office. ✓ See why now Read the source behind each lead and see the date when one is available. ✓ Start a conversation Review contact details when available. Edit the email draft and decide whether to send it. Pricing questions Will I be charged when beta ends? + dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan. Why does a search show a dollar amount? + Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If your workspace already uses a separate AI provider, that provider bills you directly. Can I buy more searches? + Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance. Still have questions? <a href="mailto:support@dazl.ai">support@dazl.ai</a></main>`
+const page = `<main><a href="/">dazl ✳</a> <a href="/app">Open Dazl ↗</a> Plans and pricing Free during beta. No credit card required. No subscription Free beta Find companies that match who you want to reach. Check each lead’s source and see the date when available. Review contact details when available. Edit drafts and decide what to send. With Google: up to 3 free searches. <a href="/sign-up">Create a free account →</a> Pricing questions Will I be charged automatically? + dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan. Why does a free search show a cost? + Dazl covers the provider cost of free searches. The app can show a recorded cost or a spending limit. Neither is a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately. Can I buy more searches? + Payments are not available. See your remaining free searches in Settings under Plan. Still have questions? <a href="mailto:support@dazl.ai">support@dazl.ai</a></main>`
 const entry = (url, location = '/sign-in') => {
   if (url.endsWith('/app')) return new Response(null, { status: 307, headers: { location } })
   if (new URL(url).pathname === '/sign-in') return new Response('Sign in')
@@ -98,9 +98,9 @@ test('rejects hidden-only terms, changed target, billing links and paid offers',
 })
 
 const newTerms = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
-const freeAnswer = 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.'
-// The live production Pro section (dazl.ai/pricing at bebf1092), classes dropped: web/lib/billing/pro-offer-copy.ts proOfferLines with no included searches.
-const offer = '<section><h2>Pro · US$<!-- -->49<!-- --> per month</h2><div><p>Import people who comment on posts.</p><p>Dazl still pays for your free searches. Pro doesn’t add more.</p><p>To search without a monthly count limit or import domains in bulk, you need an eligible AI provider already connected to your workspace.</p><p>Your provider bills you separately. Spending limits still apply. You can’t add a new key.</p><p>Renews monthly until canceled. You can stay on Free.</p></div><a href="/app/billing">Review Pro in Dazl <span aria-hidden="true">→</span></a></section>'
+const freeAnswer = 'Payments are not available. See your remaining free searches in Settings under Plan.'
+// With the production Pro offer, a subscription adds no free searches under the current configuration.
+const offer = '<section><p>Optional upgrade</p><h2>Pro · US$<!-- -->49<!-- --> per month</h2><div><p>Import people who comment on posts.</p><p>Dazl still pays for your free searches. Pro doesn’t add more.</p><p>To search without a monthly count limit or import domains in bulk, you need an eligible AI provider already connected to your workspace.</p><p>Your provider bills you separately. Spending limits still apply. You can’t add a new key.</p><p>Renews monthly until canceled. You can stay on Free.</p></div><a href="/app/billing">Review Pro in Dazl <span aria-hidden="true">→</span></a></section>'
 const proAnswer = 'No. Pro does not increase your free search allowance. <a href="/app/billing">Review the optional Pro plan</a>'
 const beta = page.replace(/dazl is free during the beta\..*?choosing a plan\./, newTerms)
 const compare = (production, staging = beta) => verifyParity(base, sha, async url =>
@@ -125,6 +125,24 @@ test('#2252 production requires optional monthly Pro and staging requires free-o
     await compare(response(true), response(false))
     await assert.rejects(compare(response(true), response(true)), /unexpected public pricing at https:\/\/staging/)
   }
+})
+
+test('#1601 the free-account action must open sign-up instead of the signed-in workspace', async () => {
+  const free = render(false)
+  const pro = render(true)
+  await compare(pro, free)
+  const wrongDestination = html => html.replace('href="/sign-up">Create a free account', 'href="/app">Create a free account')
+  await assert.rejects(compare(pro, wrongDestination(free)), /unexpected public pricing at https:\/\/staging/)
+  await assert.rejects(compare(wrongDestination(pro), free), /unexpected public pricing at https:\/\/dazl/)
+})
+
+test('#1601 separates creating a free account from waitlisted search access beside the action', async () => {
+  const notice = 'You can create a free account now. New accounts join the waitlist for search access.'
+  const page = render(true).replace('With Google: up to 3 free searches.', notice)
+  await compare(page)
+  const moved = page.replace(`${notice} `, '').replace('Free beta ', `Free beta ${notice} `)
+  const unclear = page.replace(notice, 'While dazl is in testing, searches are limited to a few early accounts. New accounts join the waiting list.')
+  for (const html of [moved, unclear]) await assert.rejects(compare(html), /unexpected public pricing at https:\/\/dazl/)
 })
 
 test('#2252 require the exact Pro price, terms and app destinations, even in streamed pages', async () => {

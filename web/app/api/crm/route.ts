@@ -16,7 +16,12 @@ export async function GET(req?: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
   const db = getScanDb()
-  const cfg = getCrmConfig(db, user.tenantId)
+  let cfg: ReturnType<typeof getCrmConfig>
+  try { cfg = getCrmConfig(db, user.tenantId) }
+  catch {
+    captureError(new Error('Saved CRM credential could not be read'), { source: 'route', where: '/api/crm', method: 'GET', requestId: req && requestIdOf(req) })
+    return NextResponse.json({ error: 'The saved CRM connection could not be read.', code: 'crm_credential_unreadable' }, { status: 503 })
+  }
   // Status only. The key/URL is never returned.
   const out = { configured: !!cfg, provider: cfg?.provider ?? null }
   // ?leads=a,b: what the last push of each of these leads did (#365). Read-only, and only this workspace's own push

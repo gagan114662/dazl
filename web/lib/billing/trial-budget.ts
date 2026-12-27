@@ -40,7 +40,7 @@
 // every later day's global ceiling. A read that never settles at all (the process died between admission and settle)
 // is treated as ended READ_GRACE_S after it was admitted for the day ceiling, and keeps its reserve for the account.
 // It is not one of the scan attempts.
-import { recordedJobCostUsd } from '../scan/job-cost.ts'
+import { recordedJobCostUsd, SUBSCRIPTION_TRIAL_DEBIT_SQL } from '../scan/job-cost.ts'
 import { apiKeyAccess } from '../llm/model-access.ts'
 import { isStaging } from '../staging.ts'
 import type Database from 'better-sqlite3'
@@ -69,7 +69,7 @@ export function migrateTrialBudget(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS trial_reservations_day ON trial_reservations (day, tenant_id);
     CREATE TABLE IF NOT EXISTS trial_budget_lock (id INTEGER PRIMARY KEY CHECK (id = 1), n INTEGER NOT NULL DEFAULT 0);
   `)
-  // #409: what the reservation paid for (a scan, or a trial-funded website read), and a read's settled cost.
+  // #409: distinguish a scan from a website read. A scan's spent_usd holds only TinyFish debits not priced by its cash cap.
   const cols = (db.prepare('PRAGMA table_info(trial_reservations)').all() as { name: string }[]).map(c => c.name)
   if (!cols.includes('kind')) db.exec("ALTER TABLE trial_reservations ADD COLUMN kind TEXT NOT NULL DEFAULT 'scan' CHECK (kind IN ('scan', 'site_read'))")
   if (!cols.includes('spent_usd')) db.exec('ALTER TABLE trial_reservations ADD COLUMN spent_usd REAL CHECK (spent_usd IS NULL OR spent_usd >= 0)')
@@ -219,6 +219,10 @@ export const TRIAL_BUDGET_REASON = 'trial_budget_reached'
 // against this list, so a new reason cannot ship without words a customer can read (#1095).
 export const TRIAL_REFUSALS = ['not_configured', 'google_required', 'domain_used', 'attempts_cap', 'account_total_cap', 'global_daily_cap', 'released_attempts_cap', 'plan_month_cap'] as const
 export type TrialRefusal = typeof TRIAL_REFUSALS[number]
+type TrialDecision = TrialRefusal | 'password_attempts_cap'
+
+const publicTrialRefusal = (reason: TrialDecision | null): TrialRefusal | null =>
+  reason === 'password_attempts_cap' ? 'google_required' : reason
 // #402: the account setup every free-trial run (scan or website read) needs before admission, as the product truth record's
 // `requires` tokens (lib/product-truth.ts). refusal() below enforces exactly this list, so the record and the gate cannot drift.
 export const TRIAL_REQUIRES = ['google_account'] as const
@@ -394,11 +398,11 @@ export async function trialScanAllowance(db: Db, userId: string, env: Record<str
 const SETTLED_SQL = "(j.status IN ('done', 'failed') AND r.settled_at IS NOT NULL AND r.settled_attempt = j.attempts)"
 const HAS_SAVED_LEADS_SQL = 'EXISTS (SELECT 1 FROM leads l WHERE l.scan_job_id = j.id)'
 const LEDGER_SQL = `SELECT r.tenant_id, r.kind, r.reserve_usd, r.spent_usd, r.day, r.created_at, r.settled_at, r.settled_attempt, r.given_back_at, j.status, j.error, j.candidates, j.attempts, j.spend_reserved_usd, j.spend_cap_reserved_usd,
-  CASE WHEN j.error = 'accounting_uncertain' THEN ${HAS_SAVED_LEADS_SQL} END AS has_saved_leads
+  ${SUBSCRIPTION_TRIAL_DEBIT_SQL} AS subscription_trial_usd, CASE WHEN j.error = 'accounting_uncertain' THEN ${HAS_SAVED_LEADS_SQL} END AS has_saved_leads
   FROM trial_reservations r LEFT JOIN scan_jobs j ON j.id = r.job_id AND j.user_id = r.tenant_id
   WHERE r.tenant_id = ? OR r.day = ? OR (r.day < ? AND ((r.kind = 'site_read' AND COALESCE(r.settled_at, r.created_at + ${READ_GRACE_S}) >= ?)
     OR (r.kind <> 'site_read' AND (NOT COALESCE(${SETTLED_SQL}, FALSE) OR r.settled_at >= ?))))`
-export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; has_saved_leads?: boolean | 0 | 1 | null; given_back_at?: number | string | null }
+export type LedgerRow = { tenant_id: string; kind?: string | null; reserve_usd: number; spent_usd?: number | null; day: number; created_at?: number | null; settled_at: number | null; settled_attempt: number | null; status: string | null; error?: string | null; candidates?: number | null; attempts: number | null; spend_reserved_usd: number | null; spend_cap_reserved_usd?: number | string | null; subscription_trial_usd?: number | null; has_saved_leads?: boolean | 0 | 1 | null; given_back_at?: number | string | null }
 const isRead = (r: LedgerRow) => r.kind === 'site_read'
 // A website read has ended once its call settled (settled_at); it then counts as the cost the provider reported (or its
 // full reserve, for a failed or unreported call). For the day ceiling only, a read that never settled counts as ended
@@ -413,7 +417,7 @@ const settled = (r: LedgerRow) => (r.status === 'done' || r.status === 'failed')
 // maximum, so a reported cost above it is real spend and later work is refused against it.
 export const reservationCost = (r: LedgerRow) => isRead(r)
   ? (readSettled(r) ? Math.max(0, Number(r.spent_usd)) : Number(r.reserve_usd))
-  : settled(r) ? Math.max(0, recordedJobCostUsd(r.spend_reserved_usd, r.spend_cap_reserved_usd) ?? Number(r.reserve_usd)) : Number(r.reserve_usd)
+  : settled(r) ? Math.max(0, recordedJobCostUsd(r.spend_reserved_usd, r.spend_cap_reserved_usd, r.subscription_trial_usd) ?? Number(r.reserve_usd)) : Number(r.reserve_usd)
 const countsToday = (r: LedgerRow, day: number) => Number(r.day) === day
   || (Number(r.day) < day && (isRead(r) ? readEndedAt(r) >= platformDayStart(day) : (!settled(r) || Number(r.settled_at) >= platformDayStart(day))))
 // A trial attempt released before any cost: its scan failed (not cancelled: a cancelled scan may have paid for work
@@ -498,7 +502,7 @@ export async function proAllowanceFor(db: Db, tenantId: string, env: Record<stri
 // The attempts counter is the account's trial SCANS only (ledger: a website read is money in the wallet, not an
 // attempt), and it is checked for every kind: an account that used its three scan attempts gets no funded read either
 // (#409 "exhausted budget"), while reads never use up a scan attempt. Pinned by test/trial-admission-isolation.test.ts.
-function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null, scan = false): TxBody<TrialRefusal | null> {
+function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet, day: number, reserveUsd: number, env: Record<string, string | undefined> = process.env, pro: ProAllowance | null = null, scan = false): TxBody<TrialDecision | null> {
   // The operator's explicitly listed subscription searches cannot spend API-key dollars. Match the transport's
   // no-daily-cap identity exactly, only for scans: website reads, API-key mode and everyone else keep this ceiling.
   // Keep reservations and every other trial/plan check; do not reset historical estimates to make room.
@@ -549,7 +553,7 @@ function* refusal(t: Tx, user: { id: string; email: string }, caps: TrialWallet,
   // a small tolerance for float sums (0.1 + 0.2), far below a cent
   // three admitted attempts that can cost dazl money per account, paid failures and cancellations included
   // (#1095: one without Google; past it the answer is to link Google, which opens the rest)
-  if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'google_required' : 'attempts_cap'
+  if (!exempt && l.attempts >= attemptsCap) return attemptsCap < TRIAL_SCANS_PER_ACCOUNT ? 'password_attempts_cap' : 'attempts_cap'
   if (!exempt && l.account + reserveUsd > caps.accountTotalUsd + 1e-9) return 'account_total_cap'
   // dazl-qa#48: searches that keep being refused at no cost are not an unlimited loop (releasedInARowToday)
   if (!exempt && releasedInARowToday(rows, user.id, day) >= RELEASED_ATTEMPTS_PER_DAY) return 'released_attempts_cap'
@@ -571,7 +575,7 @@ export async function admitTrialScan(db: Db, user: { id: string; email: string }
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
     const pro = o.includedPlan ? yield* proFor(t, user.id, o.env ?? process.env) : null
     const reserveUsd = pro?.reserveUsd ?? caps.reserveUsd
-    const why = yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro, true)
+    const why = publicTrialRefusal(yield* refusal(t, user, caps, day, reserveUsd, o.env ?? process.env, pro, true))
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
     yield* t.run('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, NULL, ?, ?, ?)', [id, user.id, reserveUsd, day, now])
@@ -590,7 +594,7 @@ export async function admitTrialSiteReadBudget(db: Db, user: { id: string; email
   const day = platformDay(now)
   return db.tx(function* (t: Tx): TxBody<Admission> {
     yield* t.run('INSERT INTO trial_budget_lock (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = trial_budget_lock.n + 1')
-    const why = yield* refusal(t, user, caps, day, TRIAL_SITE_READ_RESERVE_USD, o.env ?? process.env)
+    const why = publicTrialRefusal(yield* refusal(t, user, caps, day, TRIAL_SITE_READ_RESERVE_USD, o.env ?? process.env))
     if (why) return { ok: false, reason: why }
     const id = randomBytes(12).toString('hex')
     yield* t.run("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at, kind) VALUES (?, ?, NULL, ?, ?, ?, 'site_read')", [id, user.id, TRIAL_SITE_READ_RESERVE_USD, day, now])
@@ -611,16 +615,27 @@ export async function settleTrialSiteRead(db: Db, tenantId: string, reservation:
 // For the free-scans counter: why a trial scan would be refused right now (null = it would run), without reserving.
 // kind 'site_read' asks the same for a website read instead: the wallet's ceilings only (trialWalletCaps), against the
 // read's reserve, so it agrees with admitTrialSiteReadBudget. reserveUsd overrides the amount checked.
-export async function trialRefusal(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read' } = {}): Promise<TrialRefusal | null> {
+type TrialRefusalOptions = { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read' }
+
+export async function trialRefusal(db: Db, user: { id: string; email: string }, o: TrialRefusalOptions = {}): Promise<TrialRefusal | null> {
+  return publicTrialRefusal(await readTrialDecision(db, user, o, true))
+}
+
+// A scheduled repeat uses the free rules. Keep the password exhaustion detail for its preview only.
+export function scheduledTrialRefusal(db: Db, user: { id: string; email: string }, o: Pick<TrialRefusalOptions, 'now' | 'env'> = {}) {
+  return readTrialDecision(db, user, o, false)
+}
+
+async function readTrialDecision(db: Db, user: { id: string; email: string }, o: TrialRefusalOptions, includedPlan: boolean): Promise<TrialDecision | null> {
   const read = o.kind === 'site_read'
   const caps = read ? trialWalletCaps(o.env) : trialCaps(o.env)
   if (!caps) return 'not_configured'
   // #2054 (as corrected): the day checked is the platform (UTC) day, the same for every account
   const day = platformDay(o.now ?? Math.floor(Date.now() / 1000))
   const env = o.env ?? process.env
-  return db.tx(function* (t: Tx): TxBody<TrialRefusal | null> {
+  return db.tx(function* (t: Tx): TxBody<TrialDecision | null> {
     // a website read keeps the free rules: only a search draws on the Pro allowance
-    const pro = read ? null : yield* proFor(t, user.id, env)
+    const pro = read || !includedPlan ? null : yield* proFor(t, user.id, env)
     const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : pro?.reserveUsd ?? (caps as TrialCaps).reserveUsd)
     return yield* refusal(t, user, caps, day, reserveUsd, env, pro, !read)
   })

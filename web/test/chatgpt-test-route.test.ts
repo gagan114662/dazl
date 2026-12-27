@@ -100,7 +100,8 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-a
       assert.ok(transports.length >= 4)
       if (mode === 'both-plans') {
         assert.ok(transports.every(t => t === 'plans'), 'a gateway that hands over between the plans is asked for both, Claude first')
-        assert.ok(rows.every(r => r.status === 'settled'), 'a Claude answer is priced, so nothing is left uncertain')
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), '#2726: the handover Claude answers came from the subscription')
+        assert.equal(result.usd, transports.length * 0.0006)
       } else if (mode === 'codex-asked-claude-answered') {
         assert.ok(transports.every(t => t === 'codex'))
         assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0), 'an answer from any other model is priced, never free')
@@ -109,7 +110,8 @@ for (const mode of ['test-account', 'customer', 'route-off-on-gateway', 'codex-a
         assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), 'a Codex answer costs the search nothing')
       } else {
         assert.ok(transports.every(t => t === undefined), 'a customer\'s search never takes the test route')
-        assert.ok(rows.every(r => r.status === 'settled' && (r.actual_usd ?? 0) > 0))
+        assert.ok(rows.every(r => r.status === 'settled' && r.actual_usd === 0), '#2726: the regular route has subscription authentication too')
+        assert.equal(result.usd, transports.length * 0.0006)
       }
     } finally {
       globalThis.fetch = realFetch
@@ -127,8 +129,11 @@ test('the scan\'s other model steps take the route too, and only for the test ac
   let codexOnGateway = true
   const fetchImpl = (async (input: unknown, init?: RequestInit) => {
     if (String(input).endsWith('/health')) return Response.json({ completion_contract: 'single-anthropic-v1', model: 'claude-sonnet-4-6', max_tokens: 4096, tool_calls: false, retries: 0, subscription_auth: true, codex_test: codexOnGateway })
-    sent.push(JSON.parse(String(init?.body)))
-    return Response.json({ response: 'ok', model: 'chatgpt-codex', usage: { input_tokens: 0, output_tokens: 0 } })
+    const body = JSON.parse(String(init?.body))
+    sent.push(body)
+    return body.transport === 'codex'
+      ? Response.json({ response: 'ok', model: 'chatgpt-codex', usage: { input_tokens: 0, output_tokens: 0 } })
+      : Response.json({ response: 'ok', model: 'claude-sonnet-4-6', usage: { input_tokens: 10, output_tokens: 5 } })
   }) as unknown as typeof fetch
   try {
     const complete = subscriptionProvider.complete!

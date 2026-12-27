@@ -56,6 +56,7 @@ export interface ScanRecord {
   provider_refusal?: string | null
   // When the provider said to come back after its proven rate limit (epoch seconds); absent when it gave no time.
   retry_at?: number | null
+  discovery_answered?: true
   // #1435, from the same stop block: what was left under the tightest limit and the least a search needs, when the search did not
   // start for lack of budget. Omitted or null when not recorded.
   stop_room?: { left_usd: number; needed_usd: number } | null
@@ -138,13 +139,12 @@ const OWN_KEY_REFUSED = (credit: boolean): ScanOutcome => ({ kind: 'failed', ref
   detail: credit ? 'The AI account connected to this workspace is out of credit, so this search did not run. Add credit to that account or change it in Settings, then search again.' : 'The AI account connected to this workspace refused this search, so it did not run. Check the connection in Settings, then search again.',
   next: { text: 'Open Settings', href: '/app/settings' } })
 const SERVICE_REFUSED: ScanOutcome = { kind: 'stopped', service_unavailable: true, refusal: 'service', label: SERVICE_UNAVAILABLE_LABEL, detail: SERVICE_UNAVAILABLE_COPY, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
-// The provider proved it refused the search for its rate limit (the recorded 'service' refusal). It reads as never run only when the
-// search's recorded cost is exactly zero; one whose earlier steps ran stopped early, and the person is still not charged for it.
+// A zero ledger balance does not prove nothing ran: earlier discovery questions can answer on a subscription.
 const LIMITED = (j: ScanRecord): ScanOutcome => {
   const at = typeof j.retry_at === 'number' && Number.isSafeInteger(j.retry_at) && j.retry_at > 0 ? new Date(Math.ceil(j.retry_at / 60) * 60_000) : null
   const when = at ? `Try again after ${at.toISOString().slice(11, 16)} UTC on ${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC' })}.` : 'Try again later.'
   const cost = Number.parseFloat(String(j.spend_usd)) // unread is NaN, never free; adding and taking back holds can leave a rounding crumb
-  if (cost >= 0 && cost < 1e-6) return { kind: 'stopped', service_unavailable: true, refusal: 'service', label: 'The search service is busy', detail: `The search service is busy, so this search did not run. You were not charged and nothing was used from your allowance. ${when}`, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
+  if (!j.discovery_answered && cost >= 0 && cost < 1e-6) return { kind: 'stopped', service_unavailable: true, refusal: 'service', label: 'The search service is busy', detail: `The search service is busy, so this search did not run. You were not charged and nothing was used from your allowance. ${when}`, next: { text: 'Try again', href: NEW_SCAN, rerun: true } }
   return { kind: 'stopped', label: 'Stopped - the search service is busy', detail: `The search service had no room for the next step, so the search stopped early. ${failedNoCharge(j)} Nothing was concluded about whether leads exist. ${when}`, next: TRY_AGAIN }
 }
 // A job known to be a free search (dazl's key) never gets the own-key words, whatever was recorded.
@@ -278,17 +278,14 @@ function baseOutcome(j: ScanRecord): ScanOutcome {
       case 'provider_rate_limited': if (j.provider_refusal === 'service') return LIMITED(j)
         return { kind: 'stopped', label: 'Stopped - the AI provider rate-limited a request', detail: `The provider refused a request because of its rate limit. dazl did not retry it by itself. ${failedNoCharge(j)} Nothing was concluded about whether leads exist.`, next: TRY_AGAIN }
       case 'provider_rejected': {
-        // #1932: a refusal the provider answered before running anything (no recorded spend on the caller's read)
-        // billed nothing, and the release gives the charge and the trial search back - the copy says so. When any
-        // spend was recorded, or the caller never read spend, a step ran first: the wording below says so, and that the
-        // person was not charged (failedNoCharge).
+        // #1932: before-start copy needs both no recorded spend and no answered discovery; a subscription answer may cost zero.
         const settledSpend = typeof j.settled_usd === 'number' && Number.isFinite(j.settled_usd) && j.settled_usd > 0
         // A 'kept' spend row is invisible to the counted steps above (it is neither still-reserved nor settled),
         // but it may have cost dazl - the job's own recorded cost (its reserve columns, zeroed by the release
         // when the refusal stands alone) is what tells it apart from a refusal that ran nothing.
         const jobCostCounted = typeof j.spend_usd === 'number' && Number.isFinite(j.spend_usd) && j.spend_usd > 0
         const spendRead = j.uncertain_usd !== undefined || j.settled_usd !== undefined || j.spend_rows !== undefined
-        if (spendRead && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
+        if (spendRead && !j.discovery_answered && !countedSteps(j) && !countedAmount(j) && !settledSpend && !jobCostCounted) {
           // GetFoolish/dazl-qa#48: what the person needs is the reason in plain words and what to do next, and that it cost them
           // nothing: no provider, charge or free-search wording. Which of the three texts depends on what they can do about it.
           return refusedOutcome(j)
