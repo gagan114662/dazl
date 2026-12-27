@@ -76,7 +76,8 @@ async function scenario(w, name, answer, run) {
     assert.ok(buttons.every(x => x.reachable), `${name}/${tag}@${w}: a control is off screen or covered`)
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${name}/${tag}@${w}: horizontal scroll`)
     if (process.env.SHOTS) { const box = await el.boundingBox(); const y = Math.max(0, box.y - 120); await page.screenshot({ path: path.join(process.env.SHOTS, `${name}-${tag}-${w}.png`), clip: { x: 0, y, width: w, height: Math.min(360, 900 - y) } }) }
-    return { text: (await el.innerText()).replace(/\s+/g, ' ').trim(), labels: buttons.map(x => `${x.label.toLowerCase()}${x.disabled ? ' (disabled)' : ''}`) }
+    const text = (await el.getByRole('status').allTextContents()).join(' ').replace(/\s+/g, ' ').trim()
+    return { text, labels: buttons.map(x => `${x.label.toLowerCase()}${x.disabled ? ' (disabled)' : ''}`) }
   }
   const click = label => page.getByTestId('crm-push').locator('button', { hasText: new RegExp(label, 'i') }).click()
   try {
@@ -125,7 +126,7 @@ try {
       await click('Push to CRM'); await sleep(300)
       assert.deepEqual((await state('progress')).labels, ['check again'])
       await sleep(7000)
-      assert.deepEqual(await state('done'), { text: 'In your CRM (record 1234)PUSH AGAIN', labels: ['push again'] })
+      assert.deepEqual(await state('done'), { text: 'In your CRM (record 1234)', labels: ['push again'] })
       assert.deepEqual(calls, ['push', 'status', 'status'], 'rechecks are read-only status calls')
     })
     await scenario(w, 'progress-unknown', b => b.action === 'push' ? PROGRESS : { json: { state: 'unknown', external_id: null } }, async ({ state, click, calls }) => {
@@ -135,7 +136,7 @@ try {
     })
     await scenario(w, 'progress-none', b => b.action === 'push' ? PROGRESS : { json: { state: 'none', external_id: null } }, async ({ state, click }) => {
       await click('Push to CRM'); await sleep(3600)
-      assert.deepEqual(await state('none'), { text: 'The earlier push did not create a record. You can push again.PUSH TO CRM', labels: ['push to crm'] })
+      assert.deepEqual(await state('none'), { text: 'The earlier push did not create a record. You can push again.', labels: ['push to crm'] })
     })
     await scenario(w, 'progress-stuck', b => b.action === 'push' ? PROGRESS : { json: { state: 'in_progress', external_id: null } }, async ({ state, click, calls }) => {
       await click('Push to CRM'); await sleep(17000)
