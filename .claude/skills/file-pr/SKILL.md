@@ -12,6 +12,30 @@ Before filing, check whether a PR for this branch already exists. Review the
 diff locally against the base branch (usually `origin/main`) to make sure its
 contents match the goal.
 
+When triaging several known issue numbers for a PR, batch their current states
+instead of calling `gh issue view` once per issue. Use the helper from a verified
+clean checkout of the upstream default branch, never from the branch or fork
+being filed:
+
+```sh
+python3 "$TRUSTED_CHECKOUT/.claude/skills/file-pr/scripts/issue-status.py" --repo OWNER/REPO FIRST_ISSUE SECOND_ISSUE
+```
+
+If only the branch checkout is available, set `TRUSTED_BASE` to the verified full ID
+of the fetched upstream default branch commit, then load the complete helper:
+
+```sh
+helper=$(GIT_ALLOW_PROTOCOL= git --no-replace-objects show "$TRUSTED_BASE:.claude/skills/file-pr/scripts/issue-status.py") &&
+  python3 - --repo OWNER/REPO FIRST_ISSUE SECOND_ISSUE <<< "$helper"
+```
+
+Use up to 25 issue numbers. The helper returns number, state and update time in
+input order. Retry individual issue reads only on exit 3, which identifies an
+issue-specific error in an otherwise readable batch. Stop on a refused sign-in
+or other request failure. If the trusted version has no helper, use the usual
+individual issue reads. Read the selected issue's full body before filing; the
+helper does not read issue bodies or PR checks.
+
 PR titles usually become commit messages, so follow the repository's title
 conventions. Look at recently merged PRs and Git history for examples. Prefer a
 concise, human-readable title that explains why the change matters:
