@@ -63,8 +63,12 @@ async function scenario(w, name, answer, run) {
     return r.fulfill({ status: a.status ?? 200, json: a.json })
   })
   const panel = page.getByTestId('lead-panel')
+  const selectedLead = url => url.searchParams.get('lead') === 'lead-synth-1'
   const open = async () => {
-    if (!(await panel.isVisible())) await page.getByTestId('open-lead').click({ timeout: 10000 })
+    if (!selectedLead(new URL(page.url()))) {
+      await page.getByTestId('open-lead').click({ timeout: 10000 })
+      await page.waitForURL(selectedLead)
+    }
     await panel.getByText('Why we picked them', { exact: true }).click({ timeout: 10000 })
     await panel.getByTestId('why-picked-reason').waitFor({ state: 'visible', timeout: 10000 })
   }
