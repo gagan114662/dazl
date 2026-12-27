@@ -20,10 +20,10 @@ const post = (tenant: string, raw: string, headers: Record<string, string>) =>
   POST(new NextRequest(`https://dazl.test/api/hooks/first-party?u=${tenant}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: raw }))
 const signed = (secret: string, raw: string, ts = now()) => ({ 'x-dazl-timestamp': String(ts), 'x-dazl-signature': signBody(secret, ts, raw) })
 
-test('signed first-party hook: authenticates, honours opt-out, dedupes replays and matches from the active scan store (#2342)', async t => {
+test('signed first-party hook: authenticates, honours opt-out, dedupes replays and keeps processing during a scan outage (#2342)', async t => {
   const raw = new Database(':memory:')
   const scan = new Database(':memory:')
-  t.after(() => { raw.close(); scan.close() })
+  t.after(() => { raw.close(); if (scan.open) scan.close() })
   migrateAllSqlite(raw)
   migrateAllSqlite(scan)
   const db = sqliteDb(raw)
@@ -32,7 +32,8 @@ test('signed first-party hook: authenticates, honours opt-out, dedupes replays a
   setDb(db)
   const count = () => (raw.prepare("SELECT COUNT(*) AS n FROM lead_enrichments WHERE connector = 'first_party'").get() as { n: number }).n
   const secret = await recordConfig(db, 'tenantA', { site_domain: 'seller.test', basis: 'consent', privacy_url: 'https://seller.test/privacy', retention_days: 90 }, 'actor')
-  const body = JSON.stringify({ events: [{ id: 'evt-1', type: 'demo_request', occurred_at: new Date().toISOString(), page_url: 'https://seller.test/demo', consent: 'granted', person: { email: `inquiry@${domain}` } }] })
+  const event = { id: 'evt-1', type: 'demo_request', occurred_at: new Date().toISOString(), page_url: 'https://seller.test/demo', consent: 'granted', person: { email: `inquiry@${domain}` } }
+  const body = JSON.stringify({ events: [event] })
 
   assert.equal((await post('nobody', body, signed(secret, body))).status, 404)
   // Uniform 404 for every authentication failure: no config-existence oracle (#618 review).
@@ -64,4 +65,18 @@ test('signed first-party hook: authenticates, honours opt-out, dedupes replays a
   const { inquiries } = await readCompanyInquiries(db, 'tenantA', domain, saved)
   assert.deepEqual(inquiries.map(inquiry => inquiry.source_url), ['https://seller.test/demo'])
   assert.equal((await post('tenantA', '{"events":[]}', signed(secret, '{"events":[]}'))).status, 400)
+
+  scan.close()
+  const replayDuringOutage = await post('tenantA', body, signed(secret, body))
+  assert.equal(replayDuringOutage.status, 200)
+  assert.deepEqual((await replayDuringOutage.json()).counts, { duplicate: 1 })
+  const mixed = JSON.stringify({ events: [
+    { ...event, id: 'withdraw', consent: 'withdrawn' },
+    { ...event, id: 'evt-2', person: { email: `second-inquiry@${domain}` } },
+  ] })
+  const continued = await post('tenantA', mixed, signed(secret, mixed))
+  assert.equal(continued.status, 200)
+  assert.deepEqual((await continued.json()).counts, { withdrawn: 1, created: 1 })
+  assert.deepEqual((await readCompanyInquiries(db, 'tenantA', domain, saved)).inquiries, [])
+  assert.equal(count(), 1)
 })

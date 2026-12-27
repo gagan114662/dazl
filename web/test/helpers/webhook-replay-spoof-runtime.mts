@@ -3,13 +3,13 @@
 // existing success/duplicate response without being processed twice. Each route is driven with its own signing
 // scheme: Cal.com X-Cal-Signature-256 = HMAC(secret, body) (Cal.com signs no timestamp, so none is checked here);
 // first-party X-Dazl-Signature = HMAC(secret, `${ts}.${body}`) inside the replay window; Stripe-Signature
-// t=..,v1=HMAC(secret, `${t}.${body}`) inside 300s. Guards existing behaviour; no route code changes with it.
-// Run by test/webhook-replay-spoof.test.ts.
-import { test } from 'node:test'
+// t=..,v1=HMAC(secret, `${t}.${body}`) inside 300s.
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac, randomBytes } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
+import { setScanDb } from './sequence-route-db.ts'
 
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_guard_' + randomBytes(8).toString('hex')
@@ -25,6 +25,8 @@ const raw = new Database(':memory:')
 migrateAllSqlite(raw)
 const db = sqliteDb(raw)
 setDb(db)
+setScanDb(raw)
+after(() => { raw.close() })
 const n = (sql: string) => (raw.prepare(sql).get() as { n: number }).n
 const hmac = (secret: string, msg: string) => createHmac('sha256', secret).update(msg, 'utf8').digest('hex')
 const nowS = () => Math.floor(Date.now() / 1000)

@@ -416,9 +416,16 @@ export async function ingest(db: Db, tenantId: string, rawBody: string, receipt:
   // Scan visibility may live in a different store. Snapshot it after authentication and before the event transaction.
   const domains = new Set(events.map(raw => businessSender(classifyEvent(raw, snapshot.config, tenantId, now).event)))
   const matches = new Set<string>()
+  let lookupFailed = false
   for (const domain of domains) {
-    if (domain && (await readVisibleCompanyRows(scanDb(), tenantId, domain)).some(independentLead)) matches.add(domain)
+    if (!domain) continue
+    try {
+      if ((await readVisibleCompanyRows(scanDb(), tenantId, domain)).some(independentLead)) matches.add(domain)
+    } catch {
+      lookupFailed = true
+    }
   }
+  if (lookupFailed) console.warn('First-party company lookup failed; skipping unconfirmed matches while processing events.')
   const digest = sha(signature).slice(0, 16)
   return db.tx(function* (t) {
     // The config is read INSIDE the transaction behind a shared config lock: a concurrent re-record (a new secret, a
