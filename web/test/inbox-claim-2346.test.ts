@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
 import { setDb } from '../lib/db/client.ts'
-import { bothEngines } from './helpers/engines.ts'
+// The issue gate discovers literal test() declarations, then checks the named results from both engines.
+import { bothEngines as test } from './helpers/engines.ts'
 import { setUser } from './helpers/tenant-route-db.ts'
 
 register('./helpers/tenant-route-loader.mjs', import.meta.url)
@@ -18,7 +19,7 @@ const change = (action: string, id = thread, origin = 'http://localhost') => POS
   body: JSON.stringify({ action, thread_id: id }),
 }))
 
-bothEngines('#2346 an Inbox claim identifies its holder to a teammate and only the holder releases it', async ({ db }) => {
+test('#2346 an Inbox claim identifies its holder to a teammate and only the holder releases it', async ({ db }) => {
   setDb(db)
   try {
     for (const [person, name] of [[member, 'Member A'], [teammate, 'Member B'], [outsider, 'Member C']] as const) {
