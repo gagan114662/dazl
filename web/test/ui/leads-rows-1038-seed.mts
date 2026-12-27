@@ -7,6 +7,8 @@
 import Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
+import { audit, auditTryReserve } from '../../lib/connectors/store.ts'
+import { claimKeysFor, type LeadRow } from '../../lib/enrich/index.ts'
 
 const [dbPath, token, job] = process.argv.slice(2)
 const db = new Database(dbPath)
@@ -71,4 +73,11 @@ db.prepare("INSERT INTO outreach_messages (id, tenant_id, lead_id, to_email, sub
 const list = { id: 'f'.repeat(24), release: '2026-12-16.0', total: 192, kept: 192, with_website: 149, with_email: 101, places: ['Lakeside, Ontario, Canada'], kinds: ['dental_clinic'] }
 db.prepare("UPDATE scan_jobs SET status = 'done', finished_at = ?, verified = 36, needs_review = 2, dropped = 2, drop_reasons = ?, live_progress = ? WHERE id = ?")
   .run(now - 60, JSON.stringify({ ruled_out_by_research: 2 }), JSON.stringify({ list }), job)
+const interruptedLead = db.prepare('SELECT id, company, company_domain FROM leads WHERE scan_job_id = ? AND company_domain IS NOT NULL ORDER BY id LIMIT 1').get(job) as LeadRow
+const lookup = claimKeysFor(interruptedLead).stepPeople
+auditTryReserve(db, { tenantId: 'A', connector: 'enrich:apollo', jobId: job, lookup, status: 'reserved', results: 0 })
+db.prepare('UPDATE connector_claims SET claimed_at = ? WHERE scan_job_id = ? AND lookup = ?').run(now - 16 * 60, job, lookup)
+audit(db, { tenantId: 'A', connector: 'enrich:apollo', jobId: job, lookup, status: 'rate_limited', results: 0 })
+db.prepare('UPDATE scan_jobs SET created_at = ?, enrich_started_at = ? WHERE id = ?').run(now - 30 * 60, now - 11 * 60, job)
+db.prepare("INSERT INTO scan_source_runs (job_id, attempt, collector, status, candidate_count, inserted_count) VALUES (?, 1, 'search:claude_discover', 'partial:1_of_3', 40, ?)").run(job, n)
 db.close()
