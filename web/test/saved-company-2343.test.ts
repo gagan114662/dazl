@@ -93,7 +93,7 @@ test('#2343 distinguishes an undated Discovery result from a qualified profile f
     await add('qualified', 'broad')
     await add('explicit-window', 'window')
     const qualify = (id: string, tenant: string) => db.run(
-      "INSERT INTO lead_enrichments (id,lead_id,tenant_id,connector,kind,value,source_url,source_date,retrieved_at) VALUES (?,?,?,'discover','qualification','MATCH 86/100: Fixture profile','https://fixture.example/proof','',1)", [id + ':' + tenant, id, tenant])
+      "INSERT INTO lead_enrichments (id,lead_id,tenant_id,connector,kind,value,source_url,source_date,retrieved_at) VALUES (?,?,?,'discover','qualification','MATCH 86/100: Fixture profile','https://fixture.example/proof',?,1)", [id + ':' + tenant, id, tenant, '2026-12-26'])
     await qualify('undated', 'other')
     await qualify('qualified', 'active')
     await qualify('explicit-window', 'active')
