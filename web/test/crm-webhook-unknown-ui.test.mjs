@@ -54,7 +54,10 @@ function component(replies, props = {}) {
   }
   const api = load('../app/app/leads/crm-push.tsx', {
     react: hooks, 'react/jsx-runtime': require('react/jsx-runtime'),
-  }, { fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); const reply = replies.shift(); assert.ok(reply, 'unexpected POST'); if (reply.lost) throw new TypeError('fetch failed'); return { ok: reply.status < 400, json: async () => reply.body } } })
+  }, {
+    fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); const reply = replies.shift(); assert.ok(reply, 'unexpected POST'); if (reply.lost) throw new TypeError('fetch failed'); return { ok: reply.status < 400, json: async () => reply.body } },
+    FormData: class { constructor(form) { this.form = form } get(name) { return this.form[name] ?? null } },
+  })
   // The loader takes fetch as a dependency-free global, with no fallback to a real network.
   const render = () => { cursor = 0; return api.CrmPush({ leadId: 'lead-1', ...props }) }
   return { render, requests, get state() { return state }, async click(label) {
@@ -66,6 +69,11 @@ function component(replies, props = {}) {
     }
     const button = find(render()); assert.ok(button, label)
     await button.props.onClick(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve))
+  }, async confirm(accountId) {
+    const form = render()
+    assert.equal(form.type, 'form')
+    form.props.onSubmit({ preventDefault() {}, currentTarget: { account_id: accountId } })
+    await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve))
   } }
 }
 test('webhook UNKNOWN route result renders check-endpoint guidance, no native resolution or retry', async () => {
@@ -174,4 +182,23 @@ test('#365 a saved evidence warning shows in the lead card with accurate retry h
   assert.match(html, /title="Refreshes dazl’s evidence.*leaves salesperson text and populated contact fields alone\."/)
   assert.match(html, />Push again<\/button>/)
   assert.deepEqual(ui.requests, [], 'loading the saved warning does not send anything')
+})
+
+test('#365 an older link asks for the original account before refreshing the saved record', async () => {
+  const ui = component([
+    { status: 409, body: { outcome: 'confirm_link', provider: 'pipedrive', external_id: '4321' } },
+    { status: 409, body: { outcome: 'link_mismatch', error: 'The original account ID does not match the connected CRM. Nothing was changed.' } },
+    { status: 200, body: { result: 'updated', message: 'Person updated in Pipedrive (person 4321)' } },
+  ], { initial: { state: 'done', text: 'Created in Pipedrive (record 4321)' } })
+  await ui.click('Push again')
+  const form = renderToStaticMarkup(ui.render())
+  assert.match(form, /record 4321.*Pipedrive account ID you used for the first push/)
+  assert.match(form, /Original CRM account ID <input[^>]*required/)
+  assert.deepEqual(ui.requests, [{ action: 'push', lead_id: 'lead-1' }], 'opening the confirmation does not submit it')
+  if (process.env.CRM_UNKNOWN_PREVIEW) writeFileSync(`${process.env.CRM_UNKNOWN_PREVIEW}/legacy-link.html`, form)
+  await ui.confirm('97')
+  assert.match(renderToStaticMarkup(ui.render()), /does not match the connected CRM/)
+  await ui.confirm('96')
+  assert.deepEqual(ui.requests.map(r => r.confirm_link), [undefined, { provider: 'pipedrive', external_id: '4321', account_id: '97' }, { provider: 'pipedrive', external_id: '4321', account_id: '96' }])
+  assert.match(renderToStaticMarkup(ui.render()), /Person updated in Pipedrive/)
 })

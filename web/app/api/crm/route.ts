@@ -98,13 +98,22 @@ export async function POST(req: NextRequest) {
       let attemptId = ''
       let prior: PriorPush = { state: 'none' }
       let priorStatus: 'ok' | 'resolved_created' | 'uncertain' | null = null
+      const confirm = body.confirm_link
+      if (confirm !== undefined && (!dest || confirm?.provider !== cfg.provider || confirm?.account_id !== account || typeof confirm?.external_id !== 'string')) {
+        return NextResponse.json({ error: 'The original account ID does not match the connected CRM. Nothing was changed.', outcome: 'link_mismatch' }, { status: 409 })
+      }
       if (dest) {
-        const c = claimPush(db, user.tenantId, dest, lead.id, undefined, account)
-        if ('blocked' in c && c.blocked === 'account_changed') return NextResponse.json({ error: 'This lead was pushed to a different CRM account. Reconnect that account to push again. Nothing was changed.', outcome: 'failed' }, { status: 409 })
-        const again = 'blocked' in c && c.blocked !== 'in_progress' ? reclaimPush(db, user.tenantId, dest, lead.id, undefined, account) : null
-        if ('blocked' in c && !again) return NextResponse.json({ error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }, { status: 409 })
-        attemptId = again ? again.attemptId : (c as { attemptId: string }).attemptId
-        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created, legacy: again.legacy, evidencePending: again.evidencePending }; priorStatus = again.priorStatus }
+        const c = confirm === undefined ? claimPush(db, user.tenantId, dest, lead.id, undefined, account) : null
+        if (c && 'blocked' in c && c.blocked === 'account_changed') return NextResponse.json({ error: 'This lead was pushed to a different CRM account. Reconnect that account to push again. Nothing was changed.', outcome: 'failed' }, { status: 409 })
+        if (c && 'blocked' in c && c.blocked === 'confirm_link') return NextResponse.json({ error: 'Confirm the original CRM account on this lead’s card before refreshing evidence.', outcome: 'confirm_link', provider: cfg.provider, external_id: c.externalId }, { status: 409 })
+        const again = !c || ('blocked' in c && c.blocked !== 'in_progress') ? reclaimPush(db, user.tenantId, dest, lead.id, undefined, account, confirm?.external_id) : null
+        if (again) {
+          attemptId = again.attemptId
+          prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created, legacy: again.legacy, evidencePending: again.evidencePending }
+          priorStatus = again.priorStatus
+        } else if (c && 'attemptId' in c) attemptId = c.attemptId
+        else if (confirm !== undefined) return NextResponse.json({ error: 'This saved link could not be confirmed. Check the lead’s CRM status before trying again.', outcome: 'failed' }, { status: 409 })
+        else return NextResponse.json({ error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }, { status: 409 })
       }
       const priorId = prior.state === 'none' ? null : prior.externalId
       // A result that cannot be recorded leaves the claim pending (it turns unknown), so a retry is never made safe by

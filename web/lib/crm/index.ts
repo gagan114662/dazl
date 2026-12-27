@@ -106,7 +106,7 @@ export async function readCrmAccount(cfg: CrmConfig, f: typeof fetch = fetch): P
     if (account) return account
     // Older private apps can look up their Hub ID even when the account-details scope is unavailable.
     const info = await read('https://api.hubapi.com/oauth/v2/private-apps/get/access-token-info', {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: cfg.key }),
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tokenKey: cfg.key }),
     })
     return pipedriveId(info?.hubId)
   }
@@ -404,9 +404,8 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
   }
   // done
   const kept = (why: string, id: string | null) => new CrmPushError(why, 'failed', id, true)
-  // A legacy ID names a record only inside the old account. Do not fetch its note history or fill fields until
-  // the current account returns the same contact identity; a known account binding survives contact edits.
-  if (stored && prior.legacy && prior.created && !email) throw kept('Dazl needs the contact’s email to re-confirm this older link. Nothing was changed.', stored)
+  // The operator identifies the original account before reclaimPush releases a legacy record for a write.
+  // Then verify the contact itself; a known account binding does not depend on fields a salesperson can edit.
   let look: Look | null = stored ? await n.byId(stored, !!prior.legacy) : null
   if (stored && look && !('found' in look) && (prior.legacy || prior.evidencePending)) {
     throw kept(prior.legacy ? 'Dazl could not re-confirm the saved contact in the connected CRM account. Nothing was changed.' : EVIDENCE_WARNING, stored)
@@ -473,7 +472,7 @@ export function auditPush(db: Database.Database, tenantId: string, provider: str
 // Each claim carries a random attempt id; only the request holding that id may finish it, so an older request can never
 // finish a later claim, even one taken in the same second.
 export const STALE_CLAIM_SECONDS = 300
-export type ClaimBlock = 'in_progress' | 'unknown' | 'done' | 'account_changed'
+export type ClaimBlock = 'in_progress' | 'unknown' | 'done' | 'account_changed' | 'confirm_link'
 export const crmDestination = (cfg: CrmConfig): string => cfg.provider
 const nowS = () => Math.floor(Date.now() / 1000)
 
@@ -483,11 +482,11 @@ export function claimPush(db: Database.Database, tenantId: string, destination: 
   const attemptId = randomBytes(12).toString('hex')
   const r = db.prepare(`INSERT INTO crm_push_claims (tenant_id, destination, lead_id, status, attempt_id, claimed_at, updated_at, account_id) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
     ON CONFLICT (tenant_id, destination, lead_id) DO UPDATE SET status = 'pending', external_id = NULL, created_id = NULL, attempt_id = excluded.attempt_id, claimed_at = excluded.claimed_at, updated_at = excluded.updated_at, account_id = excluded.account_id, evidence_state = NULL, reason = NULL
-    WHERE crm_push_claims.status IN ('failed', 'resolved_not_created') AND (crm_push_claims.account_id IS NULL OR crm_push_claims.account_id = excluded.account_id)`).run(tenantId, destination, leadId, attemptId, now, now, accountId)
+    WHERE crm_push_claims.status IN ('failed', 'resolved_not_created') AND crm_push_claims.external_id IS NULL`).run(tenantId, destination, leadId, attemptId, now, now, accountId)
   if (r.changes === 1) return { attemptId }
-  const c = db.prepare('SELECT status, external_id, claimed_at, account_id FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; claimed_at: number; account_id: string | null }
+  const c = db.prepare('SELECT status, external_id, created_id, claimed_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as ConfirmableClaim
   if (c.account_id && c.account_id !== accountId) return { blocked: 'account_changed' }
-  if (c.status === 'ok' || c.status === 'resolved_created') return { blocked: 'done', externalId: c.external_id }
+  if (claimIsDone(c, now)) return { blocked: accountId && legacyRecord(c) ? 'confirm_link' : 'done', externalId: c.external_id }
   return { blocked: c.status === 'pending' && c.claimed_at > now - STALE_CLAIM_SECONDS ? 'in_progress' : 'unknown' }
 }
 // Records the outcome of the claim this request holds. False when the claim is no longer this request's attempt
@@ -511,15 +510,20 @@ export function checkpointCrmWrite(db: Database.Database, tenantId: string, dest
     .run(accountId, id, change.created ? id : null, state, change.created ? 'created' : null, change.created || change.evidencePending ? EVIDENCE_WARNING : null, tenantId, destination, leadId, attemptId, accountId).changes === 1
 }
 
+type ConfirmableClaim = { status: string; external_id: string | null; created_id: string | null; claimed_at: number; account_id: string | null; evidence_state: string | null }
 const contactConfirmed = (c: { external_id: string | null; evidence_state: string | null }) => !!c.external_id && !!c.evidence_state
+const claimIsStale = (c: { status: string; claimed_at: number }, now: number) => c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS
+const claimIsDone = (c: ConfirmableClaim, now: number) => c.status === 'ok' || c.status === 'resolved_created' || (claimIsStale(c, now) && contactConfirmed(c))
+const legacyRecord = (c: ConfirmableClaim) => !c.account_id && c.external_id === c.created_id ? c.external_id : null
 
 // A stale contact create is unknown, but a stale note write still has its confirmed contact ID.
-export function reclaimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS(), accountId: string | null = null): { attemptId: string; prior: 'done' | 'unknown'; priorStatus: 'ok' | 'resolved_created' | 'uncertain'; externalId: string | null; created: boolean; ageSeconds: number; legacy?: boolean; evidencePending?: boolean } | null {
-  const c = db.prepare('SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; created_id: string | null; attempt_id: string; claimed_at: number; updated_at: number; account_id: string | null; evidence_state: string | null } | undefined
+export function reclaimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS(), accountId: string | null = null, confirmedLegacyId?: string): { attemptId: string; prior: 'done' | 'unknown'; priorStatus: 'ok' | 'resolved_created' | 'uncertain'; externalId: string | null; created: boolean; ageSeconds: number; legacy?: boolean; evidencePending?: boolean } | null {
+  const c = db.prepare('SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as (ConfirmableClaim & { attempt_id: string; updated_at: number }) | undefined
   if (!c || (c.account_id && c.account_id !== accountId)) return null
-  const stale = c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS
-  const done = c.status === 'ok' || c.status === 'resolved_created' || (stale && contactConfirmed(c))
-  if (!done && c.status !== 'uncertain' && !stale) return null
+  const done = claimIsDone(c, now)
+  const legacy = done && accountId ? legacyRecord(c) : null
+  if ((legacy || confirmedLegacyId) && legacy !== confirmedLegacyId) return null
+  if (!done && c.status !== 'uncertain' && !claimIsStale(c, now)) return null
   const attemptId = randomBytes(12).toString('hex')
   const took = db.prepare('UPDATE crm_push_claims SET status = ?, attempt_id = ?, claimed_at = ?, updated_at = ? WHERE tenant_id = ? AND destination = ? AND lead_id = ? AND status = ? AND attempt_id = ?')
     .run('pending', attemptId, now, now, tenantId, destination, leadId, c.status, c.attempt_id).changes === 1

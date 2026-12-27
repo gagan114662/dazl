@@ -35,6 +35,7 @@ const accounts = new Map<string, number>()
 const notes = new Map<number, { id: string; contact: string; body: string }[]>()
 let delayedNote: (() => void) | null = null
 let dropNoteResponse = false
+let refuseNote = false
 function evidenceResponse(u: URL, init?: RequestInit): Response | null {
   const path = u.pathname, method = init?.method ?? 'GET'
   if (!path.includes('/notes')) return null
@@ -67,6 +68,7 @@ function evidenceResponse(u: URL, init?: RequestInit): Response | null {
     return Response.json(hs ? hsNote(note) : { success: true, data: pdNote(note) })
   }
   assert.equal(method, 'POST')
+  if (!hs && refuseNote) return Response.json({ success: false, error: 'Note content is required', data: null })
   const note = { id: String(account.length + 1), contact: hs ? payload.associations[0].to.id : String(payload.person_id), body: content }
   if (dropNoteResponse) {
     dropNoteResponse = false
@@ -94,8 +96,9 @@ const providerFetch: typeof fetch = async (u, init) => {
     assert.equal(url.origin, 'https://api.hubapi.com')
     assert.equal(init?.method, 'POST')
     accountCalls.push(path)
-    const { token } = JSON.parse(String(init?.body))
-    return token === 'synthetic-private-app' ? Response.json({ hubId: 96 }) : new Response(null, { status: 403 })
+    const body = JSON.parse(String(init?.body))
+    if (typeof body.tokenKey !== 'string' || Object.keys(body).length !== 1) return Response.json({ message: 'tokenKey is required' }, { status: 400 })
+    return body.tokenKey === 'synthetic-private-app' ? Response.json({ hubId: 96 }) : new Response(null, { status: 403 })
   }
   const evidence = evidenceResponse(url, init)
   if (evidence) return evidence
@@ -364,14 +367,14 @@ test('Pipedrive create counter: one person created however many times the lead i
   const creates = calls.filter(u => u.startsWith('https://api.pipedrive.com/v1/persons')).length
   assert.equal(creates, 1)
   assert.deepEqual(rs.map(r => [r.status, r.json.external_id, r.json.already ?? false]), [[200, '42', false], [200, '42', true], [200, '42', true]])
-  // a definite failure stays retryable: the create runs again
-  db.prepare("UPDATE crm_push_claims SET status = 'failed' WHERE tenant_id = 'C'").run()
-  await push('C')
+  // A definite create refusal has no external ID; it can be retried.
+  db.prepare("UPDATE crm_push_claims SET status = 'failed', external_id = NULL WHERE tenant_id = 'C'").run()
+  assert.equal((await push('C')).json.result, 'created')
   assert.equal(calls.filter(u => u.startsWith('https://api.pipedrive.com/v1/persons')).length, 2)
 })
 
 // ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
-const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; accounts.clear(); notes.clear(); noteCalls.length = 0; accountCalls.length = 0; delayedNote = null; dropNoteResponse = false; lookup = lookupDown; read = truthfulRead }
+const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; accounts.clear(); notes.clear(); noteCalls.length = 0; accountCalls.length = 0; delayedNote = null; dropNoteResponse = false; refuseNote = false; lookup = lookupDown; read = truthfulRead }
 test('#2352: unreadable CRM credential is repairable and the status omits credential details', async () => {
   const tenant = 'connection-repair-fixture'
   const stored = db.prepare("UPDATE tenant_connectors SET ciphertext = ? WHERE tenant_id = ? AND connector = 'crm'")
@@ -563,22 +566,51 @@ for (const [tenant, provider] of [['A', 'hubspot'], ['C', 'pipedrive']] as const
     } finally { restore() }
   })
 
-  test(`#365 ${provider}: a legacy link must match the contact even if its note has the dazl label`, async () => {
+  test(`#365 ${provider}: a legacy link needs the original account and a matching contact`, async () => {
     prepare()
+    const confirm = (external_id = id) => post({ action: 'push', lead_id: leadId, confirm_link: { provider, external_id, account_id: '96' } })
     try {
       assert.equal((await push(tenant)).json.external_id, id)
       db.prepare('UPDATE crm_push_claims SET account_id = NULL WHERE tenant_id = ?').run(tenant)
       updateSource.run(newSource, leadId)
+      const callsBefore = [calls.length, reads.length, noteCalls.length]
+      accounts.set('synthetic-other-account', 97)
+      connect('synthetic-other-account')
+      // Both accounts would return the same ID and email. That is not proof of the original account.
+      const prompt = await push(tenant)
+      assert.deepEqual([prompt.status, prompt.json.outcome, prompt.json.external_id, prompt.json.provider], [409, 'confirm_link', id, provider])
+      assert.equal((await confirm()).json.outcome, 'link_mismatch')
+      assert.deepEqual([calls.length, reads.length, noteCalls.length], callsBefore, 'an unconfirmed account does not reach the contact or its notes')
+      connect(baseKey)
+      assert.equal((await confirm('9876')).status, 409)
+      assert.deepEqual([calls.length, reads.length, noteCalls.length], callsBefore, 'an old confirmation cannot apply to a different record')
       read = async u => new Response((await truthfulRead(u).text()).replaceAll('pat@synthetic.example', 'wrong@else.example'))
-      const writes = noteCalls.length
-      const refused = await push(tenant)
+      const refused = await confirm()
       assert.equal(refused.status, 502)
       assert.match(String(refused.json.error), /could not re-confirm/)
-      assert.equal(noteCalls.length, writes, 'the note label cannot authorize a write to an unrelated contact')
+      assert.equal(noteCalls.length, callsBefore[2], 'the note label cannot authorize a write to an unrelated contact')
       read = truthfulRead
-      assert.equal((await push(tenant)).json.result, 'updated')
+      assert.equal((await confirm()).json.result, 'updated')
       assert.equal(notePosts(), 1)
       assert.match(notes.get(96)?.[0].body ?? '', /3_50_1\.html/)
+    } finally { restore() }
+  })
+
+  test(`#365 ${provider}: a confirmed contact refusal does not bind the lead to the old account`, async () => {
+    prepare()
+    try {
+      const accept = answer
+      answer = reply(JSON.stringify({ message: 'The request was rejected', success: false }), 400)
+      assert.equal((await push(tenant)).json.outcome, 'failed')
+      assert.equal(notePosts(), 0)
+      accounts.set('synthetic-other-account', 97)
+      connect('synthetic-other-account')
+      answer = accept
+      assert.equal((await push(tenant)).json.result, 'created')
+      assert.equal(notePosts(), 1)
+      connect(baseKey)
+      assert.equal((await push(tenant)).status, 409, 'the confirmed replacement account now owns the claim')
+      assert.equal(calls.length, 2)
     } finally { restore() }
   })
 
@@ -612,3 +644,20 @@ for (const [tenant, provider] of [['A', 'hubspot'], ['C', 'pipedrive']] as const
     } finally { restore() }
   })
 }
+
+test('#365 Pipedrive: a definite note refusal allows another note attempt without recreating the person', async () => {
+  reset(); as('C')
+  answer = () => Response.json({ success: true, data: { id: 4321 } }, { status: 201 })
+  refuseNote = true
+  const first = await push('C')
+  assert.deepEqual([first.status, first.json.result, first.json.external_id], [200, 'created', '4321'])
+  assert.match((await shown('lead-C'))['lead-C'].text, /evidence note could not be confirmed/)
+  assert.equal(notes.get(96)?.length, 0)
+  refuseNote = false
+  const retry = await push('C')
+  assert.deepEqual([retry.status, retry.json.result, retry.json.external_id], [200, 'updated', '4321'])
+  assert.equal(calls.length, 1, 'only the first push created a person')
+  assert.equal(noteCalls.filter(call => call === 'POST /v1/notes').length, 2)
+  assert.equal(notes.get(96)?.length, 1, 'only the accepted note exists')
+  assert.doesNotMatch((await shown('lead-C'))['lead-C'].text, /note could not be confirmed/)
+})

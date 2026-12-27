@@ -168,8 +168,9 @@ test('route: truthful outcomes, audit rows, unknown blocks a blind retry until r
     '--test', './test/helpers/crm-route-runtime.mts'], { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 120000 })
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
-  assert.match(r.stdout, /# pass [1-9]\d*\b/)
-  assert.match(r.stdout, /# fail 0\b/)
+  // A filtered or truncated child run can exit zero without exercising the CRM contract.
+  assert.match(r.stdout, /^# pass 32$/m)
+  assert.match(r.stdout, /^# fail 0$/m)
 })
 
 // Two workers (two connections to one database file) claiming the same push: exactly one wins, every time.

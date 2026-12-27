@@ -51,6 +51,7 @@ export async function syncEvidence(cfg: CrmConfig, lead: CrmLead, contactId: str
   const origin = hubspot ? 'https://api.hubapi.com' : 'https://api.pipedrive.com'
   const path = hubspot ? '/crm/v3/objects/notes' : '/v1/notes'
   const request = async (endpoint: string, method = 'GET', payload?: unknown) => {
+    const creating = method === 'POST' && endpoint === path
     const url = new URL(endpoint, origin)
     if (!hubspot) url.searchParams.set('api_token', cfg.key ?? '')
     const response = await f(url, {
@@ -60,10 +61,14 @@ export async function syncEvidence(cfg: CrmConfig, lead: CrmLead, contactId: str
       redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS),
     }).catch(() => null)
     if (!response?.ok) {
-      if (method === 'POST' && endpoint === path && response && [400, 401, 403, 404, 422, 429].includes(response.status)) options.setPending(false)
+      if (creating && response && [400, 401, 403, 404, 422, 429].includes(response.status)) options.setPending(false)
       throw new Error(response ? `CRM notes answered HTTP ${response.status}` : 'CRM notes did not answer')
     }
     const result = object(await response.json().catch(() => null))
+    if (creating && !hubspot && result?.success === false && result.data == null) {
+      options.setPending(false)
+      throw new Error('Pipedrive refused the evidence note')
+    }
     if (!result || (!hubspot && result.success !== true)) throw new Error('CRM notes returned an unreadable response')
     return result
   }
