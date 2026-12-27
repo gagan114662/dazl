@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getScanDb, requireUser } from '@/lib/scan/service'
-import { auditPush, claimPush, claimState, claimStates, CrmPushError, crmDestination, disconnectCrm, finishClaim, getCrmConfig, reclaimPush, resolveClaim, saveCrmConfig, standingText, syncLead, type CrmProvider, type PriorPush, type PushStanding } from '@/lib/crm/index'
+import { auditPush, checkpointCrmWrite, claimPush, claimState, claimStates, CrmPushError, crmDestination, disconnectCrm, finishClaim, getCrmConfig, readCrmAccount, reclaimPush, resolveClaim, saveCrmConfig, standingText, syncLead, type CrmProvider, type PriorPush, type PushStanding } from '@/lib/crm/index'
 import { defaultLookup, resolvePublic } from '@/lib/net/public-fetch'
 import { sameOriginJson } from '@/lib/same-origin'
 import { captureError } from '@/lib/ops/errors'
@@ -80,11 +80,13 @@ export async function POST(req: NextRequest) {
       const dest = cfg.provider === 'webhook' ? null : crmDestination(cfg)
       // read-only: where this lead's push stands (the page's recheck); nothing is claimed or sent
       if (body.action === 'status') return NextResponse.json(dest ? standingJson(cfg.provider, claimState(db, user.tenantId, dest, lead.id)) : { state: 'none', external_id: null, result: null, text: '', at: null, tracked: false })
+      const account = dest ? await readCrmAccount(cfg) : null
+      if (dest && !account) return NextResponse.json({ error: 'Dazl could not verify the connected CRM account. Nothing was changed.', outcome: 'failed' }, { status: 502 })
       if (body.action === 'resolve') {
         // The user checked the CRM after an unknown result and says whether the record is there. Only then may the
         // lead be pushed again (when it is not there).
         if (typeof body?.created !== 'boolean') return NextResponse.json({ error: 'Say whether the contact is in your CRM' }, { status: 400 })
-        if (!dest || !resolveClaim(db, user.tenantId, dest, lead.id, body.created)) return NextResponse.json({ error: 'Nothing to resolve for this lead' }, { status: 409 })
+        if (!dest || !resolveClaim(db, user.tenantId, dest, lead.id, body.created, undefined, account)) return NextResponse.json({ error: 'Nothing to resolve for this lead in the connected CRM account' }, { status: 409 })
         auditPush(db, user.tenantId, cfg.provider, lead, body.created ? 'resolved_created' : 'resolved_not_created')
         await audit(user, req, { action: 'crm.resolved', resource: 'lead', id: lead.id, summary: { provider: cfg.provider, created: body.created } })
         return NextResponse.json({ ok: true })
@@ -97,11 +99,12 @@ export async function POST(req: NextRequest) {
       let prior: PriorPush = { state: 'none' }
       let priorStatus: 'ok' | 'resolved_created' | 'uncertain' | null = null
       if (dest) {
-        const c = claimPush(db, user.tenantId, dest, lead.id)
-        const again = 'blocked' in c && c.blocked !== 'in_progress' ? reclaimPush(db, user.tenantId, dest, lead.id) : null
+        const c = claimPush(db, user.tenantId, dest, lead.id, undefined, account)
+        if ('blocked' in c && c.blocked === 'account_changed') return NextResponse.json({ error: 'This lead was pushed to a different CRM account. Reconnect that account to push again. Nothing was changed.', outcome: 'failed' }, { status: 409 })
+        const again = 'blocked' in c && c.blocked !== 'in_progress' ? reclaimPush(db, user.tenantId, dest, lead.id, undefined, account) : null
         if ('blocked' in c && !again) return NextResponse.json({ error: 'This lead is being pushed right now. Wait a moment, then check your CRM.', outcome: 'in_progress' }, { status: 409 })
         attemptId = again ? again.attemptId : (c as { attemptId: string }).attemptId
-        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created }; priorStatus = again.priorStatus }
+        if (again) { prior = { state: again.prior, externalId: again.externalId, ageSeconds: again.ageSeconds, created: again.created, legacy: again.legacy, evidencePending: again.evidencePending }; priorStatus = again.priorStatus }
       }
       const priorId = prior.state === 'none' ? null : prior.externalId
       // A result that cannot be recorded leaves the claim pending (it turns unknown), so a retry is never made safe by
@@ -117,7 +120,11 @@ export async function POST(req: NextRequest) {
       }
       let r: Awaited<ReturnType<typeof syncLead>>
       try {
-        r = await syncLead(cfg, lead, prior)
+        r = await syncLead(cfg, lead, prior, undefined, {
+          checkpoint: (id, change) => {
+            if (!dest || !account || !checkpointCrmWrite(db, user.tenantId, dest, lead.id, attemptId, account, id, change)) throw new Error('Dazl could not save the progress of this push')
+          },
+        })
       } catch (e) {
         const unknown = e instanceof CrmPushError && e.outcome === 'unknown'
         const reason = e instanceof Error ? e.message : 'Push failed'
@@ -138,7 +145,7 @@ export async function POST(req: NextRequest) {
       }
       // the person said it is there and no record id is known: the claim stays as they resolved it
       const status = r.result === 'already' && !r.externalId && priorStatus === 'resolved_created' ? 'resolved_created' : 'ok'
-      if (!finish(status, r.externalId, { result: r.result })) return unknownReply()
+      if (!finish(status, r.externalId, { result: r.result, reason: r.warning })) return unknownReply()
       // a lead the CRM already had, found unchanged: nothing was sent or changed, so there is nothing for the trail
       if (!(r.result === 'already' && prior.state === 'done')) {
         auditPush(db, user.tenantId, cfg.provider, lead, 'ok')

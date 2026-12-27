@@ -25,6 +25,7 @@ function route(provider, outcome = 'unknown', unknownMessage) {
   const crm = {
     CrmPushError, getCrmConfig: () => ({ provider }), crmDestination: cfg => cfg.provider,
     claimPush: () => { calls.push({ name: 'claim' }); return { attemptId: 'attempt-1' } },
+    readCrmAccount: async () => '96',
     finishClaim: record('finish'), auditPush: record('auditPush'), resolveClaim: record('resolve'),
     claimState: () => ({ state: 'unknown', externalId: null }), claimStates: () => ({}), standingText: () => '', reclaimPush: () => null,
     disconnectCrm() {}, saveCrmConfig() {},
@@ -49,6 +50,7 @@ function component(replies, props = {}) {
     useState: initial => { state ??= initial; return [state, value => { state = value }] },
     useRef: initial => { const index = cursor++; refs[index] ??= { current: initial }; return refs[index] },
     useEffect: effect => { effect() },
+    useCallback: callback => callback,
   }
   const api = load('../app/app/leads/crm-push.tsx', {
     react: hooks, 'react/jsx-runtime': require('react/jsx-runtime'),
@@ -163,4 +165,13 @@ test('#365 the recorded result of the last push is on the card before anything i
   assert.match(unknown, /Result unknown, check your CRM\. HubSpot did not answer/); assert.match(unknown, /It is in my CRM/)
   assert.doesNotMatch(unknown, /Result unknown, check your CRM\. Result unknown/)
   assert.match(show(undefined), /^<span data-testid="crm-push"><button[^>]*>Push to CRM<\/button><\/span>$/)
+})
+
+test('#365 a saved evidence warning shows in the lead card with accurate retry help', () => {
+  const ui = component([], { initial: { state: 'done', text: 'Created in HubSpot (record 1234). The evidence note could not be confirmed. Push again to check it.' } })
+  const html = renderToStaticMarkup(ui.render())
+  assert.match(html, /evidence note could not be confirmed/)
+  assert.match(html, /title="Refreshes dazl’s evidence.*leaves salesperson text and populated contact fields alone\."/)
+  assert.match(html, />Push again<\/button>/)
+  assert.deepEqual(ui.requests, [], 'loading the saved warning does not send anything')
 })

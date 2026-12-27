@@ -30,8 +30,11 @@ let read: ((u: string) => Response | Promise<Response>) | null = truthfulRead
 const lookupDown = () => new Response('{}', { status: 503 })
 let lookup: (u: string) => Response = lookupDown
 const isLookup = (u: string) => u.includes('idProperty=email') || u.includes('/persons/search?')
-const noteCalls: string[] = []
-const notes = new Map<string, { id: string; contact: string; body: string }[]>()
+const accountCalls: string[] = [], noteCalls: string[] = []
+const accounts = new Map<string, number>()
+const notes = new Map<number, { id: string; contact: string; body: string }[]>()
+let delayedNote: (() => void) | null = null
+let dropNoteResponse = false
 function evidenceResponse(u: URL, init?: RequestInit): Response | null {
   const path = u.pathname, method = init?.method ?? 'GET'
   if (!path.includes('/notes')) return null
@@ -40,8 +43,9 @@ function evidenceResponse(u: URL, init?: RequestInit): Response | null {
   assert.ok(hs || u.hostname === 'api.pipedrive.com')
   const auth = hs ? new Headers(init?.headers).get('authorization') : u.searchParams.get('api_token')
   assert.ok(auth)
-  const account = notes.get(auth) ?? []
-  notes.set(auth, account)
+  const accountId = accounts.get(auth.replace(/^Bearer /, '')) ?? 96
+  const account = notes.get(accountId) ?? []
+  notes.set(accountId, account)
   const hsNote = (note: typeof account[number]) => ({ id: note.id, properties: { hs_note_body: note.body } })
   const pdNote = (note: typeof account[number]) => ({ id: Number(note.id), person_id: Number(note.contact), content: note.body })
   const payload = init?.body ? JSON.parse(String(init.body)) : null
@@ -55,14 +59,45 @@ function evidenceResponse(u: URL, init?: RequestInit): Response | null {
     return Response.json(hs ? { results: list.map(note => ({ toObjectId: Number(note.id) })) }
       : { success: true, data: list.map(pdNote), additional_data: { pagination: { more_items_in_collection: false } } })
   }
-  assert.equal(method, 'POST', 'these scenarios do not change a note’s evidence')
-  const note = { id: String(account.length + 1), contact: hs ? payload.associations[0].to.id : String(payload.person_id), body: hs ? payload.properties.hs_note_body : payload.content }
+  const content = hs ? payload.properties.hs_note_body : payload.content
+  if (method === (hs ? 'PATCH' : 'PUT')) {
+    const note = account.find(n => n.id === path.split('/').at(-1))
+    assert.ok(note, 'only a note in the current account may be updated')
+    note.body = content
+    return Response.json(hs ? hsNote(note) : { success: true, data: pdNote(note) })
+  }
+  assert.equal(method, 'POST')
+  const note = { id: String(account.length + 1), contact: hs ? payload.associations[0].to.id : String(payload.person_id), body: content }
+  if (dropNoteResponse) {
+    dropNoteResponse = false
+    delayedNote = () => account.push(note)
+    throw new TypeError('fetch failed')
+  }
   account.push(note)
   return Response.json(hs ? hsNote(note) : { success: true, data: pdNote(note) })
 }
-const providerCalls = () => calls.length + reads.length + noteCalls.length
+const providerCalls = () => calls.length + reads.length + noteCalls.length + accountCalls.length
 const providerFetch: typeof fetch = async (u, init) => {
-  const evidence = evidenceResponse(new URL(String(u)), init)
+  const url = new URL(String(u)), path = url.pathname
+  const headers = new Headers(init?.headers)
+  if (path === '/account-info/v3/details' || path === '/v1/users/me') {
+    const hs = path === '/account-info/v3/details'
+    assert.equal(url.origin, hs ? 'https://api.hubapi.com' : 'https://api.pipedrive.com')
+    const key = hs ? headers.get('authorization')?.replace(/^Bearer /, '') : headers.get('x-api-token')
+    assert.ok(key)
+    accountCalls.push(path)
+    const id = accounts.get(key) ?? 96
+    if (!id) return new Response(null, { status: 403 })
+    return Response.json(hs ? { portalId: id } : { success: true, data: { company_id: id } })
+  }
+  if (path === '/oauth/v2/private-apps/get/access-token-info') {
+    assert.equal(url.origin, 'https://api.hubapi.com')
+    assert.equal(init?.method, 'POST')
+    accountCalls.push(path)
+    const { token } = JSON.parse(String(init?.body))
+    return token === 'synthetic-private-app' ? Response.json({ hubId: 96 }) : new Response(null, { status: 403 })
+  }
+  const evidence = evidenceResponse(url, init)
   if (evidence) return evidence
   if ((init?.method ?? 'GET') === 'GET') { reads.push(String(u)); return isLookup(String(u)) ? lookup(String(u)) : (read ?? answer)(String(u)) }
   calls.push(String(u)); return answer(String(u))
@@ -237,7 +272,7 @@ test('a crashed request (claim left pending) blocks as in progress, then as unkn
 
 test('a result that cannot be recorded after the create answers ok: reported unknown, and the retry stays blocked', async () => {
   as('A'); calls.length = 0; db.prepare("DELETE FROM crm_push_claims").run()
-  db.exec("CREATE TRIGGER crm_claim_write_fails BEFORE UPDATE ON crm_push_claims WHEN NEW.status <> 'pending' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  db.exec("CREATE TRIGGER crm_claim_write_fails BEFORE UPDATE ON crm_push_claims WHEN NEW.external_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'disk full'); END")
   try {
     answer = reply(JSON.stringify({ id: '555' }), 201)
     const r = await push('A')
@@ -290,7 +325,7 @@ test('status is read-only: none, in_progress, unknown and done from the durable 
 // Instinct's HOLD on 17ee4c5: a lead the CRM already has (recorded success, or the user found it there) is never created
 // again. A push returns the recorded result; only failed and resolved_not_created claims allow a new create.
 test('response lost after a recorded success: the replayed push (and a reload) returns the recorded record, never a second create', async () => {
-  db.prepare("DELETE FROM crm_push_claims").run(); calls.length = 0
+  reset()
   as('A'); answer = reply(JSON.stringify({ id: '1234' }), 201)
   let r = await push('A') // the response to this push is the one the user's browser lost
   assert.deepEqual([r.status, r.json.external_id, calls.length], [200, '1234', 1])
@@ -336,7 +371,7 @@ test('Pipedrive create counter: one person created however many times the lead i
 })
 
 // ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
-const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; notes.clear(); noteCalls.length = 0; lookup = lookupDown; read = truthfulRead }
+const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; accounts.clear(); notes.clear(); noteCalls.length = 0; accountCalls.length = 0; delayedNote = null; dropNoteResponse = false; lookup = lookupDown; read = truthfulRead }
 test('#2352: unreadable CRM credential is repairable and the status omits credential details', async () => {
   const tenant = 'connection-repair-fixture'
   const stored = db.prepare("UPDATE tenant_connectors SET ciphertext = ? WHERE tenant_id = ? AND connector = 'crm'")
@@ -432,7 +467,7 @@ test('#365 a lead linked to a contact that was already in the CRM: pushing again
   const outboundCalls = providerCalls()
   r = await push('A')
   assert.deepEqual([r.status, r.json.result, r.json.external_id], [200, 'already', '77'])
-  assert.equal(providerCalls() - outboundCalls, 1, 'a contact dazl did not create is read once, without touching fields or notes')
+  assert.equal(providerCalls() - outboundCalls, 2, 'only the connected account and the unowned contact are read')
   assert.equal((await shown('lead-A'))['lead-A'].text, 'Already in HubSpot (record 77)')
 })
 
@@ -473,3 +508,107 @@ test('#365 the per-lead results are read for the signed-in workspace only, and r
   setUser(null as never)
   assert.equal((await crm.GET(new NextRequest('http://localhost/api/crm?leads=lead-A')))!.status, 401)
 })
+
+test('#365 HubSpot: a private app can confirm its account without the account-details scope; an unreadable account cannot push', async () => {
+  reset(); as('A')
+  try {
+    accounts.set('synthetic-unverified', 0)
+    saveCrmConfig(db, 'A', { provider: 'hubspot', key: 'synthetic-unverified' })
+    const failed = await push('A')
+    assert.equal(failed.status, 502)
+    assert.match(String(failed.json.error), /could not verify the connected CRM account/)
+    assert.deepEqual([calls.length, reads.length, noteCalls.length], [0, 0, 0])
+    accounts.set('synthetic-private-app', 0)
+    saveCrmConfig(db, 'A', { provider: 'hubspot', key: 'synthetic-private-app' })
+    answer = () => Response.json({ id: '4321' }, { status: 201 })
+    assert.equal((await push('A')).json.result, 'created')
+    assert.equal(calls.length, 1)
+  } finally { saveCrmConfig(db, 'A', { provider: 'hubspot', key: 'synthetic-key-A' }) }
+})
+
+for (const [tenant, provider] of [['A', 'hubspot'], ['C', 'pipedrive']] as const) {
+  const baseKey = `synthetic-key-${tenant}`
+  const id = '4321'
+  const connect = (key: string) => saveCrmConfig(db, tenant, { provider, key })
+  const updateSource = db.prepare('UPDATE leads SET source_url = ? WHERE id = ?')
+  const leadId = `lead-${tenant}`
+  const newSource = 'https://sqlite.org/releaselog/3_50_1.html'
+  const oldSource = 'https://sqlite.org/releaselog/3_50_0.html'
+  const prepare = () => {
+    reset(); as(tenant); connect(baseKey)
+    updateSource.run(oldSource, leadId)
+    answer = () => Response.json(provider === 'hubspot' ? { id } : { success: true, data: { id: Number(id) } }, { status: 201 })
+  }
+  const restore = () => { connect(baseKey); updateSource.run('https://news.example/a', leadId) }
+  const reload = async () => (await shown(leadId))[leadId]
+  const notePosts = () => noteCalls.filter(call => call === 'POST /v1/notes' || call === 'POST /crm/v3/objects/notes').length
+
+  test(`#365 ${provider}: a different account cannot use the saved ID; the same account works with a rotated key`, async () => {
+    prepare()
+    try {
+      assert.equal((await push(tenant)).json.external_id, id)
+      updateSource.run(newSource, leadId)
+      accounts.set('synthetic-other-account', 97)
+      connect('synthetic-other-account')
+      const traffic = calls.length + reads.length + noteCalls.length
+      const refused = await push(tenant)
+      assert.equal(refused.status, 409)
+      assert.match(String(refused.json.error), /different CRM account/)
+      assert.equal(calls.length + reads.length + noteCalls.length, traffic, 'a reused ID must not be read or written in another account')
+      connect('synthetic-rotated-key')
+      assert.equal((await push(tenant)).json.result, 'updated')
+      assert.equal(calls.length, 1, 'same account, original contact create only')
+      assert.equal(notePosts(), 1)
+      assert.match(notes.get(96)?.[0].body ?? '', /3_50_1\.html/)
+    } finally { restore() }
+  })
+
+  test(`#365 ${provider}: a legacy link must match the contact even if its note has the dazl label`, async () => {
+    prepare()
+    try {
+      assert.equal((await push(tenant)).json.external_id, id)
+      db.prepare('UPDATE crm_push_claims SET account_id = NULL WHERE tenant_id = ?').run(tenant)
+      updateSource.run(newSource, leadId)
+      read = async u => new Response((await truthfulRead(u).text()).replaceAll('pat@synthetic.example', 'wrong@else.example'))
+      const writes = noteCalls.length
+      const refused = await push(tenant)
+      assert.equal(refused.status, 502)
+      assert.match(String(refused.json.error), /could not re-confirm/)
+      assert.equal(noteCalls.length, writes, 'the note label cannot authorize a write to an unrelated contact')
+      read = truthfulRead
+      assert.equal((await push(tenant)).json.result, 'updated')
+      assert.equal(notePosts(), 1)
+      assert.match(notes.get(96)?.[0].body ?? '', /3_50_1\.html/)
+    } finally { restore() }
+  })
+
+  test(`#365 ${provider}: a lost note response survives reload and an empty lookup without a resend`, async () => {
+    prepare()
+    try {
+      dropNoteResponse = true
+      const first = await push(tenant)
+      assert.deepEqual([first.status, first.json.result, first.json.external_id], [200, 'created', id])
+      assert.match(String(first.json.message), /evidence note could not be confirmed/)
+      const refreshed = await reload()
+      assert.deepEqual([refreshed.state, refreshed.result, refreshed.external_id], ['done', 'created', id])
+      assert.match(refreshed.text, /evidence note could not be confirmed\. Push again/)
+      db.prepare("UPDATE crm_push_claims SET status = 'pending', claimed_at = ? WHERE tenant_id = ?").run(Math.floor(Date.now() / 1000) - 301, tenant)
+      const status = await post({ action: 'status', lead_id: leadId })
+      assert.equal(status.json.text, refreshed.text, 'an abandoned attempt still has the same confirmed contact and warning')
+      assert.equal((await post({ action: 'resolve', lead_id: leadId, created: false })).status, 409, 'an unresolved note is not an unresolved contact')
+      assert.equal((await push(tenant)).status, 502, 'an empty lookup has not settled the original create')
+      assert.equal(notePosts(), 1)
+      assert.equal(calls.length, 1)
+      const deliver = delayedNote
+      assert.ok(deliver)
+      deliver()
+      updateSource.run(newSource, leadId)
+      assert.equal((await push(tenant)).json.result, 'updated')
+      assert.equal((await reload()).text, `Updated in ${provider === 'hubspot' ? 'HubSpot' : 'Pipedrive'} (record ${id})`)
+      assert.equal(notePosts(), 1)
+      assert.equal(calls.length, 1)
+      assert.match(notes.get(96)?.[0].body ?? '', /3_50_1\.html/)
+      console.log(`${provider}: one contact and one note POST after a lost response, empty lookup, and late settlement; reloaded warning clears after refresh`)
+    } finally { restore() }
+  })
+}

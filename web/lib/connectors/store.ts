@@ -92,6 +92,8 @@ export function migrateConnectors(db: Database.Database): void {
   // created_id: the record this workspace's own push created, the only one a later push may write to.
   // PG twin: migrations/pg/0099_crm_push_result.sql.
   for (const col of ['result', 'reason', 'created_id']) try { db.exec(`ALTER TABLE crm_push_claims ADD COLUMN ${col} TEXT`) } catch { /* already present */ }
+  // PG twin: migrations/pg/0109_crm_evidence_claims.sql. Null is an unverified legacy account or no note attempt.
+  for (const col of ['account_id', 'evidence_state']) try { db.exec(`ALTER TABLE crm_push_claims ADD COLUMN ${col} TEXT`) } catch { /* already present */ }
   migrateInsertionOrder(db, ['lead_enrichments', 'connector_audit']) // insert_seq (lib/db/insertion-order.ts)
 }
 

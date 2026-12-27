@@ -7,7 +7,7 @@ import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { getEnabledCredential, readEnabledCredential, saveCredential, deleteCredential, audit } from '../connectors/store.ts'
 import { fetchPublicHtml, defaultLookup, type Lookup } from '../net/public-fetch.ts'
-import { syncEvidence } from './evidence.ts'
+import { EVIDENCE_WARNING, syncEvidence } from './evidence.ts'
 
 export type CrmProvider = 'hubspot' | 'pipedrive' | 'webhook'
 // Every CRM a push can target. The product truth record (lib/product-truth.ts) lists exactly these as shipped.
@@ -63,7 +63,7 @@ export class CrmPushError extends Error {
 // What a push that went through did: created a record, updated the one dazl pushed before, found the lead already
 // there and wrote nothing, or (the generic webhook, which names no record) sent the lead.
 export type PushKind = 'created' | 'updated' | 'already' | 'sent'
-export interface PushResult { message: string; externalId: string | null; result: PushKind }
+export interface PushResult { message: string; externalId: string | null; result: PushKind; warning?: string }
 
 // A thrown fetch is 'unknown' (the request may have reached the CRM before the connection or the timeout ended it)
 // unless the error says no connection was ever made.
@@ -93,6 +93,27 @@ const refused = async (crm: string, res: Response): Promise<CrmPushError> => {
 // HubSpot ids are decimal strings; Pipedrive ids are positive integers. Anything else is not a record we can point at.
 const hubspotId = (v: unknown) => typeof v === 'string' && /^\d{1,20}$/.test(v) ? v : null
 const pipedriveId = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? String(v) : null
+
+export async function readCrmAccount(cfg: CrmConfig, f: typeof fetch = fetch): Promise<string | null> {
+  const init = { redirect: 'error' as const, signal: AbortSignal.timeout(TIMEOUT) }
+  const read = async (url: string, options: RequestInit) => {
+    const response = await f(url, { ...init, ...options }).catch(() => null)
+    return response?.ok ? obj(await readJson(response)) : null
+  }
+  if (cfg.provider === 'hubspot') {
+    const details = await read('https://api.hubapi.com/account-info/v3/details', { headers: { authorization: `Bearer ${cfg.key}` } })
+    const account = pipedriveId(details?.portalId)
+    if (account) return account
+    // Older private apps can look up their Hub ID even when the account-details scope is unavailable.
+    const info = await read('https://api.hubapi.com/oauth/v2/private-apps/get/access-token-info', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: cfg.key }),
+    })
+    return pipedriveId(info?.hubId)
+  }
+  if (cfg.provider !== 'pipedrive') return null
+  const me = await read('https://api.pipedrive.com/v1/users/me', { headers: { 'x-api-token': cfg.key ?? '' } })
+  return me?.success === true ? pipedriveId(obj(me.data)?.company_id) : null
+}
 
 // #569: a create counts only when the provider, asked again, shows a live record with that id holding this lead: its
 // email (case-insensitive), or, for a lead without one, its company (HubSpot) or name (Pipedrive). An id the provider
@@ -248,7 +269,7 @@ export async function pushLead(cfg: CrmConfig, lead: CrmLead, fetchImpl?: typeof
 // counts only once the unknown push is SEARCH_SETTLE_SECONDS old.
 export const SEARCH_SETTLE_SECONDS = 120
 // created: the stored record is one this workspace's own push created (reclaimPush)
-export type PriorPush = { state: 'none' } | { state: 'done' | 'unknown'; externalId: string | null; ageSeconds: number; created?: boolean }
+export type PriorPush = { state: 'none' } | { state: 'done' | 'unknown'; externalId: string | null; ageSeconds: number; created?: boolean; legacy?: boolean; evidencePending?: boolean }
 type Look = { found: string; rec: Record<string, unknown> } | { absent: true; settled: boolean } | { unsure: string }
 interface Native {
   crm: 'HubSpot' | 'Pipedrive'
@@ -256,7 +277,6 @@ interface Native {
   // identity: the record must hold this lead (its email, or company/name without one), for an id nobody confirmed yet
   byId(id: string, identity: boolean): Promise<Look>
   byEmail(email: string): Promise<Look>
-  matchesEmail(rec: Record<string, unknown>, email: string): boolean
   // what the lead has for fields that are empty in this record now; null when there is nothing to add
   fill(rec: Record<string, unknown>): Record<string, unknown> | null
   update(id: string, fields: Record<string, unknown>): Promise<void>
@@ -288,7 +308,6 @@ function hubspot(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
     crm: 'HubSpot', what: 'contact',
     byId: (id, identity) => read(`${base}/${id}?${props}`, id, identity),
     byEmail: email => read(`${base}/${encodeURIComponent(email)}?idProperty=email&${props}`, null, true),
-    matchesEmail: (rec, email) => same(obj(rec.properties)?.email, email),
     fill(rec) {
       const p = obj(rec.properties)
       const add = Object.entries(want).filter(([k, v]) => v !== undefined && empty(p?.[k]))
@@ -331,7 +350,6 @@ function pipedrive(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
       if (!only) return { unsure: ids.length > 1 ? 'Pipedrive shows more than one person with this email' : 'Pipedrive answered the lookup without a person dazl could read' }
       return byId(only, true)
     },
-    matchesEmail: (rec, email) => [rec.primary_email, ...emailsOf(rec).map(e => e.value)].some(value => same(value, email)),
     // a person always has a name, so the name is never written; the email is added only to a person with no address
     fill: d => email && emailsOf(d).length === 0 && empty(d.primary_email) ? { email: [{ value: email, primary: true }] } : null,
     async update(id, fields) {
@@ -347,16 +365,27 @@ function pipedrive(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
 
 // Pushes one lead given where its earlier push stands (prior, from the claim): see the block above. The generic webhook
 // has no record to look up or update: it is always a plain pushLead.
-export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, fetchImpl?: typeof fetch, deps: { lookup?: Lookup } = {}): Promise<PushResult> {
+type CrmWriteCheckpoint = (contactId: string, change: { created?: true; evidencePending?: boolean }) => void
+
+export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, fetchImpl?: typeof fetch, deps: { lookup?: Lookup; checkpoint?: CrmWriteCheckpoint } = {}): Promise<PushResult> {
   if (cfg.provider === 'webhook') return pushLead(cfg, lead, fetchImpl, deps)
   const f = fetchImpl ?? fetch
+  const evidence = (id: string, fresh: boolean, pending: boolean) => syncEvidence(cfg, lead, id, f, {
+    fresh, pending, setPending: evidencePending => {
+      if (!deps.checkpoint) throw new Error('Dazl could not save the progress of this push')
+      deps.checkpoint(id, { evidencePending })
+    },
+  })
   const create = async () => {
     const result = await pushLead(cfg, lead, f, deps)
-    if (result.result !== 'created' || !result.externalId) return result
-    try { await syncEvidence(cfg, lead, result.externalId, f, 'new') }
-    catch {
-      // A confirmed contact must remain claimed even when its note cannot be confirmed.
-      return { ...result, message: `${result.message}. The evidence note could not be confirmed. Push again to retry.` }
+    const id = result.externalId
+    if (result.result !== 'created' || !id) return result
+    try {
+      deps.checkpoint?.(id, { created: true })
+      await evidence(id, true, false)
+    } catch {
+      // Report the confirmed contact as created even when its note cannot be confirmed.
+      return { ...result, message: `${result.message}. ${EVIDENCE_WARNING}`, warning: EVIDENCE_WARNING }
     }
     return result
   }
@@ -369,12 +398,19 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
     if ('absent' in look) look = email ? await n.byEmail(email) : stored ? look : { unsure: `this lead has no email address dazl could find it by in ${n.crm}` }
     if ('found' in look) return { message: `Already in ${n.crm} (found ${n.what} ${look.found})`, externalId: look.found, result: 'already' }
     if ('unsure' in look) throw new CrmPushError(`The earlier push of this lead has an unknown result, and ${look.unsure}.`, 'unknown', stored)
+    if (prior.legacy) throw new CrmPushError(`Dazl could not verify which account received the earlier push. Check the CRM account used for that push before resolving it.`, 'unknown', stored)
     if (!look.settled && prior.ageSeconds < SEARCH_SETTLE_SECONDS) throw new CrmPushError(`The earlier push of this lead has an unknown result. ${n.crm} does not show this ${n.what} yet, which can take a couple of minutes after a push: try again then.`, 'unknown', stored)
     return create()
   }
   // done
   const kept = (why: string, id: string | null) => new CrmPushError(why, 'failed', id, true)
-  let look: Look | null = stored ? await n.byId(stored, false) : null
+  // A legacy ID names a record only inside the old account. Do not fetch its note history or fill fields until
+  // the current account returns the same contact identity; a known account binding survives contact edits.
+  if (stored && prior.legacy && prior.created && !email) throw kept('Dazl needs the contact’s email to re-confirm this older link. Nothing was changed.', stored)
+  let look: Look | null = stored ? await n.byId(stored, !!prior.legacy) : null
+  if (stored && look && !('found' in look) && (prior.legacy || prior.evidencePending)) {
+    throw kept(prior.legacy ? 'Dazl could not re-confirm the saved contact in the connected CRM account. Nothing was changed.' : EVIDENCE_WARNING, stored)
+  }
   let linked = false // found by email under another id: a record dazl did not create
   if (!look || 'absent' in look) {
     // the stored record does not answer by id (deleted, or merged into another one in the CRM), or no id is known
@@ -392,6 +428,10 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
   if ('absent' in look) throw kept(`Could not check this ${n.what} in ${n.crm} just now, so nothing was changed.`, stored) // not reachable: handled above
   const id = look.found
   const owned = prior.created && !linked && id === stored
+  if (owned && prior.legacy) {
+    try { deps.checkpoint?.(id, {}) }
+    catch { throw kept('Dazl could not save the verified CRM account. Nothing was changed.', id) }
+  }
   const fields = owned ? n.fill(look.rec) : null
   if (fields) {
     try { await n.update(id, fields) } catch (e) {
@@ -401,9 +441,9 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
   }
   let evidenceUpdated = false
   if (owned) {
-    try { evidenceUpdated = await syncEvidence(cfg, lead, id, f, email && n.matchesEmail(look.rec, email) ? 'matched' : 'unmatched') }
+    try { evidenceUpdated = await evidence(id, false, !!prior.evidencePending) }
     catch (e) {
-      throw kept(`The evidence note in ${n.crm} could not be confirmed. ${e instanceof Error ? e.message : 'CRM notes did not answer'}. No new contact was created.`, id)
+      throw kept(`The evidence note in ${n.crm} could not be confirmed. ${e instanceof Error ? e.message : 'CRM notes did not answer'}. Push again to check it.`, id)
     }
   }
   if (!fields && !evidenceUpdated) return { message: `Already in ${n.crm} (${n.what} ${id})`, externalId: id, result: 'already' }
@@ -420,11 +460,8 @@ export function auditPush(db: Database.Database, tenantId: string, provider: str
 // ---------- push claims (crm_push_claims, lib/connectors/store.ts) ----------
 // A native CRM create (HubSpot, Pipedrive) is sent only by the request that claimed (tenant, destination, lead) first,
 // keyed on the lead id, never its company text.
-// The destination is the provider alone. A key is a credential, not an account identity: rotating it, reconnecting, or
-// pasting another key for the same account must not lift an unresolved claim, and dazl has no verified account id to
-// tell a genuinely different account apart. So the hold is provider-scoped, on purpose: after switching to another
-// account of the same CRM, an unknown push still waits for the user to resolve it (resolveClaim). Another provider is a
-// different system, where a create cannot duplicate this one. The generic webhook takes no claim.
+// The provider-scoped hold survives reconnects. A provider-confirmed account ID fences writes: rotated tokens in
+// the same account reuse the claim, and another account cannot use or release that account's record ID.
 //   pending   a create is (or was) on its way. A claim still pending after STALE_CLAIM_SECONDS belongs to a request
 //             that crashed or could not record its result: it is unknown.
 //   uncertain the CRM's answer did not say whether the record exists.
@@ -436,19 +473,20 @@ export function auditPush(db: Database.Database, tenantId: string, provider: str
 // Each claim carries a random attempt id; only the request holding that id may finish it, so an older request can never
 // finish a later claim, even one taken in the same second.
 export const STALE_CLAIM_SECONDS = 300
-export type ClaimBlock = 'in_progress' | 'unknown' | 'done'
+export type ClaimBlock = 'in_progress' | 'unknown' | 'done' | 'account_changed'
 export const crmDestination = (cfg: CrmConfig): string => cfg.provider
 const nowS = () => Math.floor(Date.now() / 1000)
 
 // Claims the push atomically. Returns the attempt id (the fence finishClaim needs), or why the lead is blocked: done
 // (with the recorded record id) when the CRM already has it.
-export function claimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS()): { attemptId: string } | { blocked: ClaimBlock; externalId?: string | null } {
+export function claimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS(), accountId: string | null = null): { attemptId: string } | { blocked: ClaimBlock; externalId?: string | null } {
   const attemptId = randomBytes(12).toString('hex')
-  const r = db.prepare(`INSERT INTO crm_push_claims (tenant_id, destination, lead_id, status, attempt_id, claimed_at, updated_at) VALUES (?, ?, ?, 'pending', ?, ?, ?)
-    ON CONFLICT (tenant_id, destination, lead_id) DO UPDATE SET status = 'pending', external_id = NULL, created_id = NULL, attempt_id = excluded.attempt_id, claimed_at = excluded.claimed_at, updated_at = excluded.updated_at
-    WHERE crm_push_claims.status IN ('failed', 'resolved_not_created')`).run(tenantId, destination, leadId, attemptId, now, now)
+  const r = db.prepare(`INSERT INTO crm_push_claims (tenant_id, destination, lead_id, status, attempt_id, claimed_at, updated_at, account_id) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+    ON CONFLICT (tenant_id, destination, lead_id) DO UPDATE SET status = 'pending', external_id = NULL, created_id = NULL, attempt_id = excluded.attempt_id, claimed_at = excluded.claimed_at, updated_at = excluded.updated_at, account_id = excluded.account_id, evidence_state = NULL, reason = NULL
+    WHERE crm_push_claims.status IN ('failed', 'resolved_not_created') AND (crm_push_claims.account_id IS NULL OR crm_push_claims.account_id = excluded.account_id)`).run(tenantId, destination, leadId, attemptId, now, now, accountId)
   if (r.changes === 1) return { attemptId }
-  const c = db.prepare('SELECT status, external_id, claimed_at FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; claimed_at: number }
+  const c = db.prepare('SELECT status, external_id, claimed_at, account_id FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; claimed_at: number; account_id: string | null }
+  if (c.account_id && c.account_id !== accountId) return { blocked: 'account_changed' }
   if (c.status === 'ok' || c.status === 'resolved_created') return { blocked: 'done', externalId: c.external_id }
   return { blocked: c.status === 'pending' && c.claimed_at > now - STALE_CLAIM_SECONDS ? 'in_progress' : 'unknown' }
 }
@@ -463,18 +501,29 @@ export function finishClaim(db: Database.Database, tenantId: string, destination
   return db.prepare("UPDATE crm_push_claims SET status = ?, external_id = ?, created_id = COALESCE(?, created_id), result = ?, reason = ?, updated_at = ? WHERE tenant_id = ? AND destination = ? AND lead_id = ? AND status = 'pending' AND attempt_id = ?")
     .run(status, externalId, made, record?.result ?? null, record?.reason ? record.reason.slice(0, 400) : null, now, tenantId, destination, leadId, attemptId).changes === 1
 }
-// Takes over a lead whose push is done (to update its record) or unknown (to look its record up): the same one-request
-// fence as claimPush, keeping the stored record id. null: nothing to take over, or another request got there first.
-// A request that dies holding it leaves the claim pending, which turns unknown: the next push looks the record up.
-export function reclaimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS()): { attemptId: string; prior: 'done' | 'unknown'; priorStatus: 'ok' | 'resolved_created' | 'uncertain'; externalId: string | null; created: boolean; ageSeconds: number } | null {
-  const c = db.prepare('SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; created_id: string | null; attempt_id: string; claimed_at: number; updated_at: number } | undefined
-  if (!c) return null
-  const done = c.status === 'ok' || c.status === 'resolved_created'
-  if (!done && c.status !== 'uncertain' && !(c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS)) return null
+// Save the confirmed contact and the note-create fence before dispatch. A process that dies during a note write must
+// not turn the confirmed contact into an unknown contact create or allow another note POST.
+export function checkpointCrmWrite(db: Database.Database, tenantId: string, destination: string, leadId: string, attemptId: string, accountId: string, id: string, change: Parameters<CrmWriteCheckpoint>[1]): boolean {
+  const state = change.evidencePending ? 'pending' : change.created || change.evidencePending === false ? 'ready' : null
+  return db.prepare(`UPDATE crm_push_claims SET account_id = ?, external_id = ?, created_id = COALESCE(?, created_id),
+    evidence_state = COALESCE(?, evidence_state), result = COALESCE(?, result), reason = COALESCE(?, reason)
+    WHERE tenant_id = ? AND destination = ? AND lead_id = ? AND status = 'pending' AND attempt_id = ? AND (account_id IS NULL OR account_id = ?)`)
+    .run(accountId, id, change.created ? id : null, state, change.created ? 'created' : null, change.created || change.evidencePending ? EVIDENCE_WARNING : null, tenantId, destination, leadId, attemptId, accountId).changes === 1
+}
+
+const contactConfirmed = (c: { external_id: string | null; evidence_state: string | null }) => !!c.external_id && !!c.evidence_state
+
+// A stale contact create is unknown, but a stale note write still has its confirmed contact ID.
+export function reclaimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS(), accountId: string | null = null): { attemptId: string; prior: 'done' | 'unknown'; priorStatus: 'ok' | 'resolved_created' | 'uncertain'; externalId: string | null; created: boolean; ageSeconds: number; legacy?: boolean; evidencePending?: boolean } | null {
+  const c = db.prepare('SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as { status: string; external_id: string | null; created_id: string | null; attempt_id: string; claimed_at: number; updated_at: number; account_id: string | null; evidence_state: string | null } | undefined
+  if (!c || (c.account_id && c.account_id !== accountId)) return null
+  const stale = c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS
+  const done = c.status === 'ok' || c.status === 'resolved_created' || (stale && contactConfirmed(c))
+  if (!done && c.status !== 'uncertain' && !stale) return null
   const attemptId = randomBytes(12).toString('hex')
   const took = db.prepare('UPDATE crm_push_claims SET status = ?, attempt_id = ?, claimed_at = ?, updated_at = ? WHERE tenant_id = ? AND destination = ? AND lead_id = ? AND status = ? AND attempt_id = ?')
     .run('pending', attemptId, now, now, tenantId, destination, leadId, c.status, c.attempt_id).changes === 1
-  return took ? { attemptId, prior: done ? 'done' : 'unknown', priorStatus: done ? c.status as 'ok' | 'resolved_created' : 'uncertain', externalId: c.external_id, created: !!c.external_id && c.external_id === c.created_id, ageSeconds: Math.max(0, now - c.updated_at) } : null
+  return took ? { attemptId, prior: done ? 'done' : 'unknown', priorStatus: done ? c.status === 'resolved_created' ? 'resolved_created' : 'ok' : 'uncertain', externalId: c.external_id, created: !!c.external_id && c.external_id === c.created_id, ageSeconds: Math.max(0, now - c.updated_at), ...(accountId && !c.account_id ? { legacy: true } : {}), ...(c.evidence_state === 'pending' ? { evidencePending: true } : {}) } : null
 }
 // Where a lead's push stands, read-only (the page's "Check again"): nothing is claimed or sent.
 //   none        nothing is held: a push may be made (never pushed, failed, or resolved as not created)
@@ -482,17 +531,17 @@ export function reclaimPush(db: Database.Database, tenantId: string, destination
 export type PushState = 'none' | 'in_progress' | 'unknown' | 'done'
 // result and reason: what the last finished push did (PushRecord), null when none is recorded; at: when, in seconds.
 export interface PushStanding { state: PushState; externalId: string | null; result: PushRecord['result'] | null; reason: string | null; at: number | null }
-type ClaimRow = { lead_id: string; status: string; external_id: string | null; result: string | null; reason: string | null; claimed_at: number; updated_at: number }
+type ClaimRow = { lead_id: string; status: string; external_id: string | null; result: string | null; reason: string | null; claimed_at: number; updated_at: number; evidence_state: string | null }
 const RESULTS: readonly string[] = ['created', 'updated', 'already', 'failed', 'unknown']
 function standing(c: ClaimRow | undefined, now: number): PushStanding {
   if (!c) return { state: 'none', externalId: null, result: null, reason: null, at: null }
   const result = RESULTS.includes(c.result ?? '') ? c.result as PushRecord['result'] : null
   if (c.status === 'failed' || c.status === 'resolved_not_created') return { state: 'none', externalId: null, result: c.status === 'failed' ? 'failed' : null, reason: c.status === 'failed' ? c.reason : null, at: c.updated_at }
-  if (c.status === 'ok' || c.status === 'resolved_created') return { state: 'done', externalId: c.external_id, result: result && result !== 'unknown' ? result : c.status === 'ok' ? 'created' : 'already', reason: result === 'failed' ? c.reason : null, at: c.updated_at }
   if (c.status === 'pending' && c.claimed_at > now - STALE_CLAIM_SECONDS) return { state: 'in_progress', externalId: null, result: null, reason: null, at: c.claimed_at }
+  if (c.status === 'ok' || c.status === 'resolved_created' || (c.status === 'pending' && contactConfirmed(c))) return { state: 'done', externalId: c.external_id, result: result && result !== 'unknown' ? result : c.status === 'resolved_created' ? 'already' : 'created', reason: c.reason, at: c.updated_at }
   return { state: 'unknown', externalId: null, result: 'unknown', reason: c.status === 'uncertain' ? c.reason : null, at: c.updated_at }
 }
-const CLAIM_COLUMNS = 'lead_id, status, external_id, result, reason, claimed_at, updated_at'
+const CLAIM_COLUMNS = 'lead_id, status, external_id, result, reason, claimed_at, updated_at, evidence_state'
 export function claimState(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS()): PushStanding {
   return standing(db.prepare(`SELECT ${CLAIM_COLUMNS} FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?`).get(tenantId, destination, leadId) as ClaimRow | undefined, now)
 }
@@ -512,14 +561,18 @@ export function standingText(provider: CrmProvider, s: PushStanding): string {
   if (s.state === 'unknown') return `Result unknown, check your CRM.${s.reason ? ` ${s.reason}` : ''}`
   // the record is there, and the last push of it changed nothing: say both
   if (s.state === 'done' && s.result === 'failed') return `In ${crm}${rec}.${s.reason ? ` ${s.reason}` : ' The last push did not update it.'}`
-  if (s.state === 'done') return s.result === 'updated' ? `Updated in ${crm}${rec}` : s.result === 'already' ? `Already in ${crm}${rec}` : `Created in ${crm}${rec}`
+  if (s.state === 'done') {
+    const result = s.result === 'updated' ? 'Updated' : s.result === 'already' ? 'Already' : 'Created'
+    return `${result} in ${crm}${rec}${s.reason ? `. ${s.reason}` : ''}`
+  }
   return s.result === 'failed' ? `Not pushed${s.reason ? `: ${s.reason}` : '.'}` : ''
 }
 // The user checked the CRM after an unknown outcome. Only an unknown claim (uncertain, or pending past the stale
 // limit) can be resolved, atomically: a second resolve, or one racing a fresh push, changes nothing.
-export function resolveClaim(db: Database.Database, tenantId: string, destination: string, leadId: string, created: boolean, now = nowS()): boolean {
-  // an id the CRM named but never confirmed is dropped: the person vouched for the lead being there, not for that id
+export function resolveClaim(db: Database.Database, tenantId: string, destination: string, leadId: string, created: boolean, now = nowS(), accountId: string | null = null): boolean {
+  // An unconfirmed ID is dropped; the person vouched for the contact being there, not for that ID.
   return db.prepare(`UPDATE crm_push_claims SET status = ?, result = ?, reason = NULL, external_id = NULL, updated_at = ? WHERE tenant_id = ? AND destination = ? AND lead_id = ?
-    AND (status = 'uncertain' OR (status = 'pending' AND claimed_at <= ?))`)
-    .run(created ? 'resolved_created' : 'resolved_not_created', created ? 'already' : null, now, tenantId, destination, leadId, now - STALE_CLAIM_SECONDS).changes === 1
+    AND (account_id IS NULL OR account_id = ?)
+    AND (status = 'uncertain' OR (status = 'pending' AND claimed_at <= ? AND (external_id IS NULL OR evidence_state IS NULL)))`)
+    .run(created ? 'resolved_created' : 'resolved_not_created', created ? 'already' : null, now, tenantId, destination, leadId, accountId, now - STALE_CLAIM_SECONDS).changes === 1
 }

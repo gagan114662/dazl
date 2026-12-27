@@ -73,7 +73,10 @@ for (const provider of ['hubspot', 'pipedrive'] as const) {
       }
       assert.fail(`Unexpected CRM call: ${method} ${pathname}`)
     }
-    const push = (lead: CrmLead, prior: PriorPush) => syncLead({ provider, key: 'dummy' }, lead, prior, transport)
+    let pending = false
+    const push = (lead: CrmLead, prior: PriorPush) => syncLead({ provider, key: 'dummy' }, lead,
+      prior.state === 'none' ? prior : { ...prior, evidencePending: pending }, transport,
+      { checkpoint: (_, state) => { if (state.evidencePending !== undefined) pending = state.evidencePending } })
     const first = await push(initial, { state: 'none' })
     assert.equal(first.result, 'created')
     assert.ok(first.externalId)
@@ -87,11 +90,14 @@ for (const provider of ['hubspot', 'pipedrive'] as const) {
     const edited = { ...contacts.get(first.externalId), ...(hubspot ? { company: 'Reviewed account', firstname: 'Reviewed account' } : { name: 'Reviewed account' }) }
     contacts.set(first.externalId, edited)
     notes.set('99', { contactId: first.externalId, body: '<p>Sales review: keep as entered.</p>' })
+    const appended = '<p>Review at the next account meeting.</p>'
+    note.body += appended
     const sourceChanged = { ...initial, source_url: newer.source_url }
     const second = await push(sourceChanged, prior)
     assert.deepEqual([second.result, second.externalId, contacts.size], ['updated', first.externalId, 1])
     assert.ok(notes.get(noteId)?.body.includes(newer.source_url))
     assert.ok(!notes.get(noteId)?.body.includes(initial.source_url))
+    assert.ok(notes.get(noteId)?.body.endsWith(appended), 'the salesperson’s addition to the same note stays put')
 
     assert.equal((await push(newer, prior)).result, 'updated', 'the signal alone can change')
     assert.ok(notes.get(noteId)?.body.includes(newer.signal))
@@ -104,6 +110,12 @@ for (const provider of ['hubspot', 'pipedrive'] as const) {
     unreadable = true
     await assert.rejects(() => push(initial, prior), { keep: true, externalId: first.externalId })
     assert.deepEqual([contacts.size, notes.size, noteWrites], [1, 2, 3], 'an unreadable note list does not authorize another write')
+
+    unreadable = false
+    const editedEvidence = note.body.replace(newer.signal, 'Sales confirmed a different release')
+    note.body = editedEvidence
+    await assert.rejects(() => push(newer, prior), /was edited in the CRM/)
+    assert.deepEqual([note.body, noteWrites], [editedEvidence, 3], 'an intact label is not proof of the evidence under it')
     console.log(`${provider}: one contact, same ID, one refreshed dazl note, no change to the salesperson’s contact fields or note`)
   })
 }
