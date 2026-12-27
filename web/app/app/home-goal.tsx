@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { WORKSPACE_SWITCHED_KEY } from '@/lib/search-entry'
 import type { WorkspaceGoal } from '@/lib/db/workspace-goal'
 
 type View = { goal: WorkspaceGoal | null; tenantId: string; canEdit: boolean }
@@ -12,46 +13,97 @@ export default function HomeGoal() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
+  const workspace = useRef<string | null>(null)
+  const read = useRef<AbortController | null>(null)
+  const write = useRef<AbortController | null>(null)
   const focusAction = useRef(false)
   const descriptionInput = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => { if (editing) descriptionInput.current?.focus() }, [editing])
 
-  useEffect(() => {
+  const forgetWorkspace = useCallback(() => {
+    workspace.current = null
+    write.current?.abort()
+    write.current = null
+    focusAction.current = false
+    setEditing(false)
+    setBusy(false)
+    setError('')
+    setStatus('')
+    setView(null)
+  }, [])
+
+  const load = useCallback(() => {
+    read.current?.abort()
     const controller = new AbortController()
-    void fetch(endpoint, { signal: controller.signal, cache: 'no-store' })
+    read.current = controller
+    void fetch(endpoint, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]), cache: 'no-store' })
       .then(async response => {
         if (!response.ok) throw new Error('Goal load failed')
         const value: View = await response.json()
-        if (!controller.signal.aborted) setView(value)
+        // A same-workspace check must not replace an in-progress edit or a newer save.
+        if (controller.signal.aborted || value.tenantId === workspace.current) return
+        forgetWorkspace()
+        workspace.current = value.tenantId
+        setView(value)
       })
-      .catch(() => { if (!controller.signal.aborted) setView('failed') })
-    return () => controller.abort()
-  }, [])
+      .catch(() => {
+        if (!controller.signal.aborted) { forgetWorkspace(); setView('failed') }
+      })
+  }, [forgetWorkspace])
+
+  const reloadAfterSwitch = useCallback(() => {
+    forgetWorkspace()
+    load()
+  }, [forgetWorkspace, load])
+
+  useEffect(() => {
+    const switched = (event: StorageEvent) => { if (event.key === WORKSPACE_SWITCHED_KEY) reloadAfterSwitch() }
+    const visible = () => { if (document.visibilityState === 'visible') load() }
+    const restored = (event: PageTransitionEvent) => { if (event.persisted) load() }
+    window.addEventListener('storage', switched)
+    window.addEventListener('pageshow', restored)
+    document.addEventListener('visibilitychange', visible)
+    load()
+    return () => {
+      read.current?.abort()
+      write.current?.abort()
+      window.removeEventListener('storage', switched)
+      window.removeEventListener('pageshow', restored)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [load, reloadAfterSwitch])
 
   async function save(goal: WorkspaceGoal | null) {
-    if (!view || view === 'failed' || busy) return
+    if (!view || view === 'failed' || write.current || view.tenantId !== workspace.current) return
+    const controller = new AbortController()
+    write.current = controller
     const fallback = goal ? 'Could not save your goal. Try again.' : 'Could not clear your goal. Try again.'
     setBusy(true)
     setError('')
     setStatus('')
     try {
       const response = await fetch(endpoint, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
+        method: 'POST', headers: { 'content-type': 'application/json' }, signal: controller.signal,
         body: JSON.stringify({ tenantId: view.tenantId, goal }),
       })
+      if (controller.signal.aborted) return
+      if (response.status === 409) { reloadAfterSwitch(); return }
       if (!response.ok) {
         const failure: { error?: string } = await response.json()
-        setError(response.status === 403 ? 'Your workspace role cannot change the goal.' : failure.error || fallback)
+        if (!controller.signal.aborted) setError(response.status === 403 ? 'Your workspace role cannot change the goal.' : failure.error || fallback)
         return
       }
       const saved: { goal: WorkspaceGoal | null } = await response.json()
+      if (controller.signal.aborted) return
       focusAction.current = true
       setView({ ...view, goal: saved.goal })
       setEditing(false)
       setStatus(saved.goal ? 'Goal saved.' : 'Goal cleared.')
-    } catch { setError(fallback) }
-    finally { setBusy(false) }
+    } catch { if (!controller.signal.aborted) setError(fallback) }
+    finally {
+      if (write.current === controller) { write.current = null; setBusy(false) }
+    }
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
