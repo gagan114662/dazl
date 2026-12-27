@@ -14,7 +14,7 @@ test('#1181 Home batches holds and caps work for 600 unique leads and 3,000 scan
   // The wall-clock numbers #1181 asks for, printed so they can be read in the CI runner's log (not asserted: shared workers).
   for (const line of result.stdout.split('\n')) {
     if (/\dms \d+ statements/.test(line)) console.log('1181 timing', line.replace(/^# /, ''))
-    if (line.startsWith('# Home Ready after ')) console.log(line.slice(2))
+    if (line.startsWith('# Home website and review: ')) console.log(line.slice(2))
   }
   assert.match(result.stdout, /# pass 8/)
   assert.match(result.stdout, /# fail 0/)
