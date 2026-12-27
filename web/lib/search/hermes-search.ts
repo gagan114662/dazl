@@ -395,6 +395,11 @@ async function analyze(...question: Parameters<typeof askGateway>): ReturnType<t
     else { questionsOut--; nextTeamQuestion() }
   }
 }
+function refusedBeforeConnecting(error: unknown): boolean {
+  const cause = error instanceof TypeError ? error.cause as { code?: string; syscall?: string } | undefined : undefined
+  return cause?.code === 'ECONNREFUSED' && cause.syscall === 'connect'
+}
+
 async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false, note }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal; note?: StepNote } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
@@ -485,14 +490,22 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       requestSignal.throwIfAborted()
       dispatched = true
       try {
-        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:handover?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+        response = await fetch(url, { method: 'POST', redirect: 'error', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:handover?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       } catch (error) {
-        // A restart may retry a subscription question with its own hold (#2124). Only the Codex-only route can release the
-        // previous hold without a receipt; a mixed route cannot prove which plan answered. A stalled answer is not retried here.
-        const onPlan = codexOnly || subscription
-        if (!onPlan || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
+        // A refused connection never reached the gateway. A lost reply on a mixed route can follow a paid dispatch,
+        // so leave it to the accounting-uncertain handler and do not ask again. Codex-only is free of incremental charges.
+        if (refusedBeforeConnecting(error)) dispatched = false
+        if (subscription && dispatched && connectionLost(error, signal)) {
+          // Record the lost receipt before returning. A worker hand-back must see the unresolved hold too.
+          uncertainRuns.add(usage)
+          settled = true
+          await hold?.uncertainDurable()
+          throw new Error('accounting_uncertain', { cause: error })
+        }
+        const safeToRetry = codexOnly || (subscription && !dispatched)
+        if (!safeToRetry || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
         lost++
-        await hold?.settle(codexOnly ? 0 : null)
+        await hold?.settle(0)
         release()
         console.warn(JSON.stringify({ type: 'buyer_gateway_restarted', stage: responseKind, retry: true }))
         dispatched = false

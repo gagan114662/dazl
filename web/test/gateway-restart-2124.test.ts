@@ -2,24 +2,27 @@
 // refused connection ended the step and the search. A restarted gateway is waited for and the step asked again.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CONTRACT, GATEWAY, gatewayEnv, scanOf, withEnv, world, type Scan, type WorldOptions } from './helpers/search-budget-world.ts'
+import { CONTRACT, GATEWAY, gatewayEnv, scanOf, withEnv, world, type Scan } from './helpers/search-budget-world.ts'
+import { sqliteDb } from '../lib/db/client.ts'
+import { withChatgptTest } from '../lib/llm/chatgpt-test.ts'
+import { runWithScanSpend, scanCapConfig } from '../lib/scan/spend-cap.ts'
 import { publicDns } from './helpers/public-dns.ts'
 
 publicDns()
 
 gatewayEnv()
-const { runJob } = await import('../lib/scan/runner.ts')
+const { claimKeyedJob, requeueInFlightForShutdown, runJob, trackInFlight } = await import('../lib/scan/runner.ts')
 
 // What Node's fetch throws when nothing listens on the port.
-const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8901'), { code: 'ECONNREFUSED' }) })
+const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8901'), { code: 'ECONNREFUSED', syscall: 'connect' }) })
 
 // The gateway dies while the question of `victim` is open, and answers /health again after `healthMisses` more refused probes
 // (Infinity: it never returns). The mixed route can answer on either subscription.
-async function run(victim: string, healthMisses: number, handover = false, opts: Partial<WorldOptions> = {}) {
+async function run(victim: string, healthMisses: number, handover = false, reset?: 'finish' | 'shutdown') {
   const previous = globalThis.fetch
   let down = false, misses = 0, killed = 0
-  const w = world({ companies: 4, ...opts, onModel: call => {
-    if (call.kind === 'buyer_research_turn' && call.company === victim && !down && killed === 0) { killed++; down = true; throw refused() }
+  const w = world({ companies: 4, onModel: call => {
+    if (call.kind === 'buyer_research_turn' && call.company === victim && !down && killed === 0) { killed++; down = true; throw reset ? Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) }) : refused() }
   } })
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -30,6 +33,7 @@ async function run(victim: string, healthMisses: number, handover = false, opts:
     }
     if (String(input) !== GATEWAY) return w.fetch(input, init)
     if (down) throw refused()
+    assert.equal(init?.redirect, 'error', 'a non-dispatch result applies to one direct request')
     const response = await w.fetch(input, init)
     return response.ok && !handover ? Response.json({ ...await response.json(), model: 'chatgpt-codex' }) : response
   }
@@ -40,6 +44,18 @@ async function run(victim: string, healthMisses: number, handover = false, opts:
       DAZL_GATEWAY_OUTAGE_WAIT_MS: '2000', DAZL_GATEWAY_OUTAGE_POLL_MS: '20',
     }, async () => {
       const scan: Scan = await scanOf(w)
+      if (reset === 'shutdown') {
+        const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
+        const ctx = { db: sqliteDb(scan.db), jobId: scan.id, tenantId: scan.job.user_id, attempt: scan.job.attempts, cap: scanCapConfig({}), accountLimits: null }
+        const untrack = trackInFlight(scan.job)
+        try {
+          const first = await withChatgptTest(ctx.tenantId, () => runWithScanSpend(ctx, () =>
+            runHermesDiscovery({ query: 'bakery Oakville', offer: 'Office bakery catering' }, { apiKey: 'fixture-only', maxUsd: 1, readPage: w.readPage })))
+          assert.equal(first.failure?.message, 'accounting_uncertain')
+          const handedBack = requeueInFlightForShutdown(scan.db)
+          return { result: null, scan, w, killed, handedBack }
+        } finally { untrack() }
+      }
       const result = await runJob(scan.db, scan.job, scan.deps)
       return { result, scan, w, killed }
     })
@@ -58,7 +74,7 @@ test('a gateway killed while a company is being researched is waited for, and th
   assert.ok(rows.every(c => c.status === 'settled'))
 })
 
-test('#2726: a restarted mixed-plan gateway retries with a new hold and keeps the lost hold', async () => {
+test('#2726: a mixed-plan connection refusal may be retried at zero initial charge', async () => {
   const victim = 'Buyer 2 Offices'
   const { result, scan, w, killed } = await run(victim, 3, true)
   assert.equal(killed, 1)
@@ -67,11 +83,33 @@ test('#2726: a restarted mixed-plan gateway retries with a new hold and keeps th
   assert.equal(w.calls.filter(call => call.kind === 'buyer_research_turn' && call.company === victim).length, 2)
   const rows = scan.calls()
   assert.equal(rows.length, w.calls.length)
-  const kept = rows.filter(row => row.status === 'kept')
-  assert.equal(kept.length, 1)
-  assert.equal(kept[0].actual_usd, null)
-  assert.ok(kept[0].reserve_usd > 0)
-  assert.ok(rows.filter(row => row.status !== 'kept').every(row => row.status === 'settled' && row.actual_usd === 0))
+  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
+})
+
+test('#2726 a mixed-plan reset after dispatch leaves the charge unknown and stops paid work', async () => {
+  const victim = 'Buyer 2 Offices'
+  const { scan, w, killed } = await run(victim, 0, true, 'finish')
+  try {
+    assert.equal(killed, 1)
+    const first = w.calls.findIndex(call => call.kind === 'buyer_research_turn' && call.company === victim)
+    assert.equal(first, w.calls.length - 1, 'the lost call must be the last dispatch')
+    assert.equal(scan.row().error, 'accounting_uncertain')
+    const unresolved = scan.calls().filter(row => row.status === 'reserved')
+    assert.equal(unresolved.length, 1)
+    assert.equal(unresolved[0].reason, 'maybe_billed')
+    assert.equal(unresolved[0].actual_usd, null)
+    assert.ok(unresolved[0].reserve_usd > 0)
+  } finally { scan.db.close() }
+})
+
+test('#2726 a worker cannot hand back a scan after a mixed-plan reset left a charge unknown', async () => {
+  const { scan, killed, handedBack } = await run('Buyer 2 Offices', 0, true, 'shutdown')
+  try {
+    assert.equal(killed, 1)
+    assert.equal(handedBack, 0)
+    assert.equal(scan.row().error, 'accounting_uncertain')
+    assert.equal(claimKeyedJob(scan.db, scan.id), null)
+  } finally { scan.db.close() }
 })
 
 test('a gateway that stays down past the allowance ends the research as before: the companies already checked are kept, the rest are not claimed', async () => {

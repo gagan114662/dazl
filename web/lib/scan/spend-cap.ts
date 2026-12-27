@@ -360,7 +360,7 @@ export interface SpendHold {
   settle(actualUsd: number | null, subscription?: { estimateUsd: number; discovery?: true }): Promise<void>
   // The request may have been billed and its outcome is unknown: the row stays 'reserved' and this attempt makes no further paid request.
   uncertain(): void
-  // #1157: uncertain(), plus a durable mark on a FREE row (awaited). The TinyFish paths use it; see the implementation.
+  // #1157: mark uncertainty durably when shutdown would otherwise release a free hold or keep an abandoned model hold.
   uncertainDurable(): Promise<void>
   // Close dispatch before awaiting settlement so no new call can start during the write. The scan ends with its refusal status;
   // a BYOK enrichment refusal may instead stop only that vendor (see VENDOR_SCOPED_REJECTION).
@@ -488,7 +488,8 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
     uncertain() { done = true; uncertainAttempts.add(ctx) },
     async uncertainDurable() {
       done = true; uncertainAttempts.add(ctx)
-      if (usd !== 0) return // a priced row is never a candidate for the free settle: nothing to mark
+      // The shutdown sweep also converts unmarked model reservations to kept rows and can then requeue the job.
+      if (usd !== 0 && kind !== 'llm.anthropic') return
       // If the write fails the attempt is still closed in this process (uncertainAttempts): the mark only matters once the process is gone.
       try { await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId]) }
       catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
