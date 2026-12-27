@@ -19,6 +19,14 @@ test('#2552 leaves seller descriptions and websites on the suggestion path', () 
   assert.equal(typedFirstSearch('studio.example'), null)
 })
 
+test('#2552 sends benefit-led descriptions of the seller’s own offering to suggestions', () => {
+  for (const description of [
+    'Find the right hire faster with our ATS',
+    'Look for wasted spend using my bookkeeping dashboard',
+    'Find delivery bottlenecks through our route-planning reports',
+  ]) assert.equal(typedFirstSearch(description), null, description)
+})
+
 test('#2552 asks for one audience rather than choosing between competing instructions', () => {
   const ambiguous = typedFirstSearch('We sell appointment scheduling software; find dental clinics in Oakville and look for dental suppliers in Burlington')
   assert.ok(ambiguous && 'error' in ambiguous)
@@ -29,7 +37,12 @@ test('#2552 asks what the seller offers before reviewing a buyer-only request', 
   for (const request of [
     'Find dental clinics in Oakville',
     'Look for independent pharmacies',
+    'Find dental clinics with online booking',
+    'Look for employers using an ATS',
+    'Find our customers with overdue invoices',
+    'Find companies using our billing software; find their finance teams',
     'I want to find dental clinics in Oakville',
+    'Can you find clinics using our scheduling software?',
     'Could you please reach operations managers at independent pharmacies?',
   ]) {
     const buyerOnly = typedFirstSearch(request)

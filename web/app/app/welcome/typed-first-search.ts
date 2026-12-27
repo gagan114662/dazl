@@ -6,13 +6,18 @@ const pivot = /(?:\s*[,;—]\s*(?:(?:(?:I|we)\s+)?(?:want|need|would like)\s+to\
 const bareLookup = /^(?:find|look for)\b/i
 // “Reach” also describes what an offer does, so without a request cue it stays on the suggestion path.
 const addressedLookup = /^(?:(?:(?:i|we)\s+)?(?:want|need|would like)\s+to\s+|(?:please|help me|can you|could you)\s+)+(?:find|look for|reach)\b/i
+// A means the speaker owns can make a bare lookup verb the benefit of an offer. An unowned modifier can just describe the buyer.
+const ownedMeans = /\s+(?:with|using|through|via)\s+(?:my|our)\s+[\p{L}\p{N}]/iu
 const anotherRequest = /\s+and\s+(?:find|look for|reach)(?=\s|[.!?]?$)/i
 const sellerWords = /^(?:(?:i|we)\s+(?:sell|offer|provide)|(?:i|we)\s+help)\b/i
 
 export function typedFirstSearch(input: string): { read: WelcomeRead; query: string } | { error: string } | null {
   const sentence = welcomeSearch(input)
-  if (bareLookup.test(sentence) || addressedLookup.test(sentence)) return { error: 'Tell dazl what you sell as well as who to find, or enter your website.' }
   const parts = [...sentence.matchAll(pivot)]
+  const startsWithLookup = bareLookup.test(sentence)
+  // Ambiguous language can offer suggestions, but cannot supply the seller side of a typed search.
+  if (startsWithLookup && !parts.length && ownedMeans.test(sentence)) return null
+  if (startsWithLookup || addressedLookup.test(sentence)) return { error: 'Tell dazl what you sell as well as who to find, or enter your website.' }
   if (!parts.length) return null
   const split = parts[0]
   const sells = sentence.slice(0, split.index).trim()
