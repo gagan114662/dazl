@@ -86,7 +86,7 @@ async function SettingsBody() {
             <LinkedInExtensionPanel />
             <div id="social" className="scroll-mt-6"><AdvancedPanel /></div>
             {user && <ConnectionsPanel tenantId={user.tenantId} canReconnect={canConfigure} />}
-            <div id="crm" className="scroll-mt-6"><CrmPanel canReconnect={canConfigure} /></div>
+            <div id="crm" className="scroll-mt-6"><CrmPanel key={user?.tenantId} canReconnect={canConfigure} /></div>
             <div id="calendar" className="scroll-mt-6"><CalcomPanel /></div>
             <div id="enrichment" className="scroll-mt-6"><EnrichmentPanel /></div>
           </div>

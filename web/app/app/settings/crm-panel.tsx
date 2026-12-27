@@ -1,6 +1,7 @@
 'use client'
 import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { HubSpotInventory } from '@/lib/crm/hubspot-inventory'
 import { panelError } from './panel-error'
 
 type CrmConnection = { configured: boolean; provider: string | null }
@@ -10,6 +11,54 @@ async function readCrm(): Promise<CrmConnection | 'unreadable' | null> {
   const body = await response?.json().catch(() => null)
   if (response?.status === 503 && body?.code === 'crm_credential_unreadable') return 'unreadable'
   return response?.ok && body ? body as CrmConnection : null
+}
+
+const inventoryRows = [['contacts', 'Contacts'], ['companies', 'Companies'], ['deals', 'Deals'], ['owners', 'Owners']] as const
+
+function HubSpotCounts() {
+  const [result, setResult] = useState<HubSpotInventory | null>(null)
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function readCounts() {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setPending(true)
+    setResult(null)
+    setError('')
+    try {
+      const response = await fetch('/api/crm/inventory', { cache: 'no-store', signal: controller.signal })
+      const body = await response.json()
+      if (controller.signal.aborted) return
+      if (response.ok) setResult(body)
+      else setError(panelError(body.error, 'Could not read the HubSpot counts.'))
+    } catch {
+      if (!controller.signal.aborted) setError('Could not read the HubSpot counts.')
+    } finally {
+      if (!controller.signal.aborted) setPending(false)
+    }
+  }
+
+  return (
+    <div aria-busy={pending}>
+      <button type="button" className="btn-ghost min-h-11" disabled={pending} onClick={() => void readCounts()}>
+        {pending ? 'Checking HubSpot counts…' : 'Check HubSpot counts'}
+      </button>
+      {error && <p role="status">{error}</p>}
+      {result && <dl className="grid grid-cols-2 gap-2 mt-2" aria-label="Active records in HubSpot" aria-live="polite">
+        {inventoryRows.map(([key, label]) => {
+          const item = result[key]
+          return <div key={key}><dt>{label}</dt><dd className="font-medium">
+            {item.state === 'counted' ? item.count.toLocaleString() : item.state === 'no_access' ? 'No access'
+              : item.state === 'too_large' ? 'Too many to count here' : 'Could not read'}
+          </dd></div>
+        })}
+      </dl>}
+    </div>
+  )
 }
 
 export default function CrmPanel({ canReconnect }: { canReconnect: boolean }) {
@@ -47,6 +96,7 @@ export default function CrmPanel({ canReconnect }: { canReconnect: boolean }) {
       {unreadable && !canReconnect ? null : cfg !== 'unreadable' && cfg.configured && !reconnecting ? (
         <div className="text-sm space-y-2">
           <div>Connected: <span className="font-medium">{cfg.provider === 'webhook' ? 'Generic webhook' : cfg.provider === 'hubspot' ? 'HubSpot' : 'Pipedrive'}</span></div>
+          {canReconnect && cfg.provider === 'hubspot' && <HubSpotCounts />}
           <div className="flex flex-wrap gap-3">
             {canReconnect && <button type="button" className="btn-ghost min-h-11" onClick={() => {
               if (cfg.provider) setProvider(cfg.provider)
