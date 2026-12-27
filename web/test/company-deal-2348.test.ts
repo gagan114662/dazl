@@ -15,13 +15,30 @@ bothEngines('#2348 saves one deal per company and dates the initial stage and ea
   await savedCompany(db, workspace.tenantId)
   const first = '2026-12-27T14:00:00.000Z'
   const changed = '2026-12-28T15:00:00.000Z'
-  assert.deepEqual(await saveCompanyDeal(db, workspace, domain, form(), () => new Date(first)), { saved: true })
+  assert.deepEqual(await saveCompanyDeal(db, workspace, domain, form(), () => new Date(first)), { saved: true, terms })
   assert.deepEqual(await readCompanyDeal(db, workspace.tenantId, domain), { ...terms, history: [{ stage: 'Discovery', at: first }] })
   await saveCompanyDeal(db, workspace, 'www.' + domain, form({ stage: 'Proposal' }), () => new Date(changed))
   await saveCompanyDeal(db, workspace, domain, form({ amount: '13000', stage: 'Proposal' }), () => new Date('2026-12-29T15:00:00Z'))
   assert.deepEqual(await readCompanyDeal(db, workspace.tenantId, domain), {
     amount: '13000', currency: 'CAD', stage: 'Proposal', expectedClose: '2027-01-29',
     history: [{ stage: 'Discovery', at: first }, { stage: 'Proposal', at: changed }],
+  })
+})
+
+bothEngines('#2348 preserves a newer stage when a stale editor changes only the close date', async ({ db }) => {
+  await savedCompany(db, workspace.tenantId)
+  // Production company-page hold reason at 214cb7b8; only the reason code is reused, not a customer's lead.
+  await db.run("UPDATE leads SET review_reason = 'location_mismatch' WHERE scan_job_id = ?", [workspace.tenantId])
+  const first = '2026-12-27T14:00:00.000Z'
+  const changed = '2026-12-28T15:00:00.000Z'
+  await saveCompanyDeal(db, workspace, domain, form(), () => new Date(first))
+  await saveCompanyDeal(db, workspace, domain, { stage: 'Proposal' }, () => new Date(changed))
+  const expectedClose = '2027-02-05'
+  const saved = await saveCompanyDeal(db, workspace, domain, { expectedClose })
+  const expected = { ...terms, stage: 'Proposal', expectedClose }
+  assert.deepEqual(saved, { saved: true, terms: expected })
+  assert.deepEqual(await readCompanyDeal(db, workspace.tenantId, domain), {
+    ...expected, history: [{ stage: 'Discovery', at: first }, { stage: 'Proposal', at: changed }],
   })
 })
 
