@@ -69,6 +69,8 @@ export const ROUTES: RouteEntry[] = [
   { path: 'health/live', method: 'GET', auth: 'public', note: 'liveness: no tenant data, touches no store' },
   { path: 'health/ready', method: 'GET', auth: 'public', note: 'readiness: check names and timings only, no tenant data' },
   { path: 'health/scheduler', method: 'GET', auth: 'public', note: 'scheduler freshness: run state and tenant counts only, no tenant id, name or error text; TinyFish budget platform totals only (#1082)' },
+  { path: 'home/goal', method: 'GET', auth: 'session', crossTenant: { covered: 'workspace-goal-2341.test.ts' }, role: 'read' },
+  { path: 'home/goal', method: 'POST', auth: 'session', crossTenant: { covered: 'workspace-goal-2341.test.ts' }, role: 'operate' },
   { path: 'home/ready', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'home/results', method: 'GET', auth: 'session', crossTenant: 'session-scope', role: 'read' },
   { path: 'ready', method: 'GET', auth: 'public', note: 'readiness (same as health/ready): check names and timings only, no tenant data' },
@@ -279,6 +281,7 @@ const STAGING_FIXTURE_ROUTES = new Set([
 export const ID_ROUTES: { route: string; undriven?: string }[] = [
   { route: 'POST /api/companies/deal', undriven: 'Company domain and active workspace are tested together in company-deal-2348.test.ts' },
   { route: 'POST /api/companies/renewal', undriven: 'Company domain and active workspace are tested together in company-renewal-2349.test.ts' },
+  { route: 'POST /api/home/goal', undriven: 'Active workspace changes are tested in workspace-goal-2341.test.ts' },
   ...[
     'GET /api/campaigns/[id]', 'POST /api/campaigns/[id]',
     'POST /api/leads/[lead]/confirm', 'DELETE /api/leads/[lead]/confirm', 'POST /api/leads/[lead]/domain-review', 'POST /api/leads/[lead]/enrich-retry',

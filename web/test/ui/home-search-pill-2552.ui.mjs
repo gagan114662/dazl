@@ -378,12 +378,39 @@ try {
   await settings.locator('#app-search-query').fill(query)
   await settings.getByRole('button', { name: 'Start search', exact: true }).click()
   await settings.getByTestId('search-refused').waitFor()
+
+  // #2341: switching in Settings must replace the goal and discard the old workspace's draft without reloading Home.
+  const previousGoal = 'Schedule product demos'
+  const nextGoal = 'Renew customer subscriptions'
+  const saved = await context.request.post(`${server.base}/api/home/goal`, {
+    headers: { origin: server.base }, data: { tenantId: owner, goal: { description: previousGoal, target: 25, dueDate: '2027-03-31' } },
+  })
+  assert.equal(saved.status(), 200)
+  raw.prepare('INSERT INTO workspace_goals (tenant_id, description, target, due_date) VALUES (?, ?, ?, ?)').run(other, nextGoal, 12, '2027-06-30')
+  const goalTabs = await Promise.all([context.newPage(), context.newPage()])
+  const goals = await Promise.all(goalTabs.map(async tab => {
+    await tab.goto(`${server.base}/app`)
+    const goal = tab.getByRole('region', { name: 'Workspace goal' })
+    await goal.getByText(previousGoal, { exact: false }).waitFor()
+    return goal
+  }))
+  const oldDraft = goals[1].getByLabel('Description')
+  await goals[1].getByRole('button', { name: 'Edit goal' }).click()
+  await oldDraft.fill('Schedule more product demos')
+
   await settings.goto(`${server.base}/app/settings#team`)
   const workspace = settings.getByLabel('Workspace', { exact: true })
   await workspace.waitFor()
   const switched = settings.waitForResponse(r => r.url() === server.base + '/api/workspace/switch')
   await workspace.selectOption(other)
   assert.equal((await switched).status(), 200)
+  for (const goal of goals) {
+    await goal.getByText(nextGoal, { exact: false }).waitFor()
+    assert.equal(await goal.getByText(previousGoal, { exact: false }).count(), 0)
+    assert.equal(await goal.getByLabel('Description').count(), 0)
+    assert.match(await goal.innerText(), /Target 12 · Due 2027-06-30/)
+  }
+  await Promise.all(goalTabs.map(tab => tab.close()))
   await retainedProof.waitFor({ state: 'detached' })
   const readProfile = async () => {
     const response = await context.request.get(`${server.base}/api/settings/profile`)
