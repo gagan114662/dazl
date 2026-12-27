@@ -1279,6 +1279,7 @@ export default function LeadsClient() {
                   {/* #2350: a private file of this lead's sourced statements (app/api/leads/[lead]/brief); a rejected lead has none */}
                   {!l.quarantined_at && <p className="text-xs mt-2 flex flex-wrap gap-2 items-center" data-testid="account-brief">
                     <span className="text-[var(--ink-2)]">Account brief, each statement with its source:</span>
+                    <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=print`}>View printable brief</a>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief`}>Download Word</a>
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=csv`}>Download CSV</a>
                   </p>}
