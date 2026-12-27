@@ -34,15 +34,20 @@ async function matched(db: Db, tenant: string, website = domain) {
 bothEngines('#2342 shows a signed inquiry once on the saved website, and withdraws it without touching the company', async ({ db }) => {
   const tenant = 'active'
   await savedCompany(db, tenant)
-  await db.run('UPDATE leads SET company_domain = ?, created_at = ? WHERE id = ?', [`www.${domain}`, now - 60, tenant])
+  await db.run('UPDATE leads SET company_domain = ?, created_at = ? WHERE id = ?', [`www.${domain}`, now, tenant])
   const post = await hook(db, tenant)
   const read = async () => (await matched(db, tenant, `www.${domain}`)).inquiries
 
   const event = inquiry('submitted-demo')
   assert.deepEqual(await post(event), { created: 1 })
   assert.deepEqual(await post(event), { duplicate: 1 })
-  assert.equal((await matched(db, tenant)).company, 'Example Works')
-  assert.deepEqual((await read()).map(row => [fpTypeLabel(row.value), row.source_date, row.source_url]), [['Demo request', '2026-12-27', page]])
+  const shown = await matched(db, tenant)
+  const holder = (await readSavedCompany(db, tenant, domain)).find(lead => lead.source_kind === 'first_party')
+  assert.ok(holder)
+  assert.equal(shown.company, 'Example Works')
+  assert.deepEqual(shown.inquiries.map(row => [fpTypeLabel(row.value), row.source_date, row.source_url, row.lead?.id, row.lead?.jobId]),
+    [['Demo request', '2026-12-27', page, holder.id, holder.jobId]])
+  assert.deepEqual(shown.leads.map(lead => lead.id), [tenant])
   await db.run("UPDATE leads SET company_domain = ? WHERE source_kind = 'first_party'", ['corrected.example'])
   assert.equal((await read()).length, 1)
 
@@ -59,34 +64,36 @@ bothEngines('#2342 does not match free mail, denied consent, or account visits o
   const post = await hook(db, tenant)
   const visit = { id: 'existing-account', type: 'site_visit', occurred_at: '2026-12-27T09:00:00Z', page_url: page, consent: 'granted', account: { domain, basis: 'logged_in_account' } }
   const freeDomains = ['gmail.com', 'fastmail.com']
-  assert.deepEqual(await post(inquiry('declined', sender, 'denied'), visit, ...freeDomains.map(mail => inquiry(mail, `inquiry@${mail}`))), { created: 3, not_consented: 1 })
-  for (const website of [domain, ...freeDomains]) {
-    await db.run('UPDATE leads SET company_domain = ?, created_at = ? WHERE id = ?', [website, now - 60, tenant])
+  assert.deepEqual(await post(inquiry('declined', sender, 'denied'), visit), { created: 1, not_consented: 1 })
+  assert.deepEqual((await matched(db, tenant)).inquiries, [])
+  for (const website of freeDomains) {
+    await db.run('UPDATE leads SET company_domain = ? WHERE id = ?', [website, tenant])
+    assert.deepEqual(await post(inquiry(website, `inquiry@${website}`)), { created: 1 })
     const result = await matched(db, tenant, website)
     assert.equal(result.company, 'Example Works')
     assert.deepEqual(result.inquiries, [])
   }
 })
 
-bothEngines('#2342 requires an independent lead predating receipt in the same workspace', async ({ db }) => {
+bothEngines('#2342 matches only a website known at receipt in the same workspace', async ({ db }) => {
+  const tenant = 'active'
   await savedCompany(db, 'other')
-  await db.run('UPDATE leads SET created_at = ? WHERE id = ?', [now - 60, 'other'])
-  const post = await hook(db, 'active')
-  assert.deepEqual(await post(inquiry('unknown-company')), { created: 1 })
-  assert.deepEqual(await matched(db, 'active'), { company: null, inquiries: [] })
+  await savedCompany(db, tenant)
+  await db.run('UPDATE leads SET company_domain = NULL, created_at = ? WHERE id = ?', [now - 60, tenant])
+  const post = await hook(db, tenant)
+  const visit = { id: 'first-party-account', type: 'site_visit', occurred_at: '2026-12-27T09:00:00Z', page_url: page, consent: 'granted', account: { domain, basis: 'logged_in_account' } }
+  const early = inquiry('unknown-company')
+  assert.deepEqual(await post(visit, early), { created: 2 })
+  assert.deepEqual(await post(inquiry('after-account-visit')), { attached: 1 })
+  assert.equal((await matched(db, tenant)).company, null)
   assert.deepEqual((await matched(db, 'other')).inquiries, [])
 
-  const visit = { id: 'first-party-account', type: 'site_visit', occurred_at: '2026-12-27T09:00:00Z', page_url: page, consent: 'granted', account: { domain, basis: 'logged_in_account' } }
-  assert.deepEqual(await post(visit), { created: 1 })
-  await db.run("UPDATE leads SET created_at = ? WHERE source_kind = 'first_party'", [now - 60])
-  assert.deepEqual(await post(inquiry('after-account-visit')), { attached: 1 })
-  assert.deepEqual(await matched(db, 'active'), { company: null, inquiries: [] })
-
-  await savedCompany(db, 'active')
-  for (const createdAt of [now, now + 60]) {
-    await db.run('UPDATE leads SET created_at = ? WHERE id = ?', [createdAt, 'active'])
-    const result = await matched(db, 'active')
-    assert.equal(result.company, 'Example Works')
-    assert.deepEqual(result.inquiries, [])
-  }
+  await db.run('UPDATE leads SET company_domain = ? WHERE id = ?', [domain, tenant])
+  assert.deepEqual(await post(early), { duplicate: 1 })
+  const later = { ...inquiry('known-company', `another-inquiry@${domain}`), page_url: 'https://seller.test/book' }
+  assert.deepEqual(await post(later), { created: 1 })
+  const result = await matched(db, tenant)
+  assert.equal(result.company, 'Example Works')
+  assert.deepEqual(result.inquiries.map(row => row.source_url), ['https://seller.test/book'])
+  assert.deepEqual(result.leads.map(lead => lead.holdReason).sort(), ['first_party_signal', 'first_party_signal', null])
 })

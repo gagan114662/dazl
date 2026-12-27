@@ -28,12 +28,11 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
     readCompanyRenewal(workspaceDb, tenantId, domain),
   ])
   if (!saved.length && !renewalDate) notFound()
-  const [deal, upcoming, { company, inquiries }] = await Promise.all([
+  const [deal, upcoming, { company, inquiries, leads }] = await Promise.all([
     saved.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
     listUpcomingRenewals(workspaceDb, tenantId),
     readCompanyInquiries(workspaceDb, tenantId, domain, saved),
   ])
-  const leads = company ? saved.filter(lead => !lead.isInquiry) : saved
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
@@ -47,7 +46,8 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
             {inquiries.map(inquiry => {
               const source = publicSourceUrl(inquiry.source_url)
               return <li key={inquiry.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-3 text-sm">
-                <span className="font-medium">{fpTypeLabel(inquiry.value)}</span>
+                {inquiry.lead ? <Link className="font-medium underline" href={leadHref(inquiry.lead)}>{fpTypeLabel(inquiry.value)}</Link>
+                  : <span className="font-medium">{fpTypeLabel(inquiry.value)}</span>}
                 <time dateTime={inquiry.source_date}>{inquiry.source_date}</time>
                 {source && <a className="underline" href={source} target="_blank" rel="noopener noreferrer nofollow">Source page</a>}
               </li>
@@ -105,7 +105,11 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
   )
 }
 
-function CompanyLeadList({ title, leads }: { title: string; leads: Awaited<ReturnType<typeof readSavedCompany>> }) {
+function leadHref({ id, jobId }: { id: string; jobId: string }) {
+  return '/app/leads?job_id=' + encodeURIComponent(jobId) + '&lead=' + encodeURIComponent(id)
+}
+
+function CompanyLeadList({ title, leads }: { title: string; leads: readonly Awaited<ReturnType<typeof readSavedCompany>>[number][] }) {
   if (!leads.length) return null
   return (
     <>
@@ -115,7 +119,7 @@ function CompanyLeadList({ title, leads }: { title: string; leads: Awaited<Retur
           const personSource = publicSourceUrl(lead.person?.source ?? null)
           return (
             <li key={lead.id} className="space-y-2 p-4">
-              <Link className="break-words font-medium underline" href={'/app/leads?job_id=' + encodeURIComponent(lead.jobId) + '&lead=' + encodeURIComponent(lead.id)}>
+              <Link className="break-words font-medium underline" href={leadHref(lead)}>
                 {plainResearchText(lead.signal) ?? 'Open lead'}
               </Link>
               {lead.holdNote && <p className="text-sm text-[var(--ink-2)]">{lead.holdNote}</p>}

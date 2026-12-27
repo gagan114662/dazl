@@ -381,7 +381,7 @@ CREATE TABLE lead_enrichments (
       confidence  INTEGER,
       source_url  TEXT NOT NULL CHECK (length(source_url) <= 500 AND source_url LIKE 'http%'),
       source_date TEXT NOT NULL CHECK (length(source_date) = 10),
-      retrieved_at INTEGER NOT NULL, insert_seq INTEGER, inquiry_sender_domain TEXT,
+      retrieved_at INTEGER NOT NULL, insert_seq INTEGER, inquiry_company_domain TEXT,
       UNIQUE (lead_id, connector, kind, value)
     );
 
