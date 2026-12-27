@@ -35,7 +35,8 @@ export function playAllowance(usage: PlayUsage, dailyWatch: boolean): string {
   const trial = usage.scheduled_trial!
   if (trial.state === 'exhausted') return `The free trial allowance is used up. This play cannot run on it.`
   if (trial.state === 'unavailable') return `The free trial allowance is currently unavailable for this play.`
-  return `This play is currently eligible to use the free trial allowance. Eligibility is checked again when it runs. Included Pro searches apply to manual searches.${daily}`
+  const cap = trial.cap === null ? '' : ` (up to ${trial.cap} trial ${trial.cap === 1 ? 'search' : 'searches'} in total)`
+  return `This play is currently eligible to use the free trial allowance${cap}. Eligibility is checked again when it runs. Included Pro searches apply to manual searches.${daily}`
 }
 
 export function playConfirmation(query: string, next: string, allowance: string, action: 'Resume' | 'Save'): string {

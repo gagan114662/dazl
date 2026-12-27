@@ -9,12 +9,14 @@ test('#2345 previews the scheduled route and free trial rather than manual Pro f
   assert.match(playAllowance({ ...usage, scheduled_model: 'provider' }, false), /connected provider/)
   const keyless = { ...usage, has_key: false }
   assert.match(playAllowance(keyless, false), /pauses without one/)
+  const passwordTrial = { ...keyless, scheduled_trial: { cap: 1, state: 'eligible' as const } }
+  assert.match(playAllowance(passwordTrial, true), /free trial allowance \(up to 1 trial search in total\)\. Eligibility is checked again/)
+  assert.equal(playAllowance({ ...passwordTrial, scheduled_trial: { cap: 1, state: 'exhausted' } }, true), 'The free trial allowance is used up. This play cannot run on it.')
   // An eligible trial can have used attempts already. The monthly scan count cannot tell us how many remain.
   const eligibleTrial = { ...keyless, scans_used: 49, scheduled_trial: { cap: 3, state: 'eligible' as const } }
   const trialCopy = playAllowance(eligibleTrial, true)
-  assert.match(trialCopy, /currently eligible to use the free trial allowance/)
-  assert.doesNotMatch(trialCopy, /3 trial searches|workspace searches left/)
-  assert.match(playAllowance({ ...keyless, scheduled_trial: { cap: 3, state: 'exhausted' } }, true), /used up/)
+  assert.match(trialCopy, /currently eligible to use the free trial allowance \(up to 3 trial searches in total\)/)
+  assert.doesNotMatch(trialCopy, /searches left/)
 })
 
 test('#2345 shows the remaining monthly allowance, including an exhausted quota', () => {
