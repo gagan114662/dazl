@@ -4,7 +4,8 @@
 // A push failure is reported to the caller, never swallowed silently.
 import { createHash, randomBytes } from 'node:crypto'
 import type Database from 'better-sqlite3'
-import { getEnabledCredential, saveCredential, deleteCredential, audit } from '../connectors/store.ts'
+import type { Db } from '../db/client.ts'
+import { getEnabledCredential, readEnabledCredential, saveCredential, deleteCredential, audit } from '../connectors/store.ts'
 import { fetchPublicHtml, defaultLookup, type Lookup } from '../net/public-fetch.ts'
 
 export type CrmProvider = 'hubspot' | 'pipedrive' | 'webhook'
@@ -17,10 +18,22 @@ const CONNECTOR = 'crm'
 const TIMEOUT = 10_000
 
 export function saveCrmConfig(db: Database.Database, tenantId: string, cfg: CrmConfig, master?: Buffer): void {
-  saveCredential(db, tenantId, CONNECTOR, JSON.stringify(cfg), master)
+  db.transaction(() => {
+    saveCredential(db, tenantId, CONNECTOR, JSON.stringify(cfg), master)
+    // For CRM this timestamp marks the current credential, including an in-place reconnect.
+    db.prepare('UPDATE tenant_connectors SET created_at = ? WHERE tenant_id = ? AND connector = ?')
+      .run(Math.floor(Date.now() / 1000), tenantId, CONNECTOR)
+  })()
 }
 export function getCrmConfig(db: Database.Database, tenantId: string, master?: Buffer): CrmConfig | null {
-  const raw = getEnabledCredential(db, tenantId, CONNECTOR, master)
+  return parseCrmConfig(getEnabledCredential(db, tenantId, CONNECTOR, master))
+}
+
+export async function readCrmProvider(db: Db, tenantId: string): Promise<CrmProvider | null> {
+  return parseCrmConfig(await readEnabledCredential(db, tenantId, CONNECTOR))?.provider ?? null
+}
+
+function parseCrmConfig(raw: string | null): CrmConfig | null {
   if (!raw) return null
   try {
     const c = JSON.parse(raw) as CrmConfig

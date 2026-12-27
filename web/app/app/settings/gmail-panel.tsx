@@ -1,4 +1,5 @@
 'use client'
+import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import Caveat from '@/app/app/caveat'
 import { GMAIL_EXPLAINER_PATH } from '@/lib/auth-google-explainer'
@@ -10,6 +11,7 @@ type SenderProblem = { field?: SenderField; message: string }
 interface State { reply_reading_on: boolean; autopilot_available?: boolean; google_app_verified?: boolean; gmail: { email: string; status: string; read_granted: boolean } | null; sender: { sender_name: string; postal_address: string; booking_url?: string | null } | null; daily_cap: number; sent_24h: number; sent_today?: number }
 
 export default function GmailPanel() {
+  const router = useRouter()
   const [s, setS] = useState<State | null>(null)
   // An empty edit is deliberate. Background Gmail and reply updates only replace untouched fields.
   const [edits, setEdits] = useState<Partial<Record<SenderField, string>>>({})
@@ -112,6 +114,7 @@ export default function GmailPanel() {
     setJustConnected(false)
     if (response?.ok) {
       setGmailMsg('Gmail disconnected.')
+      router.refresh()
       window.dispatchEvent(new Event('reply-reading-updated'))
     } else {
       setGmailMsg('Could not disconnect Gmail. Please try again.')
