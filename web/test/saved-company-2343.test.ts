@@ -85,13 +85,15 @@ test('#2343 distinguishes an undated Discovery result from a qualified profile f
   try {
     migrateAllSqlite(raw)
     const db = sqliteDb(raw)
-    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status) VALUES ('broad','active','Seller','-','-','done')")
-    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,icp) VALUES ('window','active','Seller','-','-','done',?)", [JSON.stringify({ window_days: 30 })])
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status) VALUES ('broad','active','Seller','-','-','running')")
     const add = (id: string, job: string) => db.run(
       "INSERT INTO leads (id,scan_job_id,company,company_domain,signal,source_url,source_kind) VALUES (?,?,'Fixture Works','fixture.example','Fixture signal','https://fixture.example/proof','discover')", [id, job])
     await add('undated', 'broad')
     await add('qualified', 'broad')
+    await db.run("UPDATE scan_jobs SET status='done' WHERE id='broad'")
+    await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,icp) VALUES ('window','active','Seller','-','-','running',?)", [JSON.stringify({ window_days: 30 })])
     await add('explicit-window', 'window')
+    await db.run("UPDATE scan_jobs SET status='done' WHERE id='window'")
     const qualify = (id: string, tenant: string) => db.run(
       "INSERT INTO lead_enrichments (id,lead_id,tenant_id,connector,kind,value,source_url,source_date,retrieved_at) VALUES (?,?,?,'discover','qualification','MATCH 86/100: Fixture profile','https://fixture.example/proof',?,1)", [id + ':' + tenant, id, tenant, '2026-12-26'])
     await qualify('undated', 'other')
