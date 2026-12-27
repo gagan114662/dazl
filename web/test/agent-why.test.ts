@@ -82,6 +82,14 @@ test('#2732 review: npm log footers do not collapse different missing scripts', 
   assert.deepEqual(repeatedMistakes([release, npm('DAZL-2', 'test:smoke:release-checks')], NOW).map(m => m.tasks), [2])
 })
 
+test('#2732 review: generic command failures preserve the specific diagnostic', () => {
+  const diagnostic = (task: string, module: string, exit = '') =>
+    failed(task, 'tool Bash', `${exit}Error: command failed\nerror TS2307: Cannot find module '${module}'\nError: command failed`, 5)
+  const first = diagnostic('DAZL-1', 'fixture-alpha', 'Exit code 2\n')
+  assert.deepEqual(repeatedMistakes([first, diagnostic('DAZL-2', 'fixture-beta')], NOW), [])
+  assert.deepEqual(repeatedMistakes([first, diagnostic('DAZL-2', 'fixture-alpha')], NOW).map(m => m.tasks), [2])
+})
+
 test('#2732 prep review: a shared Python traceback frame does not merge different exceptions', () => {
   const urllib = (task: string, reason: string) => failed(task, 'tool Bash', `Exit code 1\nTraceback (most recent call last):\n  File "/usr/lib/python3.12/urllib/request.py", line 1347, in do_open\n    raise URLError(err)\nurllib.error.URLError: <urlopen error ${reason}>`, 5)
   const refused = urllib('DAZL-1', '[Errno 111] Connection refused')

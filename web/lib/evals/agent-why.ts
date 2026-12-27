@@ -75,11 +75,15 @@ const STOPPED = /^(?:Exit code \d+\n)?(?:The user doesn't want to proceed|PreToo
 // Group by the diagnostic, not a shell status, shared stack frame, or log footer. The normalized text is never printed.
 const SAYS_ERROR = /error|cannot|can't|not found|no such|denied|refused|failed|unknown|invalid/i
 const NPM_BOILERPLATE = /^npm (?:error|ERR!)(?:\s*$|\s+(?:Did you mean|To see a list of scripts|npm run\b|A complete log\b))/i
+const COMMAND_WRAPPER = /^(?:Error:\s*)?Command failed\.?$/i
 const PYTHON_EXCEPTION = /^(?:[\w.]+\.)?\w*(?:Error|Exception|Warning|Interrupt|Exit)(?::|$)/
 const shapeOf = (e: ToolError): string | null => {
   const lines = e.output.split(/\r?\n/).map(line => line.trim())
   const exception = lines.includes('Traceback (most recent call last):') ? lines.findLast(l => PYTHON_EXCEPTION.test(l)) : undefined
-  const said = exception ?? (/^Exit code \d+$/.test(lines[0]) ? lines.slice(1).find(l => SAYS_ERROR.test(l) && !NPM_BOILERPLATE.test(l)) : lines[0])
+  const wrapped = /^Exit code \d+$/.test(lines[0]) || COMMAND_WRAPPER.test(lines[0])
+  const said = exception ?? (wrapped
+    ? lines.slice(1).findLast(l => SAYS_ERROR.test(l) && !NPM_BOILERPLATE.test(l) && !COMMAND_WRAPPER.test(l))
+    : lines[0])
   return said ? `${e.name} ${said.replace(/(\b(?:HTTP|status|code|errno)\W{0,2}\d{1,3}\b)|[0-9a-f]{6,}|\d+|(?:\/[\w.-]+)+/gi, (_, code?: string) => code ?? '#').slice(0, 120)}` : null
 }
 /** A session's calls carry the session's id. They share a trace with the events of the task it worked for, so that names the task: a
