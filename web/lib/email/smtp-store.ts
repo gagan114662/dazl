@@ -96,7 +96,7 @@ function upsertOwnMailbox(db: Db, workspaceId: string, provider: 'smtp' | 'outlo
         smtp_password_encrypted = excluded.smtp_password_encrypted, imap_host = excluded.imap_host,
         imap_port = excluded.imap_port, imap_username = excluded.imap_username,
         imap_password_encrypted = excluded.imap_password_encrypted, ${keep('imap_uidvalidity')}, ${keep('imap_last_uid')}, ${keep('imap_read_at')},
-        imap_state = NULL, imap_state_at = NULL, updated_at = excluded.updated_at
+        imap_state = NULL, imap_state_at = NULL, created_at = excluded.created_at, updated_at = excluded.updated_at
     `, values)
   }, 'serializable')
 }

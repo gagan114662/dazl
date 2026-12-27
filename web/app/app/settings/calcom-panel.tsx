@@ -1,4 +1,5 @@
 'use client'
+import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { reconcileActions, type BookingStatus as Status } from '@/lib/calcom/outcome-rules'
 import { acknowledged, HttpError, postJson, record } from '../request-state'
@@ -14,6 +15,7 @@ const LABEL: Record<Status, string> = {
 }
 
 export default function CalcomPanel() {
+  const router = useRouter()
   const [st, setSt] = useState<{ configured: boolean; can_configure: boolean; secret: string | null; secret_hidden?: boolean; webhook_url: string; bookings: Booking[]; now: number } | null>(null)
   const [msg, setMsg] = useState('')
   const [rotating, setRotating] = useState(false)
@@ -28,6 +30,7 @@ export default function CalcomPanel() {
         record(v) && typeof v.secret === 'string' && v.secret.length > 0 && acknowledged(v))
       setSt(current => current && { ...current, configured: true, secret })
       setMsg('Secret ready - paste it into your Cal.com webhook.')
+      router.refresh()
     } catch (e) {
       const fallback = actionFailure('the webhook secret changed', e)
       setMsg(panelError(e instanceof HttpError && fallback === e.message ? e.message : undefined, fallback))
