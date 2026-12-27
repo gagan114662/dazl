@@ -30,10 +30,44 @@ let read: ((u: string) => Response | Promise<Response>) | null = truthfulRead
 const lookupDown = () => new Response('{}', { status: 503 })
 let lookup: (u: string) => Response = lookupDown
 const isLookup = (u: string) => u.includes('idProperty=email') || u.includes('/persons/search?')
-globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
+const noteCalls: string[] = []
+const notes = new Map<string, { id: string; contact: string; body: string }[]>()
+function evidenceResponse(u: URL, init?: RequestInit): Response | null {
+  const path = u.pathname, method = init?.method ?? 'GET'
+  if (!path.includes('/notes')) return null
+  noteCalls.push(`${method} ${path}`)
+  const hs = u.hostname === 'api.hubapi.com'
+  assert.ok(hs || u.hostname === 'api.pipedrive.com')
+  const auth = hs ? new Headers(init?.headers).get('authorization') : u.searchParams.get('api_token')
+  assert.ok(auth)
+  const account = notes.get(auth) ?? []
+  notes.set(auth, account)
+  const hsNote = (note: typeof account[number]) => ({ id: note.id, properties: { hs_note_body: note.body } })
+  const pdNote = (note: typeof account[number]) => ({ id: Number(note.id), person_id: Number(note.contact), content: note.body })
+  const payload = init?.body ? JSON.parse(String(init.body)) : null
+  if (hs && method === 'POST' && path.endsWith('/batch/read')) {
+    const found = account.filter(note => payload.inputs.some((item: { id: string }) => item.id === note.id))
+    return Response.json({ status: 'COMPLETE', results: found.map(hsNote) })
+  }
+  if (method === 'GET') {
+    const contact = hs ? path.split('/')[5] : u.searchParams.get('person_id')
+    const list = account.filter(note => note.contact === contact)
+    return Response.json(hs ? { results: list.map(note => ({ toObjectId: Number(note.id) })) }
+      : { success: true, data: list.map(pdNote), additional_data: { pagination: { more_items_in_collection: false } } })
+  }
+  assert.equal(method, 'POST', 'these scenarios do not change a note’s evidence')
+  const note = { id: String(account.length + 1), contact: hs ? payload.associations[0].to.id : String(payload.person_id), body: hs ? payload.properties.hs_note_body : payload.content }
+  account.push(note)
+  return Response.json(hs ? hsNote(note) : { success: true, data: pdNote(note) })
+}
+const providerCalls = () => calls.length + reads.length + noteCalls.length
+const providerFetch: typeof fetch = async (u, init) => {
+  const evidence = evidenceResponse(new URL(String(u)), init)
+  if (evidence) return evidence
   if ((init?.method ?? 'GET') === 'GET') { reads.push(String(u)); return isLookup(String(u)) ? lookup(String(u)) : (read ?? answer)(String(u)) }
   calls.push(String(u)); return answer(String(u))
-}) as typeof fetch
+}
+globalThis.fetch = providerFetch
 
 const db = new Database(':memory:'); migrateAllSqlite(db); setScanDb(db)
 for (const [t, provider] of [['A', 'hubspot'], ['B', 'hubspot'], ['C', 'pipedrive']] as const) {
@@ -49,6 +83,18 @@ const post = async (body: unknown) => {
   return { status: r.status, json: await r.json() as Record<string, unknown> }
 }
 const push = (t: string) => post({ action: 'push', lead_id: `lead-${t}` })
+async function overlappingPushes(tenant: string, result: (url: string) => Response) {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  let firstWrite = true
+  answer = async url => {
+    if (firstWrite) { firstWrite = false; entered.resolve(); await release.promise }
+    return result(url)
+  }
+  const first = push(tenant)
+  await Promise.race([entered.promise, first.then(() => assert.fail('the first push never reached the CRM'))])
+  const second = await push(tenant).finally(() => release.resolve())
+  return [await first, second]
+}
 const claimOf = (t: string) => db.prepare('SELECT status, external_id FROM crm_push_claims WHERE tenant_id = ?').all(t)
 const auditOf = (t: string) => (db.prepare('SELECT connector, scan_job_id, lookup, status, results FROM connector_audit WHERE tenant_id = ? ORDER BY created_at, insert_seq').all(t) as { status: string }[])
 const reply = (body: string | null, status = 200) => () => new Response(body, { status })
@@ -160,13 +206,7 @@ test('a create whose read-back does not show the lead is unknown through the rou
 test('two concurrent pushes of one lead send ONE create; the other is refused as in progress', async () => {
   db.prepare("DELETE FROM crm_push_claims").run(); calls.length = 0
   as('A')
-  let release!: () => void
-  const gate = new Promise<void>(r => { release = r })
-  answer = async () => { await gate; return new Response('{}', { status: 200 }) }
-  const both = Promise.all([push('A'), push('A')])
-  await new Promise(r => setTimeout(r, 20))
-  release()
-  const rs = await both
+  const rs = await overlappingPushes('A', () => new Response('{}', { status: 200 }))
   assert.equal(calls.length, 1, 'exactly one create left the handler')
   assert.deepEqual(rs.map(r => [r.status, r.json.outcome]).sort(), [[409, 'in_progress'], [502, 'unknown']])
   assert.deepEqual(claimOf('A'), [{ status: 'uncertain', external_id: null }])
@@ -224,7 +264,8 @@ test('disconnect and reconnect with a new key, same CRM: the unknown push stays 
 })
 
 test('status is read-only: none, in_progress, unknown and done from the durable claim; never sends; tenant-scoped', async () => {
-  db.prepare("DELETE FROM crm_push_claims").run(); calls.length = 0
+  db.prepare("DELETE FROM crm_push_claims").run()
+  const outboundCalls = providerCalls()
   as('A')
   const status = async () => (({ state, external_id, result, text, tracked }) => ({ state, external_id, text: `${result}: ${text}`, tracked }))((await post({ action: 'status', lead_id: 'lead-A' })).json)
   assert.deepEqual(await status(), { state: 'none', external_id: null, text: 'null: ', tracked: true })
@@ -241,9 +282,9 @@ test('status is read-only: none, in_progress, unknown and done from the durable 
   assert.deepEqual(await status(), { state: 'done', external_id: '42', text: 'created: Created in HubSpot (record 42)', tracked: true })
   db.prepare("UPDATE crm_push_claims SET status = 'failed', external_id = NULL WHERE tenant_id = 'A'").run()
   assert.deepEqual(await status(), { state: 'none', external_id: null, text: 'failed: Not pushed.', tracked: true })
-  assert.equal(calls.length, 0, 'status never sends')
   as('B')
   assert.equal((await post({ action: 'status', lead_id: 'lead-A' })).status, 404)
+  assert.equal(providerCalls(), outboundCalls, 'status reads the claim without contacting the CRM')
 })
 
 // Instinct's HOLD on 17ee4c5: a lead the CRM already has (recorded success, or the user found it there) is never created
@@ -295,12 +336,12 @@ test('Pipedrive create counter: one person created however many times the lead i
 })
 
 // ---------- #365, the outbound half: stored record id, lookup before a retry, the result recorded per lead ----------
-const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; lookup = lookupDown; read = truthfulRead }
+const reset = () => { db.prepare('DELETE FROM crm_push_claims').run(); db.prepare('DELETE FROM connector_audit').run(); calls.length = 0; reads.length = 0; notes.clear(); noteCalls.length = 0; lookup = lookupDown; read = truthfulRead }
 test('#2352: unreadable CRM credential is repairable and the status omits credential details', async () => {
   const tenant = 'connection-repair-fixture'
   const stored = db.prepare("UPDATE tenant_connectors SET ciphertext = ? WHERE tenant_id = ? AND connector = 'crm'")
   const get = () => crm.GET(new NextRequest('http://localhost/api/crm'))
-  const outboundCalls = calls.length + reads.length
+  const outboundCalls = providerCalls()
   as(tenant)
   saveCrmConfig(db, tenant, { provider: 'hubspot', key: 'synthetic-before' })
   stored.run('unreadable-fixture-credential', tenant)
@@ -316,7 +357,7 @@ test('#2352: unreadable CRM credential is repairable and the status omits creden
   const repaired = await post({ action: 'save', provider: 'pipedrive', key: 'synthetic-replacement' })
   assert.equal(repaired.status, 200)
   assert.deepEqual(await (await get()).json(), { configured: true, provider: 'pipedrive' })
-  assert.equal(calls.length + reads.length, outboundCalls)
+  assert.equal(providerCalls(), outboundCalls)
 })
 
 const shown = async (ids: string) => ((await (await crm.GET(new NextRequest(`http://localhost/api/crm?leads=${ids}`)))!.json()) as { leads?: Record<string, { state: string; result: string | null; text: string; external_id: string | null; at: number | null; tracked: boolean }> }).leads ?? {}
@@ -360,14 +401,8 @@ test('#365 a second push of a lead dazl created adds what is empty in that recor
     // an email was found since; the contact in HubSpot still has none
     db.prepare("UPDATE leads SET contact = 'pat@synthetic.example' WHERE id = 'lead-A'").run()
     read = () => new Response(JSON.stringify({ id: '1234', properties: { email: null, firstname: 'Pat', lastname: 'Example', company: 'Synthetic Co' }, archived: false }), { status: 200 })
-    let release!: () => void
-    const gate = new Promise<void>(r => { release = r })
     const written: string[] = []
-    answer = async u => { written.push(u); await gate; return new Response(JSON.stringify({ id: '1234' }), { status: 200 }) }
-    const both = Promise.all([push('A'), push('A')])
-    await new Promise(r => setTimeout(r, 20))
-    release()
-    const rs = await both
+    const rs = await overlappingPushes('A', u => { written.push(u); return Response.json({ id: '1234' }) })
     assert.deepEqual(written, ['https://api.hubapi.com/crm/v3/objects/contacts/1234'], 'one PATCH to the stored record, and no create')
     assert.deepEqual(rs.map(r => [r.status, r.json.result ?? r.json.outcome]).sort(), [[200, 'updated'], [409, 'in_progress']])
     assert.deepEqual(claimOf('A'), [{ status: 'ok', external_id: '1234' }])
@@ -394,9 +429,10 @@ test('#365 a lead linked to a contact that was already in the CRM: pushing again
     : new Response(JSON.stringify({ id: '77', properties: { email: 'pat@synthetic.example', firstname: 'Alice', lastname: null, company: null }, archived: false }), { status: 200 })
   let r = await push('A')
   assert.deepEqual([r.status, r.json.result, r.json.external_id], [200, 'already', '77'])
-  calls.length = 0
+  const outboundCalls = providerCalls()
   r = await push('A')
-  assert.deepEqual([r.status, r.json.result, r.json.external_id, calls.length], [200, 'already', '77', 0], 'contact 77 has empty fields and another first name, and is still not written')
+  assert.deepEqual([r.status, r.json.result, r.json.external_id], [200, 'already', '77'])
+  assert.equal(providerCalls() - outboundCalls, 1, 'a contact dazl did not create is read once, without touching fields or notes')
   assert.equal((await shown('lead-A'))['lead-A'].text, 'Already in HubSpot (record 77)')
 })
 
@@ -428,12 +464,12 @@ test('#365 a failed push is recorded with the CRM\'s reason and stays retryable;
 test('#365 the per-lead results are read for the signed-in workspace only, and reading them sends nothing', async () => {
   reset(); as('A'); answer = reply(JSON.stringify({ id: '1234' }), 201)
   await push('A')
-  calls.length = 0; reads.length = 0
+  const outboundCalls = providerCalls()
   assert.deepEqual(Object.keys(await shown('lead-A,lead-B,lead-C,nope')), ['lead-A'])
   as('B')
   assert.deepEqual(await shown('lead-A,lead-B'), {}, "B sees nothing of A's push, even asking for A's lead id")
   assert.equal((await post({ action: 'push', lead_id: 'lead-A' })).status, 404)
-  assert.deepEqual([calls.length, reads.length], [0, 0])
+  assert.equal(providerCalls(), outboundCalls)
   setUser(null as never)
   assert.equal((await crm.GET(new NextRequest('http://localhost/api/crm?leads=lead-A')))!.status, 401)
 })

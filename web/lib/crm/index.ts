@@ -7,12 +7,13 @@ import type Database from 'better-sqlite3'
 import type { Db } from '../db/client.ts'
 import { getEnabledCredential, readEnabledCredential, saveCredential, deleteCredential, audit } from '../connectors/store.ts'
 import { fetchPublicHtml, defaultLookup, type Lookup } from '../net/public-fetch.ts'
+import { syncEvidence } from './evidence.ts'
 
 export type CrmProvider = 'hubspot' | 'pipedrive' | 'webhook'
 // Every CRM a push can target. The product truth record (lib/product-truth.ts) lists exactly these as shipped.
 export const CRM_PROVIDERS: readonly CrmProvider[] = ['hubspot', 'pipedrive', 'webhook']
 export interface CrmConfig { provider: CrmProvider; key?: string; url?: string }
-export interface CrmLead { company: string; name: string; contact: string | null; signal: string; source_url: string; fit?: number | null; intent?: number | null; why?: string | null }
+export interface CrmLead { id?: string; company: string; name: string; contact: string | null; signal: string; source_url: string; fit?: number | null; intent?: number | null; why?: string | null }
 
 const CONNECTOR = 'crm'
 const TIMEOUT = 10_000
@@ -229,11 +230,9 @@ export async function pushLead(cfg: CrmConfig, lead: CrmLead, fetchImpl?: typeof
 // ---------- a push of a lead dazl has pushed before, or whose earlier push has an unknown result (#365) ----------
 // dazl keeps the CRM's own record id for each lead it pushed (crm_push_claims.external_id). A later push never sends a
 // second create while that record may exist:
-//   done     the stored record is read first, and is written only when BOTH hold: this workspace's own push created
-//            it (the claim's created_id, recorded at creation), and the lead has a value for a field that is EMPTY in
-//            the CRM now (an email found since). Then only those empty fields are sent (HubSpot PATCH, Pipedrive PUT,
-//            by id). A value already in the CRM is never replaced: a person may have corrected it. One window stays
-//            open: the record is read, then written, and neither CRM offers a conditional write, so a value a person
+//   done     only a contact this workspace created (the claim's created_id) can be written to. Only contact fields
+//            that were empty at read time are sent by id (for example, an email found since). Source evidence is kept
+//            separately in a note dazl owns. Neither CRM offers a conditional write, so a value a person
 //            types into an empty field in the sub-second gap between the two can be overwritten. A record dazl did
 //            not create (HubSpot named it for a duplicate email, a lookup by email found it, the person said it is
 //            there) is linked and shown as "already there", and never written: two leads can share an address, and a
@@ -257,6 +256,7 @@ interface Native {
   // identity: the record must hold this lead (its email, or company/name without one), for an id nobody confirmed yet
   byId(id: string, identity: boolean): Promise<Look>
   byEmail(email: string): Promise<Look>
+  matchesEmail(rec: Record<string, unknown>, email: string): boolean
   // what the lead has for fields that are empty in this record now; null when there is nothing to add
   fill(rec: Record<string, unknown>): Record<string, unknown> | null
   update(id: string, fields: Record<string, unknown>): Promise<void>
@@ -288,6 +288,7 @@ function hubspot(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
     crm: 'HubSpot', what: 'contact',
     byId: (id, identity) => read(`${base}/${id}?${props}`, id, identity),
     byEmail: email => read(`${base}/${encodeURIComponent(email)}?idProperty=email&${props}`, null, true),
+    matchesEmail: (rec, email) => same(obj(rec.properties)?.email, email),
     fill(rec) {
       const p = obj(rec.properties)
       const add = Object.entries(want).filter(([k, v]) => v !== undefined && empty(p?.[k]))
@@ -330,6 +331,7 @@ function pipedrive(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
       if (!only) return { unsure: ids.length > 1 ? 'Pipedrive shows more than one person with this email' : 'Pipedrive answered the lookup without a person dazl could read' }
       return byId(only, true)
     },
+    matchesEmail: (rec, email) => [rec.primary_email, ...emailsOf(rec).map(e => e.value)].some(value => same(value, email)),
     // a person always has a name, so the name is never written; the email is added only to a person with no address
     fill: d => email && emailsOf(d).length === 0 && empty(d.primary_email) ? { email: [{ value: email, primary: true }] } : null,
     async update(id, fields) {
@@ -346,8 +348,20 @@ function pipedrive(cfg: CrmConfig, lead: CrmLead, f: typeof fetch): Native {
 // Pushes one lead given where its earlier push stands (prior, from the claim): see the block above. The generic webhook
 // has no record to look up or update: it is always a plain pushLead.
 export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, fetchImpl?: typeof fetch, deps: { lookup?: Lookup } = {}): Promise<PushResult> {
-  if (prior.state === 'none' || cfg.provider === 'webhook') return pushLead(cfg, lead, fetchImpl, deps)
-  const n = (cfg.provider === 'hubspot' ? hubspot : pipedrive)(cfg, lead, fetchImpl ?? fetch)
+  if (cfg.provider === 'webhook') return pushLead(cfg, lead, fetchImpl, deps)
+  const f = fetchImpl ?? fetch
+  const create = async () => {
+    const result = await pushLead(cfg, lead, f, deps)
+    if (result.result !== 'created' || !result.externalId) return result
+    try { await syncEvidence(cfg, lead, result.externalId, f, 'new') }
+    catch {
+      // A confirmed contact must remain claimed even when its note cannot be confirmed.
+      return { ...result, message: `${result.message}. The evidence note could not be confirmed. Push again to retry.` }
+    }
+    return result
+  }
+  if (prior.state === 'none') return create()
+  const n = (cfg.provider === 'hubspot' ? hubspot : pipedrive)(cfg, lead, f)
   const email = (lead.contact ?? '').trim()
   const stored = prior.externalId
   if (prior.state === 'unknown') {
@@ -356,7 +370,7 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
     if ('found' in look) return { message: `Already in ${n.crm} (found ${n.what} ${look.found})`, externalId: look.found, result: 'already' }
     if ('unsure' in look) throw new CrmPushError(`The earlier push of this lead has an unknown result, and ${look.unsure}.`, 'unknown', stored)
     if (!look.settled && prior.ageSeconds < SEARCH_SETTLE_SECONDS) throw new CrmPushError(`The earlier push of this lead has an unknown result. ${n.crm} does not show this ${n.what} yet, which can take a couple of minutes after a push: try again then.`, 'unknown', stored)
-    return pushLead(cfg, lead, fetchImpl, deps)
+    return create()
   }
   // done
   const kept = (why: string, id: string | null) => new CrmPushError(why, 'failed', id, true)
@@ -377,13 +391,22 @@ export async function syncLead(cfg: CrmConfig, lead: CrmLead, prior: PriorPush, 
   if ('unsure' in look) throw kept(`Could not check this ${n.what} in ${n.crm} just now, so nothing was changed (${look.unsure}). It is still ${n.what} ${stored}.`, stored)
   if ('absent' in look) throw kept(`Could not check this ${n.what} in ${n.crm} just now, so nothing was changed.`, stored) // not reachable: handled above
   const id = look.found
-  const fields = prior.created && !linked && id === stored ? n.fill(look.rec) : null
-  if (!fields) return { message: `Already in ${n.crm} (${n.what} ${id})`, externalId: id, result: 'already' }
-  try { await n.update(id, fields) } catch (e) {
-    // the record answered by id a moment ago: an update that now says it is gone, or is not answered, changed nothing
-    // dazl can vouch for, and can be sent again safely. Never an unknown create, and the record stays this lead's.
-    throw kept(`${n.crm} did not update ${n.what} ${id}: ${e instanceof CrmPushError && e.outcome === 'failed' && e.message !== 'gone' ? e.message : `${n.crm} did not confirm the change`}. Nothing else was created.`, id)
+  const owned = prior.created && !linked && id === stored
+  const fields = owned ? n.fill(look.rec) : null
+  if (fields) {
+    try { await n.update(id, fields) } catch (e) {
+      // A failed update is not an unknown create: keep the previously verified record ID on the claim.
+      throw kept(`${n.crm} did not update ${n.what} ${id}: ${e instanceof CrmPushError && e.outcome === 'failed' && e.message !== 'gone' ? e.message : `${n.crm} did not confirm the change`}. Nothing else was created.`, id)
+    }
   }
+  let evidenceUpdated = false
+  if (owned) {
+    try { evidenceUpdated = await syncEvidence(cfg, lead, id, f, email && n.matchesEmail(look.rec, email) ? 'matched' : 'unmatched') }
+    catch (e) {
+      throw kept(`The evidence note in ${n.crm} could not be confirmed. ${e instanceof Error ? e.message : 'CRM notes did not answer'}. No new contact was created.`, id)
+    }
+  }
+  if (!fields && !evidenceUpdated) return { message: `Already in ${n.crm} (${n.what} ${id})`, externalId: id, result: 'already' }
   return { message: `${n.what === 'contact' ? 'Contact' : 'Person'} updated in ${n.crm} (${n.what} ${id})`, externalId: id, result: 'updated' }
 }
 
