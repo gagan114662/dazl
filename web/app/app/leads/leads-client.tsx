@@ -20,6 +20,7 @@ import RetrySearch from './retry-search'
 import StopSearch from './stop-search'
 import { interruptedSearch, validProgress } from './search-recovery'
 import LeadFacts from './lead-facts'
+import LeadQuestion from './lead-question'
 import UsefulLead from './useful-lead'
 import { plainResearchText } from './plain-research-text'
 import { WhyNowLine } from './why-now'
@@ -1285,6 +1286,7 @@ export default function LeadsClient() {
                   </p>}
                   <LookalikeReasons fit={l.lookalike_fit} />
                 </section>
+                {!l.quarantined_at && <LeadQuestion key={l.id} leadId={l.id} />}
                 <div className="lead-next">
                   {l.quarantined_at
                     ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} onClick={() => quarantine(l.id, true)}>Undo</button></div>
@@ -1445,6 +1447,7 @@ export default function LeadsClient() {
         <h3>Source evidence</h3>
         <p className="my-2">{plainResearchText(l.signal) ?? 'The event details need checking.'}</p>
         {proof && <a className="btn-ghost mt-3" href={proof} target="_blank" rel="noopener noreferrer nofollow">Open source</a>}
+        {!l.quarantined_at && <LeadQuestion key={l.id} leadId={l.id} />}
       </div>
     </div>
   }
