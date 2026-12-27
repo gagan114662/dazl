@@ -36,7 +36,7 @@ async function open(scan) {
     if (!u.pathname.startsWith('/api/')) return route.fulfill({ status: 204, body: '' })
     calls.push(`${m} ${u.pathname}`)
     if (u.pathname === '/api/scan') return json(route, scan.body, scan.status)
-    if (u.pathname === '/api/settings/profile') return json(route, { sells: 'Booking software for clinics', website: '' })
+    if (u.pathname === '/api/settings/profile') return json(route, { workspace_id: 'smoke-user', sells: 'Booking software for clinics', website: '' })
     if (u.pathname === '/api/auth/email') return json(route, { verified: true, google: false, email: 'pat@example.test' })
     if (u.pathname === '/api/auth/reauth') { if (m === 'POST') state.fresh = true; return json(route, { fresh: state.fresh }) }
     return json(route, {}, 404)
@@ -63,7 +63,6 @@ const posts = (calls, p) => calls.filter(c => c === `POST ${p}`).length
   await page.locator('#trial-reauth-password').fill('a strong password 4')
   await page.locator('#trial-reauth-password').press('Enter')
   await notice.getByRole('link', { name: 'Link Google' }).waitFor({ timeout: 10000 })
-  await page.waitForTimeout(500)
   assert.equal(posts(calls, '/api/auth/reauth'), 1, 'the password was posted once')
   assert.equal(posts(calls, '/api/scan'), 1, 'submitting the password did not start the search again')
   assert.equal(await notice.count(), 1, 'the notice stays')
@@ -80,7 +79,7 @@ const posts = (calls, p) => calls.filter(c => c === `POST ${p}`).length
   assert.equal(await page.locator('form#new-search [data-testid="search-refused"]').count(), 0)
   assert.equal(await refused.getByTestId('plan-interest').count(), 1, 'the plans box follows the sentence')
   await refused.getByRole('button', { name: 'Email me when plans open' }).click()
-  await page.waitForTimeout(500)
+  await refused.getByTestId('plan-interest-failed').waitFor()
   assert.equal(posts(calls, '/api/scan'), 1, 'pressing the plans button did not start the search again')
   await page.close()
 }

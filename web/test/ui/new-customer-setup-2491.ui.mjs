@@ -40,19 +40,19 @@ async function open(path, api = {}) {
     if (url.pathname === '/bundle.js') return route.fulfill({ contentType: 'text/javascript', body: js })
     if (request.method() === 'POST') posts.push({ path: url.pathname, data: request.postDataJSON() })
     const answer = api[`${request.method()} ${url.pathname}`]
-    const { status = 200, body = {} } = typeof answer === 'function' ? answer(request.postDataJSON()) : answer ?? {}
-    return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    const { status = 200, body = {}, headers } = typeof answer === 'function' ? answer(request.postDataJSON()) : answer ?? {}
+    return route.fulfill({ status, headers, json: body })
   })
   await page.goto('http://dazl.test' + path)
   return { page, posts, close: () => context.close() }
 }
 const refusal = { status: 403, body: { error: 'waiting_list' } }
-const profile = { body: { sells: CUT, website: '', skip_kinds: '' } }
-const suggestion = { body: { sells: 'Exterior building care', icp: { summary: 'Owners without their own staff.', who: ['Homeowners in Hamilton, Ontario', 'Property managers in Hamilton, Ontario'], industries: [], sizes: [], where: ['Hamilton, Ontario'], signals: [], exclude: [] } } }
+const profile = { body: { workspace_id: 'setup-workspace', sells: CUT, website: '', skip_kinds: '' } }
+const suggestion = { headers: { 'X-Dazl-Search-Workspace': 'setup-workspace' }, body: { sells: 'Exterior building care', icp: { summary: 'Owners without their own staff.', who: ['Homeowners in Hamilton, Ontario', 'Property managers in Hamilton, Ontario'], industries: [], sizes: [], where: ['Hamilton, Ontario'], signals: [], exclude: [] } } }
 
 const cases = {
   async setup() {
-    const { page, posts, close } = await open('/app/welcome', { 'POST /api/scan/icp-from-url': suggestion, 'GET /api/settings/profile': { body: { sells: '', website: '' } }, 'POST /api/settings/profile': d => ({ body: { ...d, ok: true } }), 'POST /api/scan': refusal })
+    const { page, posts, close } = await open('/app/welcome', { 'POST /api/scan/icp-from-url': suggestion, 'GET /api/settings/profile': { body: { workspace_id: 'setup-workspace', sells: '', website: '' } }, 'POST /api/settings/profile': d => ({ body: { ...d, ok: true } }), 'POST /api/scan': refusal })
     await page.locator('#welcome-site').fill(THREE)
     assert.match(await page.getByTestId('welcome-count').innerText(), new RegExp(`^${THREE.length} / 600$`))
     await page.getByTestId('welcome-next').click()

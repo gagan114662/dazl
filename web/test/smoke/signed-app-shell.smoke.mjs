@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
 import { pickUiPort } from '../helpers/ui-port.mjs'
@@ -18,7 +18,7 @@ const dbPath = path.join(dir, 'app.db')
 const token = randomBytes(32).toString('hex')
 const statusText = 'Opening your workspace…'
 const routes = [
-  ['/app', '<textarea id="app-search-query"'],
+  ['/app', /<textarea\b[^>]*\sid="app-search-query"(?=\s|>)[^>]*>/],
   ['/app/business', '>Loading what dazl knows about your business...</p>'],
   ['/app/plays', '>Loading your plays...</p>'],
 ]
@@ -36,12 +36,13 @@ async function verify(base, route, pageMarker, mode) {
   const reader = r.body.getReader()
   const decoder = new TextDecoder()
   let html = '', firstMs = null, contentMs = null
+  const contentAt = () => typeof pageMarker === 'string' ? html.indexOf(pageMarker) : html.search(pageMarker)
   for (;;) {
     const chunk = await reader.read()
     if (chunk.done) break
     firstMs ??= elapsed()
     html += decoder.decode(chunk.value, { stream: true })
-    if (html.includes(pageMarker)) contentMs ??= elapsed()
+    if (contentAt() !== -1) contentMs ??= elapsed()
   }
   const status = /<div[^>]*\brole="status"[^>]*>\s*<p[^>]*>Opening your workspace…<\/p>/.exec(html)
   console.log(JSON.stringify({ route, mode, status: r.status, headersMs, firstMs, contentMs, totalMs: elapsed(), shellStatus: !!status }))
@@ -49,7 +50,7 @@ async function verify(base, route, pageMarker, mode) {
     assert.equal(r.status, 200)
     assert.ok(status, route + ': initial shell must have an accessible loading status')
     assert.notEqual(contentMs, null, route + ': signed page body must finish streaming')
-    assert.ok(html.indexOf(statusText) < html.indexOf(pageMarker), route + ': loading status must precede page content')
+    assert.ok(html.indexOf(statusText) < contentAt(), route + ': loading status must precede page content')
   } else {
     assert.equal(r.status, 307)
     const location = r.headers.get('location')
@@ -68,7 +69,7 @@ async function testRoute(route, pageMarker) {
     env: {
       PATH: process.env.PATH, DB_PATH: dbPath, SCAN_MAX_CONCURRENT: '0',
       SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NEXT_TELEMETRY_DISABLED: '1',
-      NODE_OPTIONS: '--experimental-strip-types --import ' + path.join(web, 'test/helpers/net-fence.ts'),
+      NODE_OPTIONS: '--experimental-strip-types --import ' + pathToFileURL(path.join(web, 'test/helpers/net-fence.ts')).href,
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   })

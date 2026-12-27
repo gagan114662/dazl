@@ -12,9 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { loadPlaywright, startServer } from '../smoke/harness.mjs'
 
 const MIN = 44
-// A new account's first page is the first-run setup (77016a45: Home sends an account that has saved nothing to /app/welcome),
-// so the new-account case is measured there; /app?known=1 (profile stubbed as a known business) is Home.
-const PAGES = ['/app/welcome', '/app?known=1', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
+// Measure Welcome before saving the returning seller's profile; #2552 has separate Home controls for a failed profile read.
+const PAGES = ['/app/welcome', '/app?known=1', '/app?profile=unavailable', '/app/plays', '/app/leads?job_id=' + 'b'.repeat(24) + '&passive=1', '/app/inbox', '/app/settings', '/sign-in', '/sign-up']
 const VIEWPORT = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2, reducedMotion: 'reduce' }
 
 // Explicit exceptions (the #672 acceptance allows a written list with reasons). Each rule names what it matches.
@@ -109,19 +108,32 @@ let browser
 try {
   browser = await chromium.launch()
   for (const route of PAGES) {
+    const path = route.split('?')[0]
+    const label = path === '/app' ? route : path
+    const startFailures = failures.length
     const c = await browser.newContext(VIEWPORT)
     // Signed in for the app pages only: a signed-in visit to /sign-in or /sign-up may redirect into the app.
     if (route.startsWith('/app')) await c.addCookies([{ name: 'dazl_session', value: srv.token, url: srv.base }])
     await c.route('**/*', r => new URL(r.request().url()).origin === srv.base ? r.continue() : r.abort())
+    if (route === '/app?known=1') {
+      const saved = await c.request.post(srv.base + '/api/settings/profile', {
+        data: { website: 'https://harborledger.example', sells: 'Payment tooling for clinics', business_name: 'Harbor Ledger' },
+      })
+      if (!saved.ok()) throw new Error(`Home fixture profile save failed: ${saved.status()}`)
+    }
     const page = await c.newPage()
     await stubApis(page, route)
+    if (route === '/app?profile=unavailable') {
+      await page.route('**/api/settings/profile', r => r.fulfill({ status: 503, json: { error: 'Unavailable' } }))
+    }
     await page.goto(srv.base + route, { waitUntil: 'networkidle' })
-    if (new URL(page.url()).pathname !== route.split('?')[0]) failures.push(`${route}: redirected to ${page.url()}, so its controls were not measured`)
+    if (route === '/app?known=1') await page.getByRole('link', { name: /Edit what you sell/ }).waitFor()
+    if (route === '/app?profile=unavailable') await page.getByRole('button', { name: 'Try again', exact: true }).waitFor()
+    if (new URL(page.url()).pathname !== path) failures.push(`${label}: redirected to ${page.url()}, so its controls were not measured`)
     // Hydration settled: React has attached (no pending client transitions) and layout is stable across two frames.
     await page.waitForTimeout(800)
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
-    const path = route.split('?')[0]
-    try { await page.locator(MARKERS[path]).first().waitFor({ state: 'visible', timeout: 15000 }) } catch { failures.push(`${path}: page content (${MARKERS[path]}) never rendered, so its own controls were not measured`); await c.close(); continue }
+    try { await page.locator(MARKERS[path]).first().waitFor({ state: 'visible', timeout: 15000 }) } catch { failures.push(`${label}: page content (${MARKERS[path]}) never rendered, so its own controls were not measured`); await c.close(); continue }
     if (path === '/sign-up') {
       // #1782 and #1601: a target can be large enough but still sit below the fold on a fresh visit.
       await page.evaluate(() => document.fonts.ready)
@@ -137,12 +149,12 @@ try {
     const checkAll = async list => {
     for (const t of list) {
       const cover = await page.evaluate(OCCLUDED, t.id)
-      if (cover) failures.push(`${path}: ${t.tag} "${t.name}" is partly covered: ${cover}`)
+      if (cover) failures.push(`${label}: ${t.tag} "${t.name}" is partly covered: ${cover}`)
       if (t.w >= MIN && t.h >= MIN) { checked++; continue }
       if (t.inline) { excepted++; console.log(`     exception INLINE ${path} ${t.tag} "${t.name}" ${t.w}x${t.h} (link inside sentence text)`); continue }
       const named = NAMED.find(n => n.page === path && n.name.test(t.name))
       if (named) { excepted++; console.log(`     exception NAMED ${path} ${t.tag} "${t.name}" ${t.w}x${t.h} (${named.reason})`); continue }
-      failures.push(`${path}: ${t.tag} "${t.name}" is ${t.w}x${t.h}, under ${MIN}x${MIN}`)
+      failures.push(`${label}: ${t.tag} "${t.name}" is ${t.w}x${t.h}, under ${MIN}x${MIN}`)
     }
     }
     const got = [...await page.evaluate(MEASURE)]
@@ -161,10 +173,8 @@ try {
       } catch (e) { failures.push(`${path}: the lead panel could not be measured (${String(e.message).split('\n')[0].slice(0, 120)})`) }
     }
     // The app's nav lives behind the Menu label below md (hidden until the checkbox is on): open it the way a user does, so its
-    // rows are measured too (the closed-menu run missed 36px rows, #672 live review). A new account starts on /app/welcome
-    // (77016a45); /app?known=1 (profile stubbed as a known business) is Home.
-    // The first-run setup is a focused page: signed-in-polish.css hides the app header and nav while [data-onboarding] is on
-    // the page, so there is no Menu to open there. Check it stays hidden rather than skipping the page silently.
+    // rows are measured too (the closed-menu run missed 36px rows, #672 live review).
+    // Welcome hides the app header and nav while [data-onboarding] is on the page.
     if (path === '/app/welcome') {
       if (await page.locator('label[for="navtoggle"]').isVisible()) failures.push(`${path}: the app Menu shows on the first-run setup, which hides the app header`)
     } else if (route.startsWith('/app')) {
@@ -174,8 +184,8 @@ try {
       } catch (e) { failures.push(`${path}: the Menu could not be opened by a click on its visible label, so the nav rows were not measured (${String(e.message).split('\n')[0].slice(0, 160)})`) }
     }
     { const open = await page.evaluate(MEASURE); got.push(...open); await checkAll(open) }
-    console.log(`${failures.some(f => f.startsWith(path + ':')) ? 'FAIL' : 'ok  '} ${path}: ${got.length} control(s), ${checked} >= ${MIN}px, ${excepted} listed exception(s)`)
-    if (got.length === 0) failures.push(`${path}: no controls measured (page did not render?)`)
+    if (got.length === 0) failures.push(`${label}: no controls measured (page did not render?)`)
+    console.log(`${failures.length > startFailures ? 'FAIL' : 'ok  '} ${label}: ${got.length} control(s), ${checked} >= ${MIN}px, ${excepted} listed exception(s)`)
     await c.close()
   }
   // #1771: the open phone menu is the whole page body with ONE scroll. Measured signed in at 390px on a tall and a short phone:
@@ -289,14 +299,12 @@ async function stubApis(page, route) {
   const WATCHES = [{ id: 'e'.repeat(24), query: 'Dental practices in Leeds opening a second location', icp: { summary: 'Independent dental practices', who: ['Practice owner'], where: ['Leeds, UK'], signals: ['opening a second location'] }, active: true, next_run_at: T + 7 * 86400, last_run_at: T, paused_reason: null, last_job_id: JOB, last_status: 'done', new_leads: 3 }]
   const MONITORS = [{ id: 'f'.repeat(24), query: 'Accounting firms in Bristol hiring payroll staff', icp: JSON.stringify({ summary: 'Accounting firms', where: ['Bristol, UK'], signals: ['hiring payroll staff'] }), interval_hours: 24, enabled: 1, paused_reason: null, last_run_at: null, next_run_at: T + 86400, last_new_count: null, run_count: 0, last_job_id: null }]
   const STUBS = {
-    // A returning account: the business is known, so Home shows the journey for a business it knows.
-    '/app': { '/api/settings/profile': { website: 'https://harborledger.example', sells: 'Payment tooling for clinics', business_name: 'Harbor Ledger', buyer: null }, '/api/scan/jobs': { jobs: [] } },
     // #1471: Plays reads GET /api/plays (its repeating plays' rows ride along)
     '/app/plays': { '/api/plays': { plays: [...WATCHES.map(w => ({ key: `watch-${w.id}`, kind: 'watch', id: w.id, query: w.query, runs: [], last_job_id: w.last_job_id, last_run_at: w.last_run_at, last_status: null })), ...MONITORS.map(m => ({ key: `monitor-${m.id}`, kind: 'monitor', id: m.id, query: m.query, runs: [], last_job_id: m.last_job_id, last_run_at: m.last_run_at, last_status: null }))], watches: WATCHES, monitors: MONITORS, emails: false } },
     '/app/leads': { '/api/scan/status': { status: 'done', lead_count: LEADS.length, icp: ICP, icp_source: 'user', attempts: 1, max_attempts: 3, query: 'Dental practice owners in Ohio opening a new location' }, '/api/leads': { job_id: JOB, status: 'done', hidden_count: 0, leads: LEADS }, '/api/scan/jobs': { jobs: [] }, '/api/enrich/held': { held: [] } },
     '/app/inbox': { '/api/outreach/inbox': { available: true, consent_accepted: true, read_granted: true, account: 'me@x.example', booking_url: null, threads: THREADS, next_cursor: null, counts: { threads: 1, needs_owner: 1, unread: 1, unread_needs_owner: 1 } } },
   }
-  const stubs = route === '/app' ? undefined : STUBS[route.split('?')[0]]
+  const stubs = STUBS[route.split('?')[0]]
   if (!stubs) return
   await page.route('**/api/**', r => {
     const body = stubs[new URL(r.request().url()).pathname]

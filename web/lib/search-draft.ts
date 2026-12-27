@@ -10,23 +10,25 @@ const TTL = 10 * 60 * 1000
 
 const usable = (text: unknown): text is string => typeof text === 'string' && text.trim().length >= 3 && text.trim().length <= MAX_QUERY
 
-export function saveSearchDraft(storage: TabStore, text: string, now = Date.now()): boolean {
+export function saveSearchDraft(storage: TabStore, workspace: string | null, text: string, now = Date.now()): boolean {
+  if (!workspace) return false
   try {
     storage.removeItem(KEY)
     if (!usable(text)) return false
-    storage.setItem(KEY, JSON.stringify({ text: text.trim(), at: now }))
+    storage.setItem(KEY, JSON.stringify({ workspace, text: text.trim(), at: now }))
     return true
   } catch { return false }
 }
 
 // Read once: a later visit to the form starts empty.
-export function takeSearchDraft(storage: TabStore, now = Date.now()): string {
+export function takeSearchDraft(storage: TabStore, workspace: string | null, now = Date.now()): string {
+  if (!workspace) return ''
   try {
     const raw = storage.getItem(KEY)
     storage.removeItem(KEY)
     if (!raw) return ''
     const draft = JSON.parse(raw)
-    if (!Number.isFinite(draft?.at) || draft.at > now || now - draft.at >= TTL) return ''
+    if (draft?.workspace !== workspace || !Number.isFinite(draft.at) || draft.at > now || now - draft.at >= TTL) return ''
     return usable(draft.text) ? draft.text : ''
   } catch { return '' }
 }

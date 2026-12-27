@@ -49,7 +49,7 @@ try {
         if (width === 380) return r.fulfill({ status: 503, json: {error:'accounting_pending'} })
         if (width === 384) return ok({free:true, facts:[]})
         if (data.url === 'empty.example') return ok({ icp: {summary: 'Unclear', who: []}, sells: 'Studio' })
-        return ok({ icp: profile, sells: isSite ? siteOffer : value, ...(isSite ? { source: 'https://studio.example/' } : {}) })
+        return r.fulfill({ headers: { 'X-Dazl-Search-Workspace': 'smoke-user' }, json: { icp: profile, sells: isSite ? siteOffer : value, ...(isSite ? { source: 'https://studio.example/' } : {}) } })
       }
       if (route === '/api/settings/profile') return ok(badSave ? {} : lostSkip ? { ...data, ok: true, buyer:{...data.buyer,exclude:[]} } : { ...data, ok: true })
       if (route === '/api/scan') {
@@ -94,7 +94,7 @@ try {
         assert.equal(posts.length,1,'manual setup must not dispatch a second inference, write or search')
         continue
       }
-      assert.match(await next.innerText(), /find.*leads/i, 'no mandatory targeting questions after inference')
+      assert.equal((await next.innerText()).trim(), 'Start search', 'a suggestion is followed by one explicit start action')
       const preview = await page.getByTestId('welcome').innerText()
       for (const group of profile.who) assert.ok(preview.includes(group))
       if (width === 360) assert.equal(preview.split(value).length, 2, 'the introduction is shown once when the summary repeats it')

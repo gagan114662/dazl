@@ -106,15 +106,7 @@ test('/app/leads shows results; where it had a form it has the link, and its own
   for (const gone of ['Describe who you want to reach', 'Find people who...', 'Review profile first', "'/api/scan'", '/api/scan/icp', 'EstimateConfirm', 'play-suggestion'])
     assert.equal(leads.includes(gone), false, gone)
   assert.doesNotMatch(leads, /<textarea id="play"/)
-  // the box sends the saved offer with the sentence (a sentence alone is refused by POST /api/scan for an account with no
-  // saved offer); what you sell is not asked on Home, and an account with none saved is pointed at Settings instead of searched
-  const box = read('app/app/leads/app-search-start.tsx')
-  assert.match(box, /fetch\('\/api\/scan', \{ method: 'POST'[^\n]*body: JSON\.stringify\(\{ offer, query: query\.trim\(\) \}\)/)
-  assert.equal(box.includes('app-search-offer'), false)
-  assert.match(box, /if \(submitting\.current \|\| reviewNeeded \|\| !profileReady \|\| needsOffer\) return/)
-  assert.match(box, /data-testid="needs-offer"[^\n]*href={WELCOME_HREF}/)
-  assert.match(box, /<label htmlFor="app-search-query">Who do you want to <span>reach\?<\/span><\/label>/)
-  assert.match(box, /<textarea id="app-search-query"[^>]*\brequired\b/)
+  // The signed-in #2552 journey owns the required field, saved offer and explicit submission across Home and Leads.
   // "Change the search" reaches the form in one click, through the link that knows which form exists here
   assert.equal(journeyChange(), SEARCH_FORM_HREF)
   assert.match(read('app/app/ui/go-link.tsx'), /href === SEARCH_FORM_HREF\s*\? <a href=\{form\}/)

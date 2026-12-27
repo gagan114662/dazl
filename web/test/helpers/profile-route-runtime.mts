@@ -21,16 +21,17 @@ const get = async () => (await route.GET()).json()
 
 const BUYER = { summary: 'ONLY independent New York City clinics with 2-5 locations', who: ['Clinic administrators'], industries: ['Healthcare clinics'], sizes: ['2-5 locations'], where: ['New York City'], signals: ['Opened a new location within past 30 days'], exclude: ['Chains'] }
 
-test('the reviewed buyer profile is saved, survives a fresh read (reload) and stays with its tenant', async () => {
+test('#2552 reload identifies the workspace without exposing another workspace’s reviewed buyer profile', async () => {
   as('A')
   const r = await post({ sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', business_name: 'ClinicDesk', buyer: BUYER })
   assert.equal(r.status, 200)
   assert.deepEqual((await r.json()).buyer, BUYER, 'the response is what was stored')
-  assert.deepEqual(await get(), { sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', business_name: 'ClinicDesk', buyer: BUYER, new_play_offer: 'Front-desk software for clinics', timezone: null, skip_kinds: '' }) // skip_kinds: the do-not-approach list, empty until set (18b09957)
-  // A reload is a fresh GET; also read the row itself so this is not just an in-memory echo.
+  assert.deepEqual(await get(), { sells: 'Front-desk software for clinics', website: 'https://clinicdesk.example', workspace_id: 'A', business_name: 'ClinicDesk', buyer: BUYER, new_play_offer: 'Front-desk software for clinics', timezone: null, skip_kinds: '' })
   assert.deepEqual(JSON.parse((db.prepare('SELECT buyer_profile FROM users WHERE id = ?').get('A') as { buyer_profile: string }).buyer_profile), BUYER)
   as('B')
-  assert.equal((await get()).buyer, null, "another tenant never sees A's profile")
+  const other = await get()
+  assert.equal(other.workspace_id, 'B')
+  assert.equal(other.buyer, null, "another tenant never sees A's profile")
 })
 
 // The WHOLE canonical buyer survives save -> fresh read: research (with its rejections), country, language,

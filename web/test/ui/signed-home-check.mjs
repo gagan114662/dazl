@@ -15,7 +15,7 @@ export async function checkHome(widths, exercise) {
       await page.setViewportSize({ width, height: 850 })
       const writes = [], errors = []
       page.on('pageerror', e => errors.push(e.message))
-      const profile = { sells: 'Online appointment software', website: '', skip_kinds: '' }
+      const profile = { workspace_id: 'smoke-user', sells: 'Online appointment software', website: '', skip_kinds: '' }
       const state = { profile, read: () => ({ json: profile }), save: null, scan: null }
       await page.route(server.base + '/api/**', async route => {
         const req = route.request(), path = new URL(req.url()).pathname
@@ -28,6 +28,7 @@ export async function checkHome(widths, exercise) {
           return route.fulfill({ status: 403, json: { error: 'unexpected_write' } })
         }
         if (path === '/api/settings/profile') return route.fulfill(await state.read())
+        if (path === '/api/workspace') return route.continue()
         if (path === '/api/home/results') return route.fulfill({ json: { since: 0, window_days: 30, tiles: { leads: 0, contacted: 0, replied: 0, interested: 0 }, latest_leads: [], latest_replies: [] } })
         if (path === '/api/home/ready') return route.fulfill({ json: { ready: 0, scans: [] } })
         if (path === '/api/scan/jobs') return route.fulfill({ json: { jobs: [] } })

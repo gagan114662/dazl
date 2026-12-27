@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { panelError } from './panel-error'
 import { acknowledged, HttpError, record, requestJson } from '../request-state'
 import { actionFailure } from '../action-failure'
+import { WORKSPACE_SWITCHED_KEY } from '@/lib/search-entry'
 
 type Role = 'owner' | 'admin' | 'operator' | 'viewer'
 interface Workspace { tenant_id: string; name: string; kind: string; role: Role }
@@ -55,7 +56,12 @@ export default function TeamPanel() {
       return null
     } finally { setBusy(false) }
   }
-  async function switchTo(tenant_id: string) { if (await send('/api/workspace/switch', 'POST', { tenant_id })) window.location.reload() }
+  async function switchTo(tenant_id: string) {
+    if (await send('/api/workspace/switch', 'POST', { tenant_id })) {
+      try { localStorage.setItem(WORKSPACE_SWITCHED_KEY, crypto.randomUUID()) } catch { /* Other tabs can still recheck the session on return. */ }
+      window.location.reload()
+    }
+  }
   async function invite() {
     const j = await send('/api/workspace/invitations', 'POST', { email, role })
     if (j && 'link' in j) { setLink(j.link); setEmail(current => current === email ? '' : current); load() }
