@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type { Db } from '../lib/db/client.ts'
 import { readConnectionHealth } from '../lib/settings/connection-health.ts'
 
-const reader = (raw: DatabaseSync) => ({
-  get: async <T>(sql: string, params: SQLInputValue[] = []) => raw.prepare(sql).get(...params) as T | undefined,
+type SqlValue = string | number | null
+type FixtureDb = {
+  exec(sql: string): void
+  prepare(sql: string): { get(...params: SqlValue[]): Record<string, unknown> | undefined }
+  close(): void
+}
+
+// The test runner uses Node 22, but the project's Node 20 type declarations predate node:sqlite.
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
+  DatabaseSync: new (filename: string) => FixtureDb
+}
+const reader = (raw: FixtureDb) => ({
+  get: async <T>(sql: string, params: SqlValue[] = []) => raw.prepare(sql).get(...params) as T | undefined,
 }) as Pick<Db, 'get'>
 
 test('#2352 reads only the active workspace and clears a mailbox error when it reconnects', async () => {
