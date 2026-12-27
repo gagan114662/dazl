@@ -188,7 +188,9 @@ export default function WelcomeClient() {
   function skip() { try { sessionStorage.setItem(WELCOME_SKIPPED_KEY, '1') } catch { /* asked again next visit */ } go('/app/settings#account') }
 
   const showAction = !followLink && !showInterest && refused?.notice !== 'trial'
-  const nextLabel = manual ? 'Set up manually' : step === 'site' && !entered && !('error' in seller) ? 'Get suggestion' : 'Start search'
+  const nextLabel = manual ? 'Set up manually'
+    : step === 'suggested' || understood ? 'Start search'
+    : entered || 'error' in seller ? 'Check introduction' : 'Get suggestion'
   const nextAction = showAction && (
     <button className="btn-primary goal-submit" type={manual ? 'button' : 'submit'}
       disabled={step === 'site' && !!understood && !workspace}

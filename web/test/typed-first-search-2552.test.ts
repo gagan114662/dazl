@@ -32,6 +32,10 @@ test('#2552 does not count search sources as the seller’s offer', () => {
     'Find dental clinics using our internal prospect list as your only source',
     'Look for independent bookstores through our partner directory as the primary source',
     'Find payroll firms only using our contact export',
+    'From our member directory, find translation firms.',
+    'Find translation firms from our member directory.',
+    'Using our member directory, find translation firms.',
+    'Find translation firms, using our member directory.',
     'Using our member directory as a source, find translation firms',
     'Reach purchasing managers using our vendor register as a source',
   ]) {
@@ -39,6 +43,25 @@ test('#2552 does not count search sources as the seller’s offer', () => {
     assert.ok(result && 'error' in result, request)
     assert.match(result.error, /what you sell/, request)
   }
+})
+
+test('#2552 requires a stated offer rather than treating an introductory fragment as one', () => {
+  const request = typedFirstSearch('We use a membership directory; find translation firms')
+  assert.ok(request && 'error' in request)
+  assert.match(request.error, /what you sell/)
+})
+
+test('#2552 leaves a lookup source on the audience side of a clearly stated offer', () => {
+  const sells = 'Our company provides localization software'
+  const query = 'translation firms from our member directory'
+  const result = typedFirstSearch(`${sells}; find ${query}`)
+  assert.ok(result && 'read' in result)
+  assert.equal(result.read.sells, sells)
+  assert.equal(result.query, query)
+
+  const mixed = typedFirstSearch(`${sells}; from our member directory, find translation firms`)
+  assert.ok(mixed && 'error' in mixed)
+  assert.match(mixed.error, /after who you want to find/)
 })
 
 test('#2552 asks for one audience rather than choosing between competing instructions', () => {

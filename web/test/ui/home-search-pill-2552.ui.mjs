@@ -112,11 +112,29 @@ try {
   await capture('welcome-seller-suggestion-1280')
   await page.setViewportSize({ width: 390, height: 844 })
   const missingOffer = page.getByText('Tell dazl what you sell as well as who to find, or enter your website.', { exact: true })
-  for (const request of ['Find dental clinics with online booking', 'Could you please reach operations managers at independent pharmacies?']) {
+  const start = form.getByRole('button', { name: 'Start search', exact: true })
+  const checkIntroduction = form.getByRole('button', { name: 'Check introduction', exact: true })
+  for (const [index, request] of [
+    'From our member directory, find translation firms.',
+    'Find translation firms, using our member directory.',
+    'Find dental clinics with online booking',
+    'Could you please reach operations managers at independent pharmacies?',
+  ].entries()) {
     await field.fill(request)
+    await checkIntroduction.waitFor()
+    assert.equal(await start.count(), 0, request)
+    assert.equal(await form.getByTestId('welcome-understood').count(), 0, request)
     await missingOffer.waitFor({ state: 'hidden' })
-    await field.press('Control+Enter')
+    if (index === 0) await checkIntroduction.click()
+    else await field.press('Control+Enter')
     await missingOffer.waitFor()
+    assert.deepEqual(actions, [], request)
+    if (index === 0) {
+      await capture('welcome-source-only-390')
+      await page.setViewportSize({ width: 1280, height: 844 })
+      await capture('welcome-source-only-1280')
+      await page.setViewportSize({ width: 390, height: 844 })
+    }
   }
   await field.fill(offer + '; find')
   await field.press('Control+Enter')
@@ -128,7 +146,6 @@ try {
   await field.fill(`${offer}; find ${query}`)
   assert.equal(await form.getByTestId('welcome-audience').innerText(), query)
   assert.equal(await field.evaluate(el => el === document.activeElement), true, 'inline interpretation does not move focus')
-  const start = form.getByRole('button', { name: 'Start search', exact: true })
   assert.equal(await form.getByRole('textbox').count(), 1)
   assert.equal(await start.count(), 1)
   assert.equal(await form.getByRole('heading').innerText(), 'Who do you want to reach?')
