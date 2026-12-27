@@ -90,7 +90,7 @@ import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, noteAccountLimitRefusal, priorDiscoveryModelUsd, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain } from './spend-cap.ts'
+import { effectiveCapUsd, hasUnsavedSpendMarker, noteAccountLimitRefusal, priorDiscoveryModelUsd, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain, trackHandBackSpend } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { findPaidWorkEmails } from '../people/paid-work-email.ts'
@@ -4001,7 +4001,12 @@ function inFlightSet(): Map<InFlightAttempt, number | null> {
   return (g[IN_FLIGHT_KEY] ??= new Map())
 }
 // #1463 / Qodo #1529: each scan's span is noted for the event-loop stall line (lib/ops/loop-stall.ts)
-export function trackInFlight(job: InFlightAttempt, queueToken?: number): () => void { const m = inFlightSet(); m.set(job, queueToken ?? null); scanStarted(job.id.slice(0, 8)); return () => { m.delete(job); scanEnded(job.id.slice(0, 8)) } }
+export function trackInFlight(job: InFlightAttempt, queueToken?: number): () => void {
+  const m = inFlightSet(), untrackSpend = trackHandBackSpend(job)
+  m.set(job, queueToken ?? null)
+  scanStarted(job.id.slice(0, 8))
+  return () => { m.delete(job); untrackSpend(); scanEnded(job.id.slice(0, 8)) }
+}
 export function hasInFlight(): boolean { return inFlightSet().size > 0 }
 export function requeueInFlightForShutdown(db: Database.Database): number {
   let n = 0
@@ -4011,9 +4016,9 @@ export function requeueInFlightForShutdown(db: Database.Database): number {
       const { requeued, endedAs } = sqliteTransaction(db, function* (t) {
         const row = yield* t.get<{ status: string }>('SELECT status FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ?', attemptFence(job))
         const now = Math.floor(Date.now() / 1000)
-        // The lease may already have returned the job; the spend rows still belong to this attempt.
         yield* t.run(SETTLE_FREE_ORPHANS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
-        yield* t.run(KEEP_MODEL_CALLS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
+        // An unsaved marker would look like an ordinary abandoned model hold; keep the reserved row for the requeue fence.
+        if (!hasUnsavedSpendMarker(job)) yield* t.run(KEEP_MODEL_CALLS_JOB_SQL, [now, job.user_id, job.id, job.attempts])
         let result = { requeued: false, endedAs: null as string | null }
         if (row?.status === 'running') {
           result = yield* handBackScanStep(t, job, MAX_ATTEMPTS, qaPinnedLocalJob(job.run_budget), now)

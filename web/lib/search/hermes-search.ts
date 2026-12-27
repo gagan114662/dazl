@@ -396,8 +396,14 @@ async function analyze(...question: Parameters<typeof askGateway>): ReturnType<t
   }
 }
 function refusedBeforeConnecting(error: unknown): boolean {
-  const cause = error instanceof TypeError ? error.cause as { code?: string; syscall?: string } | undefined : undefined
-  return cause?.code === 'ECONNREFUSED' && cause.syscall === 'connect'
+  if (!(error instanceof TypeError)) return false
+  const refusedConnect = (cause: unknown): boolean => {
+    const detail = cause as { code?: string; syscall?: string } | null | undefined
+    return detail?.code === 'ECONNREFUSED' && detail.syscall === 'connect'
+  }
+  const cause = error.cause
+  // Node can try both IPv6 and IPv4. The aggregate's top-level code alone does not prove that every attempt refused before connecting.
+  return cause instanceof AggregateError ? cause.errors.length > 0 && cause.errors.every(refusedConnect) : refusedConnect(cause)
 }
 
 async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false, note }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal; note?: StepNote } = {}): Promise<unknown> {
@@ -431,6 +437,12 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
   } catch (error) { void together?.(); throw error }
   await together?.()
   let settled = false, dispatched = false, codexOnly = false
+  const lostSubscriptionReceipt = async (cause: unknown): Promise<never> => {
+    uncertainRuns.add(usage)
+    settled = true
+    await hold?.uncertainDurable()
+    throw new Error('accounting_uncertain', { cause })
+  }
   const research = responseKind === 'buyer_research_turn' || responseKind === 'buyer_qualify'
   const interrupt = (status: number | null, reason: string) => interruptions.get(usage)?.abort(new ResearchInterrupted(status, reason))
   let requestSignal: AbortSignal | undefined
@@ -495,13 +507,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         // A refused connection never reached the gateway. A lost reply on a mixed route can follow a paid dispatch,
         // so leave it to the accounting-uncertain handler and do not ask again. Codex-only is free of incremental charges.
         if (refusedBeforeConnecting(error)) dispatched = false
-        if (subscription && dispatched && connectionLost(error, signal)) {
-          // Record the lost receipt before returning. A worker hand-back must see the unresolved hold too.
-          uncertainRuns.add(usage)
-          settled = true
-          await hold?.uncertainDurable()
-          throw new Error('accounting_uncertain', { cause: error })
-        }
+        if (subscription && dispatched && connectionLost(error, signal)) return await lostSubscriptionReceipt(error)
         const safeToRetry = codexOnly || (subscription && !dispatched)
         if (!safeToRetry || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
         lost++
@@ -592,7 +598,12 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }
     if(!response?.ok)throw new Error('model_request_failed')
-    const data = await response.json()
+    const body = await response.text().catch((error: unknown) => {
+      // A lost body is a transport failure, not a complete response with malformed JSON.
+      if (subscription) return lostSubscriptionReceipt(error)
+      throw error
+    })
+    const data = JSON.parse(body)
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('model_response_invalid')
     const rejected = refused(data)
     if (rejected) refusedRuns.add(usage)

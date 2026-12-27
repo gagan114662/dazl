@@ -3,6 +3,7 @@ import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
 import { DISCOVERY_MODEL_REASON, SUBSCRIPTION_MODEL_REASON } from './job-cost.ts'
 import { INTERRUPTED_MODEL_HOLD_REASON } from './free-orphans.ts'
+import type { ScanAttempt } from './lifecycle-sql.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
 // worst-case cost against the scan's own durable ledger row BEFORE the request is sent, and is refused (nothing is
 // sent) when the reservation would pass the scan's cap. The cap is the owner's CAD 5 per paid scan.
@@ -333,6 +334,23 @@ export function effectiveCapUsd(ctx: ScanSpendCtx): number | null {
 // further paid request of ANY vendor is made in this attempt, so a stage that swallows the failure cannot pay for a fallback before the
 // scan ends. Process-local; across a restart the reaper/bind rules read the durable 'reserved' row instead.
 const uncertainAttempts = new WeakSet<ScanSpendCtx>() // one entry per attempt: the context is opened once around the whole attempt
+
+// The shutdown hook can run from another Next bundle and cannot await a marker write. Leave the affected attempt's
+// model reservations out of the shutdown sweep until every marker is saved; reserved model rows already block stale reclaim.
+const HAND_BACK_WRITES = Symbol.for('dazl.scan.handBackSpendWrites')
+function handBackWrites(): Map<string, Set<string>> {
+  const g = globalThis as unknown as Record<symbol, Map<string, Set<string>> | undefined>
+  return (g[HAND_BACK_WRITES] ??= new Map())
+}
+const handBackKey = (tenant: string, job: string, attempt: number) => JSON.stringify([tenant, job, attempt])
+export function trackHandBackSpend(job: ScanAttempt): () => void {
+  const key = handBackKey(job.user_id, job.id, job.attempts), writes = new Set<string>(), tracked = handBackWrites()
+  tracked.set(key, writes)
+  return () => { if (tracked.get(key) === writes) tracked.delete(key) }
+}
+export function hasUnsavedSpendMarker(job: ScanAttempt): boolean {
+  return (handBackWrites().get(handBackKey(job.user_id, job.id, job.attempts))?.size ?? 0) > 0
+}
 // A vendor answered a request with a documented rejection (429, 400, ...): counted, never retried, and no further paid request of ANY vendor in this attempt.
 const rejectedAttempts = new WeakMap<ScanSpendCtx, number>()
 const limitedAttempts = new WeakMap<ScanSpendCtx, { retryAt: number | null; calls: number }>()
@@ -490,9 +508,12 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
       done = true; uncertainAttempts.add(ctx)
       // The shutdown sweep also converts unmarked model reservations to kept rows and can then requeue the job.
       if (usd !== 0 && kind !== 'llm.anthropic') return
-      // If the write fails the attempt is still closed in this process (uncertainAttempts): the mark only matters once the process is gone.
-      try { await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId]) }
-      catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
+      const writes = kind === 'llm.anthropic' ? handBackWrites().get(handBackKey(ctx.tenantId, ctx.jobId, attempt)) : undefined
+      writes?.add(id)
+      try {
+        const saved = await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId])
+        if (saved.changes === 1) writes?.delete(id)
+      } catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
     },
     rejected(status, limit) {
       if (limit) limitedAttempts.set(ctx, { retryAt: Math.max(limit.retryAt ?? 0, limitedAttempts.get(ctx)?.retryAt ?? 0) || null, calls: (limitedAttempts.get(ctx)?.calls ?? 0) + 1 })

@@ -3,7 +3,7 @@
 // 2026-12-12 (test/failed-search-not-charged.test.ts): a search that failed is never charged to the person. dazl's own ledger still
 // keeps a lost step at its reserve; that is dazl's cost and its own protection, never the person's charge.
 // Shapes from two production failures: a paid-plan search whose five research answers in flight were lost when the research
-// service stopped (earlier model calls settled, the five kept at their reserve, no lead), and a free search whose only web-search
+// service stopped (earlier model calls settled, five unresolved reservations, no lead), and a free search whose only web-search
 // reservation ($0.75) was still held when it stopped 16 seconds in (its free-search reservation settled at the failure).
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -44,7 +44,7 @@ test('#2124 #1727 a real search whose research answers in flight are all lost sa
     lostCompanies.add(call.company!)
     if (lostCompanies.size === 5) allLost()
     await fiveInFlight
-    throw new TypeError('lost response')
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) })
   } })
   const previous = globalThis.fetch
   t.after(() => { globalThis.fetch = previous })
@@ -58,7 +58,10 @@ test('#2124 #1727 a real search whose research answers in flight are all lost sa
     assert.ok(calls.filter(c => c.status === 'settled').every(c => c.actual_usd === 0), '#2726: completed subscription answers do not reduce the cash budget')
     assert.equal(lostCompanies.size, 5, 'five distinct companies reached the concurrent outage')
     assert.equal(held.length, 5, 'five research answers were in flight and lost')
-    assert.ok(held.every(c => c.status === 'kept' && c.reserve_usd > 0))
+    for (const call of held) {
+      assert.deepEqual([call.status, call.reason], ['reserved', 'maybe_billed'], '#2726: the lost replies stay unresolved after the worker finishes')
+      assert.ok(call.reserve_usd > 0)
+    }
     assert.equal(scan.row().spent.toFixed(6), held.reduce((sum, c) => sum + c.reserve_usd, 0).toFixed(6))
 
     // The search's own page (Leads): one plain failed-search notice with Try again, saying the person was not charged

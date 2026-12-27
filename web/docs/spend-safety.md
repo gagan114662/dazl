@@ -113,7 +113,10 @@ paths keep the guards above.
    trial allowance reads. Its list-price estimate counts toward the model ceiling; discovery stores the estimate with
    the same settlement so a reclaimed attempt cannot use that model room again. If graceful shutdown kept a Claude
    hold without a receipt, the next attempt counts its reserved worst case toward that ceiling.
-   A mixed-plan gateway refusal releases its hold only when the response proves the request did not run.
+   A mixed-plan gateway refusal releases its hold only on proof the request did not run. A refused connection before
+   dispatch can be retried. Losing the connection after possible dispatch, including while reading a successful response
+   body, stops further dispatch and leaves the hold `reserved` with `maybe_billed`. If saving that marker fails, the
+   worker leaves its model reservations untouched at shutdown so the unresolved hold still prevents requeue.
    A vendor refusal settles at USD 0 only when it proves the model did not run (GetFoolish/dazl-qa#48,
    `lib/llm/provider-refusal.ts` and `lib/llm/provider-outcome.ts`).
    Proof is an HTTP status together with the provider's own error envelope, classed `key_rejected` (401 / 403),

@@ -14,15 +14,33 @@ gatewayEnv()
 const { claimKeyedJob, requeueInFlightForShutdown, runJob, trackInFlight } = await import('../lib/scan/runner.ts')
 
 // What Node's fetch throws when nothing listens on the port.
-const refused = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8901'), { code: 'ECONNREFUSED', syscall: 'connect' }) })
+const refused = (address = '127.0.0.1') => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(`connect ECONNREFUSED ${address}:8901`), { code: 'ECONNREFUSED', syscall: 'connect' }) })
+const reset = () => Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) })
+const connectAggregate = (second: Error = refused().cause) => new TypeError('fetch failed', { cause: Object.assign(new AggregateError([refused('::1').cause, second]), { code: 'ECONNREFUSED' }) })
 
-// The gateway dies while the question of `victim` is open, and answers /health again after `healthMisses` more refused probes
-// (Infinity: it never returns). The mixed route can answer on either subscription.
-async function run(victim: string, healthMisses: number, handover = false, reset?: 'finish' | 'shutdown') {
+type Fault = 'aggregate' | 'mixed-aggregate' | 'shutdown' | 'body-reset' | 'mark-failure'
+async function run(victim: string, healthMisses: number, handover = false, fault?: Fault) {
   const previous = globalThis.fetch
   let down = false, misses = 0, killed = 0
   const w = world({ companies: 4, onModel: call => {
-    if (call.kind === 'buyer_research_turn' && call.company === victim && !down && killed === 0) { killed++; down = true; throw reset ? Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) }) : refused() }
+    if (call.kind !== 'buyer_research_turn' || call.company !== victim || down || killed !== 0) return
+    killed++
+    down = true
+    if (fault === 'body-reset') {
+      let sent = false
+      return new Response(new ReadableStream({
+        pull(controller) {
+          if (sent) controller.error(reset())
+          else {
+            sent = true
+            controller.enqueue(new TextEncoder().encode('{"model":'))
+          }
+        },
+      }), { headers: { 'Content-Type': 'application/json' } })
+    }
+    if (fault === 'aggregate') throw connectAggregate()
+    if (fault === 'mixed-aggregate') throw connectAggregate(reset().cause)
+    throw fault ? reset() : refused()
   } })
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input))
@@ -43,8 +61,11 @@ async function run(victim: string, healthMisses: number, handover = false, reset
       DAZL_CHATGPT_TEST_USERS: 'acct-ordinary', SITECRAWL_ENABLED: '0',
       DAZL_GATEWAY_OUTAGE_WAIT_MS: '2000', DAZL_GATEWAY_OUTAGE_POLL_MS: '20',
     }, async () => {
-      const scan: Scan = await scanOf(w)
-      if (reset === 'shutdown') {
+      const scan: Scan = await scanOf(w, 'acct-ordinary', fault === 'mark-failure' ? db => {
+        db.exec(`CREATE TEMP TRIGGER reject_lost_receipt_write BEFORE UPDATE OF reason ON scan_spend_calls
+          WHEN NEW.reason = 'maybe_billed' BEGIN SELECT RAISE(ABORT, 'ledger write rejected'); END;`)
+      } : undefined)
+      if (fault === 'shutdown' || fault === 'body-reset' || fault === 'mark-failure') {
         const { runHermesDiscovery } = await import('../lib/search/hermes-search.ts')
         const ctx = { db: sqliteDb(scan.db), jobId: scan.id, tenantId: scan.job.user_id, attempt: scan.job.attempts, cap: scanCapConfig({}), accountLimits: null }
         const untrack = trackInFlight(scan.job)
@@ -74,21 +95,23 @@ test('a gateway killed while a company is being researched is waited for, and th
   assert.ok(rows.every(c => c.status === 'settled'))
 })
 
-test('#2726: a mixed-plan connection refusal may be retried at zero initial charge', async () => {
+test('#2726: a mixed-plan aggregate of pre-connect refusals retries at zero initial charge', async () => {
   const victim = 'Buyer 2 Offices'
-  const { result, scan, w, killed } = await run(victim, 3, true)
-  assert.equal(killed, 1)
-  assert.equal(result, 'done')
-  assert.deepEqual(scan.leads().map(l => l.company), w.companies)
-  assert.equal(w.calls.filter(call => call.kind === 'buyer_research_turn' && call.company === victim).length, 2)
-  const rows = scan.calls()
-  assert.equal(rows.length, w.calls.length)
-  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
+  const { result, scan, w, killed } = await run(victim, 3, true, 'aggregate')
+  try {
+    assert.equal(killed, 1)
+    assert.equal(result, 'done')
+    assert.deepEqual(scan.leads().map(l => l.company), w.companies)
+    assert.equal(w.calls.filter(call => call.kind === 'buyer_research_turn' && call.company === victim).length, 2)
+    const rows = scan.calls()
+    assert.equal(rows.length, w.calls.length)
+    assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
+  } finally { scan.db.close() }
 })
 
-test('#2726 a mixed-plan reset after dispatch leaves the charge unknown and stops paid work', async () => {
+test('#2726 a mixed aggregate with a reset leaves the charge unknown and stops paid work', async () => {
   const victim = 'Buyer 2 Offices'
-  const { scan, w, killed } = await run(victim, 0, true, 'finish')
+  const { scan, w, killed } = await run(victim, 0, true, 'mixed-aggregate')
   try {
     assert.equal(killed, 1)
     const first = w.calls.findIndex(call => call.kind === 'buyer_research_turn' && call.company === victim)
@@ -111,6 +134,24 @@ test('#2726 a worker cannot hand back a scan after a mixed-plan reset left a cha
     assert.equal(claimKeyedJob(scan.db, scan.id), null)
   } finally { scan.db.close() }
 })
+
+for (const [fault, reason] of [['body-reset', 'maybe_billed'], ['mark-failure', null]] as const) {
+  test(`#2726 council: hand-back cannot requeue a lost receipt after ${fault}`, async () => {
+    const victim = 'Buyer 2 Offices'
+    const { scan, w, killed, handedBack } = await run(victim, 0, true, fault)
+    try {
+      assert.equal(killed, 1)
+      assert.equal(w.calls.at(-1)?.company, victim)
+      assert.equal(w.calls.filter(call => call.kind === 'buyer_research_turn' && call.company === victim).length, 1)
+      assert.equal(handedBack, 0)
+      assert.equal(scan.row().error, 'accounting_uncertain')
+      assert.equal(claimKeyedJob(scan.db, scan.id), null)
+      const unresolved = scan.calls().filter(row => row.actual_usd === null)
+      assert.deepEqual(unresolved.map(row => [row.status, row.reason]), [['reserved', reason]])
+      assert.ok(unresolved[0].reserve_usd > 0)
+    } finally { scan.db.close() }
+  })
+}
 
 test('a gateway that stays down past the allowance ends the research as before: the companies already checked are kept, the rest are not claimed', async () => {
   const { scan, w } = await run('Buyer 2 Offices', Infinity)

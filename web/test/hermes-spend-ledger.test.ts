@@ -139,14 +139,14 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
       // Recorded, not thrown: a throw here would reach the search as a lost connection and could hide the breach.
       if (!own) problems.push(`${body.response_kind}: sent without its own durable reservation`)
       else claimed.add(own.id)
-      if (rows.filter(r => r.status === 'kept').length) problems.push(`${body.response_kind}: unknown billing must stop before another call, but this was sent after a call was held as uncertain`)
+      if (rows.some(r => r.status === 'kept' || r.reason === 'maybe_billed')) problems.push(`${body.response_kind}: sent after billing became uncertain`)
       modelCalls++
       kinds.push(body.response_kind)
       if (mode === 'unknown-usage' || mode === 'transport-uncertain') {
         if (modelCalls === 2) releasePair()
         await pairRead
       }
-      if(mode==='transport-uncertain')throw new TypeError('connection lost')
+      if (mode === 'transport-uncertain') throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) })
       const usage = mode === 'unknown-usage' ? {} : { usage: { prompt_tokens: 100, completion_tokens: 20 } }
       return Response.json({ model: 'claude-sonnet-4-6', ...usage, response: JSON.stringify(answer(body)) })
     }
@@ -185,11 +185,12 @@ for (const mode of ['funded', 'no-room', 'discovery-ceiling', 'unknown-usage', '
         assert.equal(result.stop, 'error')
         assert.equal(rows.length, 2)
         for (const row of rows) {
-          assert.equal(row.status, 'kept')
+          if (mode === 'transport-uncertain') assert.deepEqual([row.status, row.reason], ['reserved', 'maybe_billed'])
+          else assert.equal(row.status, 'kept')
           assert.ok(row.reserve_usd > 0)
           assert.equal(row.actual_usd, null)
         }
-        if(mode==='transport-uncertain')assert.equal(result.failure?.message,'accounting_uncertain')
+        if (mode === 'transport-uncertain') assert.equal(result.failure?.message, 'accounting_uncertain')
       }
     } finally { globalThis.fetch = realFetch }
   })
