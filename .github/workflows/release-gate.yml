@@ -88,6 +88,11 @@ jobs:
       - name: Every /app page loads (no page/console error, no missing asset)
         if: env.FULL_CI == 'true'
         run: npm run test:smoke
+      - name: Signed-in Welcome, Home and Leads search entry
+        if: env.FULL_CI == 'true'
+        env:
+          SMOKE_ALLOW_SKIP: '0'
+        run: node --experimental-strip-types --no-warnings test/ui/home-search-pill-2552.ui.mjs
       - name: Reconnect notice and alert rehearsal
         if: env.FULL_CI == 'true' && (success() || failure())
         run: node --experimental-strip-types --no-warnings --import ./test/helpers/net-fence.ts test/smoke/workspace-reconnect-1090.smoke.mjs

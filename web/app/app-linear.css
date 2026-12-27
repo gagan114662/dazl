@@ -137,9 +137,6 @@
 .app-shell .welcome { max-width: 628px; padding: clamp(24px, 4.5vh, 48px) 24px 56px; }
 .app-shell .welcome-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: clamp(24px, 5vh, 56px); }
 .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(42px, 11vh, 112px); }
-.app-shell .welcome-step { font-size: 14px; color: var(--ink-2); display: flex; align-items: center; gap: 12px; }
-.app-shell .welcome-step::before { content: ""; width: 60px; height: 4px; border-radius: 3px; background: var(--rust); }
-.app-shell .welcome:is([data-step="site"], [data-step="reading"]) .welcome-step::before { background: linear-gradient(to right, var(--rust) 50%, var(--line) 50%); }
 .app-shell .welcome-greeting { margin-bottom: 10px; color: var(--ink-2); font-size: 18px; }
 .app-shell .welcome h1 { margin-bottom: 16px; font-size: clamp(39px, 5vw, 60px); }
 .app-shell .welcome h1 span { display: inline-block; color: var(--rust); transform: skewX(-10deg); }
@@ -148,8 +145,6 @@
 .app-shell .welcome-input { position: relative; }
 .app-shell .welcome-input > svg { width: 20px; height: 20px; position: absolute; top: 20px; left: 18px; color: var(--rust); pointer-events: none; }
 .app-shell .welcome-input #welcome-site { padding: 17px 16px 17px 48px; line-height: 1.5; background: white; min-height: 88px; max-height: 32vh; box-shadow: 0 2px 5px #33240905; }
-/* The preview title is announced on step change. Only interactive controls need a keyboard ring. */
-.app-shell #welcome-review[tabindex="-1"]:focus { outline: none; }
 .app-shell .welcome-business { display: flex; gap: 12px; align-items: center; margin: 0 0 20px; }
 .app-shell .welcome-business > svg { color: var(--rust); width: 20px; height: 20px; flex-shrink: 0; }
 .app-shell .welcome-business > div { min-width: 0; flex: 1; }
@@ -186,14 +181,13 @@
   .app-shell .welcome { padding: 22px 18px 36px; }
   .app-shell .welcome[data-step="site"] .welcome-top { margin-bottom: clamp(44px, 9vh, 80px); }
   .app-shell .welcome h1 { margin-bottom: 12px; }
-  .app-shell .welcome[data-step="review"] .welcome-top { margin-bottom: 22px; }
-  .app-shell #welcome-review { font-size: 36px; margin-bottom: 4px; }
+  .app-shell .welcome[data-step="suggested"] .welcome-top { margin-bottom: 22px; }
   /* Put Change beside the label so the offer can use the full line below. */
   .app-shell .welcome-business { display: grid; grid-template-columns: auto 1fr auto; gap: 0 8px; margin-bottom: 16px; }
   .app-shell .welcome-business > div { display: contents; }
   .app-shell .welcome-business p { grid-column: 1 / -1; line-height: 1.45; }
   .app-shell .welcome-business button { grid-area: 1 / 3; }
-  .app-shell .welcome[data-step="review"] .welcome-actions { margin-top: 14px; }
+  .app-shell .welcome[data-step="suggested"] .welcome-actions { margin-top: 14px; }
   .app-shell .welcome-actions .btn-primary { width: 100%; order: -1; justify-content: space-between; }
   .app-shell .welcome-actions > button:first-child { margin-inline: auto; }
   .app-shell .welcome-preview { padding: 16px 16px 4px; }
