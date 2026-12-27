@@ -16,6 +16,7 @@ export interface SavedPlay {
   id: string; kind: 'watch' | 'monitor'; name: string; sentence: string
   audience: string | null; signal: string | null; schedule: string
   lastRun: string; lastHref: string | null; nextRun: string
+  intervalSeconds?: number; scheduledAt?: number | null; autoRepeat?: boolean
   status: { tone: PlayTone; label: string }; active: boolean
   note: string | null
 }
@@ -83,9 +84,11 @@ export function savedPlays(watches: WatchRow[] | null, monitors: MonitorRow[] | 
       : running ? { tone: 'running', label: 'Running now' }
       : w.last_status === 'failed' ? { tone: 'failed', label: 'Live, last run failed' }
       : { tone: 'live', label: 'Live' }
+    const intervalSeconds = w.interval_s ?? (w.auto ? 86400 : 604800)
     out.push({
+      intervalSeconds, autoRepeat: w.auto === true,
       id: w.id, kind: 'watch', name: savedPlayTitle(w.query), sentence: w.query,
-      audience: audienceOf(icp), signal: signalOf(icp), schedule: scheduleOf((w.interval_s ?? (w.auto ? 86400 : 604800)) / 3600),
+      audience: audienceOf(icp), signal: signalOf(icp), schedule: scheduleOf(intervalSeconds / 3600),
       lastRun: w.last_run_at ? `${when(w.last_run_at)}${w.last_status === 'done' ? `, ${w.new_leads} new` : ''}` : 'Not run yet',
       lastHref: w.last_job_id ? `/app/leads?job_id=${w.last_job_id}` : null,
       nextRun: w.active && w.next_run_at ? next(w.next_run_at) : 'Paused: resume to schedule it',
@@ -95,6 +98,7 @@ export function savedPlays(watches: WatchRow[] | null, monitors: MonitorRow[] | 
   for (const m of monitors ?? []) {
     const icp = asIcp(m.icp ?? null), on = m.enabled === true || m.enabled === 1
     out.push({
+      scheduledAt: m.next_run_at === null ? null : Number(m.next_run_at),
       id: m.id, kind: 'monitor', name: savedPlayTitle(m.query), sentence: m.query,
       audience: audienceOf(icp), signal: signalOf(icp), schedule: scheduleOf(m.interval_hours),
       lastRun: m.last_run_at ? `${when(m.last_run_at)}${m.last_new_count != null ? `, ${m.last_new_count} new` : ''}` : 'Not run yet',

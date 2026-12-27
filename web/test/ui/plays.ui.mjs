@@ -76,6 +76,7 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
   await ctx.clock.setFixedTime(new Date((T + 3600) * 1000))
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const writes = []
+  let currentWatches = watches
   await ctx.route('**/*', async route => {
     const req = route.request(); const u = new URL(req.url()); const m = req.method(); const p = u.pathname
     if (u.origin !== base) return route.abort()
@@ -84,7 +85,15 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
     // #1042 Find leads now: the live weekly play starts; the monitor answers as an account without its own AI key
     if (m === 'POST' && p === `/api/plays/watch/${W}/run`) { writes.push([m, p, null]); return json({ job_id: '7'.repeat(24), next_run_at: T + 7 * 86400 + 3600 }, 202) }
     if (m === 'POST' && p === `/api/plays/monitor/${M}/run`) { writes.push([m, p, null]); return json({ error: 'no_api_key' }, 400) }
-    if (m !== 'GET') { writes.push([m, p, req.postData() ? JSON.parse(req.postData()) : null]); return json({ ok: true }) }
+    if (m !== 'GET') {
+      const body = req.postData() ? JSON.parse(req.postData()) : null
+      writes.push([m, p, body])
+      if (p === '/api/watch' && body.action === 'resume') {
+        currentWatches = currentWatches.map(w => w.id === body.id ? { ...w, active: true, paused_reason: null, next_run_at: body.next_run_at } : w)
+      }
+      return json({ ok: true })
+    }
+    if (p === '/api/usage') return json({ plan: 'free', scan_limit: 50, has_key: true, preview_now: T + 3600 })
     // #1042 what's new: the live weekly play found 3 new leads in its last run; nothing after a check at or past it
     const nw = p.match(/^\/api\/plays\/(watch|monitor)\/([0-9a-f]{24})\/new$/)
     if (nw) {
@@ -99,7 +108,7 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
       watchReads.n++
       if (fail === 'plays') return json({ error: 'x' }, 503)
       const row = (kind, x) => ({ key: `${kind}-${x.id}`, kind, id: x.id, query: x.query, runs: [], last_job_id: x.last_job_id ?? null, last_run_at: x.last_run_at ?? null, last_status: null })
-      return json({ plays: [...watches.map(w => row('watch', w)), ...monitors.map(m => row('monitor', m)), ...once], watches, monitors, emails: true })
+      return json({ plays: [...currentWatches.map(w => row('watch', w)), ...monitors.map(m => row('monitor', m)), ...once], watches: currentWatches, monitors, emails: true })
     }
     if (p === '/api/scan/jobs') return json({ jobs: [] })
     if (p === '/api/scan/status' && u.searchParams.get('job_id') === STARTED) { statusReads.push(u.searchParams.get('readonly')); if (statusReads.length === 2) watchReads.atDone = watchReads.n; return json({ status: statusReads.length < 2 ? 'running' : 'done' }) }
@@ -221,14 +230,29 @@ try {
     // 3. Only the existing actions; Delete asks first.
     if (tag === 'desktop') {
       await cards.nth(0).getByTestId('play-toggle').click()
+      const nextRun = T + 3600 + 7 * 86400 + 120
+      let preview = ''
+      const cancelled = new Promise(resolve => page.once('dialog', async dialog => {
+        preview = dialog.message()
+        await dialog.dismiss()
+        resolve()
+      }))
       await cards.nth(1).getByTestId('play-toggle').click()
+      await cancelled
+      assert.match(preview, /Physio clinics in Manchester hiring/)
+      assert.match(preview, /2 Nov 2026, 13:02/)
+      assert.match(preview, /50 workspace searches per month/)
+      assert.ok(!writes.some(([, , body]) => body?.action === 'resume'), 'cancelled preview writes nothing')
+      page.once('dialog', dialog => dialog.accept())
+      await cards.nth(1).getByTestId('play-toggle').click()
+      await cards.nth(1).getByText('2 Nov 2026, 13:02', { exact: true }).waitFor()
       await cards.nth(2).getByTestId('play-toggle').click()
       page.once('dialog', d => d.dismiss()); await cards.nth(0).getByTestId('play-delete').click()
       page.once('dialog', d => d.accept()); await cards.nth(2).getByTestId('play-delete').click()
       await page.waitForTimeout(500)
       assert.deepEqual(writes, [
         ['POST', `/api/plays/watch/${W}/run`, null], ['POST', `/api/plays/monitor/${M}/run`, null], // #1042 Find leads now (above)
-        ['POST', '/api/watch', { action: 'pause', id: W }], ['POST', '/api/watch', { action: 'resume', id: W2 }],
+        ['POST', '/api/watch', { action: 'pause', id: W }], ['POST', '/api/watch', { action: 'resume', id: W2, next_run_at: nextRun }],
         ['PATCH', `/api/monitors/${M}`, { enabled: false }], ['DELETE', `/api/monitors/${M}`, null],
       ], 'pause/resume/delete only, through the existing routes; a cancelled delete sends nothing')
       // 5. The bare Leads page is "Leads" and links back to Plays from its weekly watches.

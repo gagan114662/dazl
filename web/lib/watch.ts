@@ -22,6 +22,7 @@ import { captureError } from './ops/errors.ts'
 import { alertKeysOf, migrateMonitorEvents } from './monitor-events.ts'
 import { ALERT_ROW_SQL, alertHolderStep, alertKindOf, claimAlertStep, heldElsewhere, holderOf, learnAlertKeysStep, lockAlertsStep, migratePlayAlerts, seedPlayAlertsStep, seedSignalAlertsStep, VISIBLE_LEAD, type PlayAlert } from './play-alerts.ts'
 import { cappedRunBudget, dailyRunsOn, DAY_S, PLAY_SKIPPED, freeCapApplies, FREE_DAILY_RUNS, scansTodayStep, skipNotice, skipWatchRunStep, watchIntervalS, WEEK_S } from './play-cadence.ts'
+import { reviewedWatchTime } from './play-preview.ts'
 import { watchSignalFreshness, watchSignalKey } from './discover/watch-signal.ts'
 
 export const MAX_WATCHES = 3
@@ -55,8 +56,9 @@ export interface Watch { run_budget?: string | null; id: string; user_id: string
 
 const nowS = () => Math.floor(Date.now() / 1000)
 
-export type WatchRefusal = { error: string; code: 'watch_limit' | 'watch_duplicate' }
+export type WatchRefusal = { error: string; code: 'watch_limit' | 'watch_duplicate' | 'watch_preview_changed' }
 const limitMsg = () => `You already have ${MAX_WATCHES} active ${dailyRunsOn() ? 'daily plays' : 'weekly watches'}. Pause or delete one first.`
+const PREVIEW_CHANGED: WatchRefusal = { error: 'The next run time changed. Open the preview again.', code: 'watch_preview_changed' }
 const DUPE_MSG = 'You are already watching that search.'
 
 // The one activation check (#905), used by create and resume: run inside the transaction that activates the watch.
@@ -71,13 +73,15 @@ function* activationCheck(t: Tx, userId: string, query: string, exceptId: string
   return null
 }
 
-export async function createWatch(db: Db, userId: string, query: string, icp: string, runBudget: string | null = null, now = nowS()): Promise<{ watch?: Watch; error?: string; code?: WatchRefusal['code'] }> {
+export async function createWatch(db: Db, userId: string, query: string, icp: string, runBudget: string | null = null, now = nowS(), reviewedNextRun?: number): Promise<{ watch?: Watch; error?: string; code?: WatchRefusal['code'] }> {
+  const scheduled = reviewedWatchTime(now, watchIntervalS(false), reviewedNextRun)
+  if (scheduled === null) return PREVIEW_CHANGED
   const stored = query.slice(0, 600)
   const id = randomBytes(12).toString('hex')
   const refused = await db.tx(function* (t) {
     const no = yield* activationCheck(t, userId, stored, null)
     if (no) return no
-    yield* t.run('INSERT INTO watches (id, user_id, query, icp, next_run_at, run_budget) VALUES (?, ?, ?, ?, ?, ?)', [id, userId, stored, icp, now + watchIntervalS(false), runBudget])
+    yield* t.run('INSERT INTO watches (id, user_id, query, icp, next_run_at, run_budget) VALUES (?, ?, ?, ?, ?, ?)', [id, userId, stored, icp, scheduled, runBudget])
     return null
   })
   if (refused) return refused
@@ -105,20 +109,22 @@ export async function listWatches(db: Db, userId: string) {
 // true when done, false when the watch is not this tenant's, or a refusal when resuming would break the active cap or
 // duplicate an active query. A refused resume leaves the watch paused with its reason and schedule untouched; resuming
 // an already-active watch is a no-op that keeps its next_run_at.
-export async function watchAction(db: Db, userId: string, id: string, action: 'pause' | 'resume' | 'delete', now = nowS()): Promise<boolean | WatchRefusal> {
+export async function watchAction(db: Db, userId: string, id: string, action: 'pause' | 'resume' | 'delete', now = nowS(), reviewedNextRun?: number): Promise<boolean | WatchRefusal> {
   if (action === 'delete') return (await db.run('DELETE FROM watches WHERE id = ? AND user_id = ?', [id, userId])).changes === 1
   if (action === 'pause') return (await db.run('UPDATE watches SET active = 0, paused_reason = NULL WHERE id = ? AND user_id = ?', [id, userId])).changes === 1
   return db.tx(function* (t): TxBody<boolean | WatchRefusal> {
     // lock first, then read the watch, so a concurrent resume of the same or a sibling watch is seen
     if (t.kind === 'pg') yield* t.get("SELECT pg_advisory_xact_lock(hashtextextended('watch_activate:' || ?, 0)) AS x", [userId])
-    const w = yield* t.get<{ query: string; active: number }>('SELECT query, active FROM watches WHERE id = ? AND user_id = ?', [id, userId])
+    const w = yield* t.get<{ query: string; active: number; next_run_at: number }>('SELECT query, active, next_run_at FROM watches WHERE id = ? AND user_id = ?', [id, userId])
     if (!w) return false
-    if (w.active === 1) return true
+    if (w.active === 1) return reviewedNextRun === undefined || reviewedNextRun === Number(w.next_run_at) ? true : PREVIEW_CHANGED
     const no = yield* activationCheck(t, userId, w.query, id)
     if (no) return no
     // the next run is one of the play's own intervals away: a day for the first play's repeat, a week otherwise
     const every = watchIntervalS(yield* isFirstPlayRepeatStep(t, userId, id))
-    return (yield* t.run('UPDATE watches SET active = 1, paused_reason = NULL, next_run_at = ? WHERE id = ? AND user_id = ? AND active = 0', [now + every, id, userId])).changes === 1
+    const scheduled = reviewedWatchTime(now, every, reviewedNextRun)
+    if (scheduled === null) return PREVIEW_CHANGED
+    return (yield* t.run('UPDATE watches SET active = 1, paused_reason = NULL, next_run_at = ? WHERE id = ? AND user_id = ? AND active = 0', [scheduled, id, userId])).changes === 1
   })
 }
 

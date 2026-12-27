@@ -35,6 +35,7 @@ export async function GET(req: NextRequest) {
   const interest = await readPlanInterest(db, user.actorId)
   return NextResponse.json({
     finished_searches: finished,
+    preview_now: Math.floor(Date.now() / 1000),
     // GetFoolish/dazl-qa#2: whether a plan can be bought (lib/beta.ts), so no page words a refusal around one that cannot
     billing_available: billingAvailable(),
     can_manage_billing: can(user.role, 'billing'),

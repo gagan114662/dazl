@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { pgDb, type Db } from '../lib/db/client.ts'
 import { createWatch, watchAction, MAX_WATCHES } from '../lib/watch.ts'
+import { playAllowance, playConfirmation, previewWatchTime } from '../lib/play-preview.ts'
 import { createMonitor, MONITOR_LIMITS } from '../lib/monitors.ts'
 import { bothEngines, type EngineCtx } from './helpers/engines.ts'
 
@@ -79,4 +80,31 @@ bothEngines('concurrent monitor creates respect the stored-monitor limit', async
     assert.equal(Number((await c.db.get<{ n: number }>('SELECT count(*) AS n FROM monitors WHERE user_id = ?', [A]))!.n), max)
     assert.ok('id' in await createMonitor(c.db, B, { query: 'b monitor' }, NOW), 'other tenant unaffected')
   })
+})
+
+bothEngines('#2345: the reviewed date is saved, with stale and foreign resumption refused', async ({ db }) => {
+  const next = previewWatchTime(NOW, WEEK)
+  const blocked = await createWatch(db, A, 'too early', ICP, null, NOW, NOW + WEEK - 1)
+  assert.equal(blocked.code, 'watch_preview_changed')
+  const { watch } = await createWatch(db, A, 'scheduled fixture', ICP, null, NOW, next)
+  assert.ok(watch)
+  assert.equal(Number(watch.next_run_at), next)
+  assert.equal(await watchAction(db, A, watch.id, 'pause', NOW), true)
+  assert.equal(await watchAction(db, B, watch.id, 'resume', NOW + 20, next), false)
+  const expired = await watchAction(db, A, watch.id, 'resume', NOW + 121, next)
+  assert.equal(typeof expired === 'object' && expired.code, 'watch_preview_changed')
+  assert.equal(await activeCount(db, A), 0)
+  assert.equal(await watchAction(db, A, watch.id, 'resume', NOW + 20, next), true)
+  assert.equal(await watchAction(db, A, watch.id, 'resume', NOW + 30, next), true)
+  const observed = await db.get<{ next_run_at: number }>('SELECT next_run_at FROM watches WHERE id = ?', [watch.id])
+  assert.equal(Number(observed?.next_run_at), next)
+  assert.equal(await activeCount(db, A), 1)
+
+  const usage = { has_key: true, plan: 'free' as const, scan_limit: 50 }
+  const copy = playConfirmation(watch.query, 'Fixed preview time', playAllowance(usage, false, false), 'Resume')
+  assert.match(copy, /scheduled fixture/)
+  assert.match(copy, /Fixed preview time/)
+  assert.match(copy, /50 workspace searches per month/)
+  assert.match(playAllowance({ has_key: false, plan: 'pro', scan_limit: null }, false, false), /pauses without one/)
+  assert.match(playAllowance({ has_key: false, plan: 'free', scan_limit: 50, trial: { cap: 3 } }, true, true), /3 trial searches/)
 })
