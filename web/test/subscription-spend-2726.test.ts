@@ -6,6 +6,7 @@ import { anthropicModel, ProviderError } from '../lib/llm/provider.ts'
 import { poolRows, sharedPool } from '../lib/llm/spend-pool.ts'
 import { guardProvider, PooledGuard, SpendGuard, SpendRefused } from '../lib/llm/spend-guard.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
+import { DISCOVERY_MODEL_REASON } from '../lib/scan/job-cost.ts'
 import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { reserveScanSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, unitCostUsd } from '../lib/scan/spend-cap.ts'
 import { reapStaleJobs, STALE_RUNNING_S } from '../lib/scan/store.ts'
@@ -166,11 +167,14 @@ for (const shutdown of [false, true]) {
   })
 }
 
-for (const funding of ['user', 'trial'] as const) {
-  test(`#2726 a reclaimed ${funding} search does not discount its shutdown hold twice`, async () => {
+for (const [funding, malformed] of [['user', false], ['trial', false], ['user', true]] as const) {
+  test(`#2726 a reclaimed ${funding} search does not discount its ${malformed ? 'kept receipt' : 'shutdown hold'} twice`, async () => {
     let handedBack: number | undefined
-    const stub = world({ companies: 1, usage: call => costing(call.n === 1 ? 0.12 : call.n === 2 ? 0.60 : 0.01), onModel: call => {
-      if (call.n === 1) handedBack = requeueInFlightForShutdown(scan.db)
+    const estimateUsd = 0.04
+    const stub = world({ companies: 1, usage: call => costing(call.n === 1 ? 0.12 : call.n === 2 ? (malformed ? 0.62 : 0.60) : 0.01), onModel: call => {
+      if (call.n !== 1) return
+      if (malformed) return Response.json({ model: CONTRACT.model, response: '[', usage: costing(estimateUsd) })
+      handedBack = requeueInFlightForShutdown(scan.db)
     } })
     const scan = await scanOf(stub, undefined, (db, id) => {
       db.prepare('UPDATE scan_jobs SET funded_by = ? WHERE id = ?').run(funding, id)
@@ -186,19 +190,28 @@ for (const funding of ['user', 'trial'] as const) {
         const untrack = trackInFlight(job)
         try {
           const ctx = { db: sqliteDb(db), jobId: id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), accountLimits: null }
-          await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.14, readPage: stub.readPage }))
+          await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: malformed ? 0.11 : 0.14, readPage: stub.readPage }))
         } finally { untrack() }
-        assert.equal(handedBack, 1)
+        if (malformed) {
+          db.prepare('UPDATE scan_jobs SET claimed_at = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - STALE_RUNNING_S - 1, id)
+          reapStaleJobs(db)
+        } else assert.equal(handedBack, 1)
         assert.equal(stub.calls.length, 1)
-        const hold = scan.calls().find(call => call.reason === 'interrupted_kept')
+        const hold = scan.calls().find(call => call.status === 'kept')
         assert.ok(hold && hold.reserve_usd > 0)
+        assert.equal(hold.actual_usd, null)
+        if (malformed) {
+          const reason = hold.reason
+          assert.ok(reason !== null && reason.startsWith(DISCOVERY_MODEL_REASON))
+          assert.ok(Math.abs(Number(reason.slice(DISCOVERY_MODEL_REASON.length)) - estimateUsd) < 0.00001)
+        } else assert.equal(hold.reason, 'interrupted_kept')
         const reclaimed = claimKeyedJob(db, id)
         assert.ok(reclaimed)
         await runJob(db, reclaimed, scan.deps)
         const resumed = stub.calls.slice(1).map(call => call.kind)
-        console.log(JSON.stringify({ funding, shutdown_hold_usd: hold.reserve_usd, reclaimed_steps: resumed }))
-        assert.ok(resumed.includes('buyer_candidates'), 'the next discovery step fits in the original model room less the hold')
-        assert.equal(scan.row().spent, hold.reserve_usd, 'the cash ledger still holds the full interrupted reservation')
+        console.log(JSON.stringify({ funding, kept_cash_usd: hold.reserve_usd, prior_model_usd: malformed ? estimateUsd : hold.reserve_usd, reclaimed_steps: resumed }))
+        assert.ok(resumed.includes('buyer_candidates'), 'the next discovery step fits after prior model usage is counted once')
+        assert.equal(scan.row().spent, hold.reserve_usd, 'the cash ledger still holds the full reservation')
       })
     } finally { globalThis.fetch = realFetch; scan.db.close() }
   })

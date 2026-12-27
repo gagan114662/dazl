@@ -105,9 +105,9 @@ paths keep the guards above.
    is refused ends `budget_stopped`; a refused TinyFish call reads as its count cap; a refused render renders nothing;
    a refused Apollo/PDL lookup is a failed lookup (its claim holds, as any failed lookup's does), and
    its workspace credit reservation is refunded, because no request was sent.
-3. **Settle once**, after the call, to the incremental charge (`settled`); a replay changes nothing. A failed call, or
-   one with no usable cost, keeps its full worst case (`kept`). A crash between reserve and settle leaves `reserved` at the
-   worst case, which every later attempt of the scan still counts: never released.
+3. **Settle once**, after the call, to the incremental charge (`settled`); a replay changes nothing. A closed call
+   without a known cash charge keeps its full worst case (`kept`). A crash before settlement, or a transport loss where
+   dispatch may have happened and no receipt came back, leaves an unresolved `reserved` hold. That hold blocks reclaim.
    Key-funded calls settle to their reported cost. A verified subscription answer with readable usage settles at USD 0
    on the cash ledger and the account pool. That receipt distinguishes a zero charge from a missing ledger on status and
    trial allowance reads. Its list-price estimate counts toward the model ceiling; discovery stores the estimate with
@@ -116,7 +116,8 @@ paths keep the guards above.
    A TinyFish step independently priced by the trial but priced at zero by the cash cap keeps its debit on the trial booking.
    A mixed-plan gateway refusal releases its hold only on proof the request did not run. A refused connection before
    dispatch can be retried. A complete but malformed reply with readable usage keeps the worst-case cash hold and its model
-   estimate; any existing format fallback still has to fit the remaining budget. A lost response body after possible dispatch
+   estimate. On reclaim the hold still counts in the cash ledger, but only the estimate reduces model room. Any format fallback
+   still has to fit both limits. A lost response body after possible dispatch
    leaves the hold `reserved`, marks it `maybe_billed`, and stops further dispatch. The unresolved hold blocks hand-back.
    If the marker is pending or failed at shutdown, the worker leaves the attempt's model reservations untouched so the
    unresolved hold still prevents requeue even before the marker is durable.
@@ -257,9 +258,10 @@ Afterwards the row is settled as described under the hard per-scan cap above. Th
 The worst-case reservation of an uncertain call stays counted in every window (no automatic release). The owner starts a new scan on purpose.
 That amount is dazl's cost, never the person's charge (#2124; owner rule 2026-12-12, a failed search is never charged): the stopped search's
 outcome says dazl did not charge the person, and its Try again is that new scan on purpose, through the same reservation and limits as any search.
-Every paid vendor path follows the same rule (model, TinyFish search/fetch, Apollo org/people, PDL, render): a timeout/dropped connection after send, a 5xx, an unlisted
-status or an unreadable answer leaves the row 'reserved' (maybe billed; any later retry, reap or re-claim of that scan fails closed). Only the statuses
-the vendors document as rejections (400, 401, 403, 404, 413, 429; PDL 404 = no match, not billed) settle as 'kept'. That list is a reviewed ASSUMPTION: the
+Across paid vendors (model, TinyFish search/fetch, Apollo org/people, PDL, render), an unresolved transport outcome after possible dispatch
+leaves the hold 'reserved', so automatic replay fails closed. A complete mixed-plan reply with malformed content and readable usage is not a lost
+receipt: it becomes 'kept' as shown above. Documented vendor rejections (400, 401, 403, 404, 413, 429; PDL 404 = no match, not billed)
+also keep the hold unless the response proves no charge. That list is a reviewed ASSUMPTION: the
 Anthropic (https://docs.anthropic.com/en/api/errors) and OpenAI (https://developers.openai.com/api/docs/guides/error-codes) pages name these as rejected-request
 errors but state no billing guarantee. A scan that carries on after a swallowed non-model failure still finishes normally; its 'reserved' row only matters if it is later retried.
 Trade-off: a transient TinyFish timeout followed by a worker restart now ends the scan accounting_uncertain instead of re-running it. That is the intended fail-closed price.

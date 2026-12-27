@@ -304,21 +304,21 @@ const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subsc
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
 
-// A shutdown-kept Claude call has no receipt or stage marker. Count its worst case rather than give the reclaimed search that model room again.
+// A kept row still uses cash room. Its model cost is the receipt's estimate, or the full hold if shutdown left no receipt.
 export async function priorDiscoveryModelSpend(): Promise<{ modelUsd: number; cashHeldUsd: number }> {
   const ctx = scanSpendContext()
   let modelUsd = 0, cashHeldUsd = 0
   if (!ctx || ctx.attempt <= 1) return { modelUsd, cashHeldUsd }
-  const rows = await asDb(ctx.db).all<{ reason: string; reserve_usd: number | string }>(`SELECT reason, reserve_usd FROM scan_spend_calls
+  const rows = await asDb(ctx.db).all<{ reason: string; reserve_usd: number | string; status: 'settled' | 'kept' }>(`SELECT reason, reserve_usd, status FROM scan_spend_calls
     WHERE user_id = ? AND scan_job_id = ? AND attempt < ? AND kind = 'llm.anthropic'
       AND ((status IN ('settled', 'kept') AND reason LIKE ?) OR (status = 'kept' AND reason = ?))`,
     [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%', INTERRUPTED_MODEL_HOLD_REASON])
-  for (const { reason, reserve_usd } of rows) {
-    const keptOnShutdown = reason === INTERRUPTED_MODEL_HOLD_REASON
-    const estimate = Number(keptOnShutdown ? reserve_usd : reason.slice(DISCOVERY_MODEL_REASON.length))
-    if (!(estimate > 0 && Number.isFinite(estimate))) throw new SpendRefused('ledger_unavailable')
+  for (const { reason, reserve_usd, status } of rows) {
+    const held = status === 'kept' ? Number(reserve_usd) : 0
+    const estimate = reason === INTERRUPTED_MODEL_HOLD_REASON ? held : Number(reason.slice(DISCOVERY_MODEL_REASON.length))
+    if (!(estimate > 0 && Number.isFinite(estimate) && held >= 0 && Number.isFinite(held))) throw new SpendRefused('ledger_unavailable')
     modelUsd += estimate
-    if (keptOnShutdown) cashHeldUsd += estimate
+    cashHeldUsd += held
   }
   return { modelUsd, cashHeldUsd }
 }
