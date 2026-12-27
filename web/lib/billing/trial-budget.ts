@@ -611,7 +611,7 @@ export async function settleTrialSiteRead(db: Db, tenantId: string, reservation:
 // For the free-scans counter: why a trial scan would be refused right now (null = it would run), without reserving.
 // kind 'site_read' asks the same for a website read instead: the wallet's ceilings only (trialWalletCaps), against the
 // read's reserve, so it agrees with admitTrialSiteReadBudget. reserveUsd overrides the amount checked.
-export async function trialRefusal(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read' } = {}): Promise<TrialRefusal | null> {
+export async function trialRefusal(db: Db, user: { id: string; email: string }, o: { now?: number; env?: Record<string, string | undefined>; reserveUsd?: number; kind?: 'scan' | 'site_read'; includedPlan?: boolean } = {}): Promise<TrialRefusal | null> {
   const read = o.kind === 'site_read'
   const caps = read ? trialWalletCaps(o.env) : trialCaps(o.env)
   if (!caps) return 'not_configured'
@@ -620,7 +620,7 @@ export async function trialRefusal(db: Db, user: { id: string; email: string }, 
   const env = o.env ?? process.env
   return db.tx(function* (t: Tx): TxBody<TrialRefusal | null> {
     // a website read keeps the free rules: only a search draws on the Pro allowance
-    const pro = read ? null : yield* proFor(t, user.id, env)
+    const pro = read || o.includedPlan === false ? null : yield* proFor(t, user.id, env)
     const reserveUsd = o.reserveUsd ?? (read ? TRIAL_SITE_READ_RESERVE_USD : pro?.reserveUsd ?? (caps as TrialCaps).reserveUsd)
     return yield* refusal(t, user, caps, day, reserveUsd, env, pro, !read)
   })

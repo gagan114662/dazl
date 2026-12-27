@@ -994,7 +994,7 @@ export default function LeadsClient() {
         return
       }
       const at = previewWatchTime(preview.now, interval)
-      const allowance = playAllowance(preview.usage, false, interval === 86400)
+      const allowance = playAllowance(preview.usage, interval === 86400)
       if (!window.confirm(playConfirmation(query, whenOf(at), allowance, 'Save'))) return
       await watchReq({ query, icp: profile, next_run_at: at })
     } finally { setCheckingRepeat(false) }

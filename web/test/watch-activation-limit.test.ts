@@ -100,11 +100,15 @@ bothEngines('#2345: the reviewed date is saved, with stale and foreign resumptio
   assert.equal(Number(observed?.next_run_at), next)
   assert.equal(await activeCount(db, A), 1)
 
-  const usage = { has_key: true, plan: 'free' as const, scan_limit: 50 }
-  const copy = playConfirmation(watch.query, 'Fixed preview time', playAllowance(usage, false, false), 'Resume')
+  const usage = { has_key: true, plan: 'free' as const, scan_limit: 50, scheduled_model: 'provider' as const }
+  const copy = playConfirmation(watch.query, 'Fixed preview time', playAllowance(usage, false), 'Resume')
   assert.match(copy, /scheduled fixture/)
   assert.match(copy, /Fixed preview time/)
   assert.match(copy, /50 workspace searches per month/)
-  assert.match(playAllowance({ has_key: false, plan: 'pro', scan_limit: null }, false, false), /pauses without one/)
-  assert.match(playAllowance({ has_key: false, plan: 'free', scan_limit: 50, trial: { cap: 3 } }, true, true), /3 trial searches/)
+  assert.match(playAllowance({ ...usage, scheduled_model: 'subscription' }, false), /Dazl subscription/)
+  assert.doesNotMatch(playAllowance({ ...usage, scheduled_model: 'subscription' }, false), /connected provider/)
+  assert.match(playAllowance({ ...usage, has_key: false }, false), /pauses without one/)
+  const firstRepeat = { ...usage, plan: 'pro' as const, has_key: false, scheduled_trial: { cap: 3, state: 'eligible' as const } }
+  assert.match(playAllowance(firstRepeat, true), /3 trial searches/)
+  assert.match(playAllowance({ ...firstRepeat, scheduled_trial: { cap: 3, state: 'exhausted' } }, false), /is used up/)
 })

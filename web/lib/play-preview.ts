@@ -11,15 +11,28 @@ export function reviewedWatchTime(now: number, interval: number, reviewed?: numb
   return Number.isSafeInteger(reviewed) && reviewed >= normal && reviewed <= previewWatchTime(now, interval) + 5 ? reviewed : null
 }
 
-type PlayUsage = { has_key: boolean; plan: 'free' | 'pro'; scan_limit: number | null; trial?: { cap?: number } | null }
+type PlayUsage = {
+  has_key: boolean
+  plan: 'free' | 'pro'
+  scan_limit: number | null
+  scheduled_model: 'subscription' | 'provider' | 'unavailable'
+  scheduled_trial?: { cap: number | null; state: 'eligible' | 'exhausted' | 'unavailable' } | null
+}
 
-export function playAllowance(usage: PlayUsage, mayUseTrial: boolean, dailyWatch: boolean): string {
+export function playAllowance(usage: PlayUsage, dailyWatch: boolean): string {
   const countLimit = usage.scan_limit === null ? 'No monthly search-count limit.' : `Up to ${usage.scan_limit} workspace searches per month.`
   const daily = dailyWatch && usage.plan === 'free' ? ' Daily repeats skip a day if another search already started that UTC day.' : ''
-  if (usage.has_key) return `Uses your connected provider and its billing. ${countLimit}${daily}`
-  if (!mayUseTrial) return 'Requires an eligible connected provider. This play pauses without one.'
-  const cap = usage.plan === 'free' && typeof usage.trial?.cap === 'number' ? ` (up to ${usage.trial.cap} trial searches)` : ''
-  return `Uses the existing free trial allowance${cap} if eligible. Included Pro searches are for manual searches.${daily}`
+  if (!usage.has_key && !usage.scheduled_trial) return 'Requires an eligible connected provider. This play pauses without one.'
+  if (usage.scheduled_model === 'unavailable') return 'The service subscription is currently unavailable.'
+  if (usage.has_key) {
+    const method = usage.scheduled_model === 'subscription' ? 'Uses the Dazl subscription for its model calls.' : 'Uses your connected provider for its model calls.'
+    return `${method} ${countLimit}${daily}`
+  }
+  const trial = usage.scheduled_trial!
+  const cap = trial.cap === null ? '' : ` (up to ${trial.cap} trial searches)`
+  if (trial.state === 'exhausted') return `The free trial allowance${cap} is used up. This play cannot run on it.`
+  if (trial.state === 'unavailable') return `The free trial allowance${cap} is currently unavailable for this play.`
+  return `Uses the existing free trial allowance${cap} if eligible at run time. Included Pro searches apply to manual searches.${daily}`
 }
 
 export function playConfirmation(query: string, next: string, allowance: string, action: 'Resume' | 'Save'): string {
@@ -30,12 +43,14 @@ function readPlayUsage(value: unknown): PlayUsage | null {
   if (!value || typeof value !== 'object') return null
   const usage = value as Partial<PlayUsage>
   if ((usage.plan !== 'free' && usage.plan !== 'pro') || typeof usage.has_key !== 'boolean'
+    || (usage.scheduled_model !== 'subscription' && usage.scheduled_model !== 'provider' && usage.scheduled_model !== 'unavailable')
     || (usage.scan_limit !== null && typeof usage.scan_limit !== 'number')) return null
   return usage as PlayUsage
 }
 
-export async function readPlayPreview(): Promise<{ usage: PlayUsage; now: number } | null> {
-  const answer = await fetch('/api/usage', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+export async function readPlayPreview(watchId?: string): Promise<{ usage: PlayUsage; now: number } | null> {
+  const url = watchId ? `/api/usage?scheduled_watch=${encodeURIComponent(watchId)}` : '/api/usage'
+  const answer = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10000) })
     .then(response => response.ok ? response.json() : null).catch(() => null)
   const usage = readPlayUsage(answer)
   return usage && Number.isSafeInteger(answer?.preview_now) && answer.preview_now > 0

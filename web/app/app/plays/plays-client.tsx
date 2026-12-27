@@ -113,7 +113,7 @@ export default function PlaysClient() {
     let reviewed: number | undefined
     if (action === 'resume') {
       setBusy(p.id); setErr('')
-      const preview = await readPlayPreview()
+      const preview = await readPlayPreview(p.autoRepeat ? p.id : undefined)
       if (!preview || (p.kind === 'watch' && !p.intervalSeconds)) {
         setErr('Could not check the next run or search allowance. Try again.')
         setBusy(null)
@@ -123,7 +123,7 @@ export default function PlaysClient() {
       if (p.kind === 'watch' && p.intervalSeconds) reviewed = previewWatchTime(now, p.intervalSeconds)
       const at = reviewed ?? p.scheduledAt
       const next = at == null ? 'Time not recorded' : at <= now ? 'Due on the next scheduled check' : whenOf(at)
-      const allowance = playAllowance(usage, p.autoRepeat === true, p.intervalSeconds === 86400)
+      const allowance = playAllowance(usage, p.intervalSeconds === 86400)
       if (!window.confirm(playConfirmation(p.sentence, next, allowance, 'Resume'))) { setBusy(null); return }
     }
     setBusy(p.id); setErr('')
