@@ -87,6 +87,19 @@ test('a held lead whose claimed quote is not on its page stores the source’s w
  assert.deepEqual([row.review_reason,row.signal,row.evidence_excerpt],['source_review_required',snippet,snippet])
 })
 
+for (const [label, indexed] of [
+ ['no source words were found', undefined],
+ ['the indexed words came from a different page', {url: `${listing}/archive`, text: snippet}],
+] as const) {
+ test(`#2681: the lead stays held without a quote when ${label}`, ()=>{
+  const lead=listed.find(l=>l.indexed?.text===snippet)!
+  assert.deepEqual(stored({...lead,indexed}), [{
+   company:lead.company, signal:'Source text could not be confirmed.', evidence_excerpt:null,
+   review_reason:'source_review_required', source_url:listing,
+  }])
+ })
+}
+
 test('a held lead whose quote is on its page stores that quote, not the paraphrase the page does not state', ()=>{
  const quote='Northwind Ledger opened a second office in Riverton for its sales team.'
  const lead:Checked={company:'Northwind Ledger',domain:'northwind.fixture.test',signal:'Northwind Ledger is expanding its sales team and needs more pipeline.',signal_date:null,

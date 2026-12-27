@@ -948,7 +948,7 @@ function finish(db: Database.Database, job: Job, status: 'done' | 'failed' | 'pe
     }
     for (const l of review) {
       const key = mode ? yield* discoveryKeyStep(t, job, l, true) : `review:${dedupKey(l)}`
-      const inserted = insertHeldLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt, dedup_key: key,
+      const inserted = insertHeldLeadLegacy(db, job.id, { ...l, evidence_excerpt: l.excerpt || null, dedup_key: key,
         source_kind: sourceKind(job), signal_kind: (l as ReviewLead & { signal_kind?: string | null }).signal_kind === 'hiring' ? 'hiring' : null }, now)
       if (mode) yield* t.run(IDENTIFY_DISCOVERY_LEAD, [l.company_domain ?? null, job.id, key, l.source_url])
       if (inserted) insertedKeys.add(`${dedupKey(l)}|${l.source_url}`)
@@ -1701,11 +1701,7 @@ const publicBuyerPersonLabel = (url:string|null|undefined):string => /^https?:\/
 // Owner decision 2026-12-12: the same for a person matched by name and employer on a LinkedIn result that prints no role.
 const buyerPersonLabel = (l:CheckedLead):string => !l.title&&((!!l.email&&!!l.email_source_url&&l.person_source_url===l.email_source_url)||(!!l.linkedin_url&&l.person_source_url===l.linkedin_url)) ? ROLE_NOT_CONFIRMED : publicBuyerPersonLabel(l.person_source_url)
 
-// A held lead shows what its source says. Until the page states it (signal_seen), the signal line is the model's own account: the
-// search classifier's reason for proposing the company ("... it is a potential buyer for ..."), or a paraphrase the check did not find
-// stated. Production, Dec 2026: two companies off one listing held the same such sentence as their signal and their quote. In its
-// place, as signal and quote, goes the quote the check found on the page, else the words of that same page naming the company
-// (hermes-search.ts sourceWords), never a quote the check did not find; a lead with neither keeps its line. A shown lead is not touched.
+// Indexed words belong to their original URL; research can change the cited page before this lead is saved.
 function heldSourceWords(l: CheckedLead): string | null {
   if (l.signal_seen) return null
   if (l.quote_on_page && l.evidence_quote?.trim()) return l.evidence_quote
@@ -1716,7 +1712,10 @@ function discoveryReviewLead(l: CheckedLead, now: number): ReviewLead {
   const words = heldSourceWords(l)
   return {
     ...discoveredLead(l, now),
-    ...(words ? { signal: words.slice(0, 500), excerpt: words.slice(0, 400) } : {}),
+    ...(!l.signal_seen ? {
+      signal: words?.slice(0, 500) ?? 'Source text could not be confirmed.',
+      excerpt: words?.slice(0, 400) ?? '',
+    } : {}),
     review_reason: l.contradicted_conditions?.length ? CONDITION_CONTRADICTED : missingQuote ? 'quote_unconfirmed' : 'source_review_required',
     ...(missingQuote ? { event_date_proof: null, event_date_proof_note: null } : {}),
     ...(l.proof_check ? { timing_note: l.proof_check === 'spend_cap' ? 'Proof not checked (spend cap).' : 'Proof could not be checked.' } : {}),
