@@ -19,7 +19,18 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link className="inline-flex min-h-11 items-center underline" href="/app/leads">Back to Leads</Link>
       <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0].company}</h1>
-      <h2 className="mb-2 mt-7 text-lg font-semibold">Saved leads</h2>
+      <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
+      <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
+      <CompanyLeadList title="Research only" leads={leads.filter(lead => lead.holdState === 'research')} />
+    </section>
+  )
+}
+
+function CompanyLeadList({ title, leads }: { title: string; leads: Awaited<ReturnType<typeof readSavedCompany>> }) {
+  if (!leads.length) return null
+  return (
+    <>
+      <h2 className="mb-2 mt-7 text-lg font-semibold">{title}</h2>
       <ul className="card divide-y divide-[var(--line)]">
         {leads.map(lead => {
           const personSource = publicSourceUrl(lead.person?.source ?? null)
@@ -28,6 +39,7 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
               <Link className="break-words font-medium underline" href={'/app/leads?job_id=' + encodeURIComponent(lead.jobId) + '&lead=' + encodeURIComponent(lead.id)}>
                 {plainResearchText(lead.signal) ?? 'Open lead'}
               </Link>
+              {lead.holdNote && <p className="text-sm text-[var(--ink-2)]">{lead.holdNote}</p>}
               {lead.person && (
                 <p className="text-sm">
                   {[lead.person.name, lead.person.title].filter(Boolean).join(' · ')}
@@ -40,6 +52,6 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
           )
         })}
       </ul>
-    </section>
+    </>
   )
 }
