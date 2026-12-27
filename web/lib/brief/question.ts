@@ -27,16 +27,16 @@ export async function selectBriefFacts(question: string, statements: BriefStatem
   if (!topic) return []
   const companyLabel = companyLabels.get(topic)
   const eligible = new Map<number, BriefStatement>()
+  const kind = topic === 'match' ? 'signal' : topic
   const candidates = statements.flatMap((fact, id) => {
     if (topic === 'match' ? fact.section !== 'why' : !companyLabel || fact.section !== 'company' || !fact.text.startsWith(companyLabel)) return []
     eligible.set(id, fact)
-    const kind = topic === 'match' ? (fact.text.startsWith('The source says: ') ? 'evidence' : 'signal') : topic
     return [{ id, kind }]
   })
   if (!candidates.length) return []
 
   // Saved prose, links, and the original question can all contain contact data. The provider receives only fixed labels and indexes.
-  const prompt = `Choose up to three candidate ids for the question topic. For a match, prefer the saved signal and include its supporting evidence if available.
+  const prompt = `Choose up to three candidate ids for the question topic.
 Return only a JSON array of ids from the candidates, or [] if none answer the question.
 ${JSON.stringify({ topic, candidates })}`
   const ids: unknown = JSON.parse(await choose(prompt))

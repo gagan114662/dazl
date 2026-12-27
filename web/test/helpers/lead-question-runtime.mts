@@ -27,7 +27,7 @@ test('POST /api/leads/[lead]/brief answers from a saved public source, refuses f
   const author = JSON.parse(post.blocks[0]).author as { name: string; jobTitle: string }
   const email = `${author.name.toLowerCase().replace(/ /g, '.')}@${domain}`
   const signal = `${post.title}. Press contact: ${email}`
-  const quote = `${post.title}. For interviews, contact ${author.name} at ${email}.`
+  const quote = `For interviews, contact ${author.name} at ${email}.`
   db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, source_kind, signal, evidence_excerpt, source_url, score)
     VALUES (?, ?, ?, ?, 'discover', ?, ?, ?, 80)`).run(saved, job, post.company, domain, signal, quote, post.url)
   const enrich = db.prepare(`INSERT INTO lead_enrichments
@@ -87,17 +87,36 @@ test('POST /api/leads/[lead]/brief answers from a saved public source, refuses f
     assert.ok(!prompt.includes(email) && !prompt.includes(author.name), 'the prompt must omit saved contact data')
     assert.deepEqual(await answer.json(), { facts: [{ section: 'why', text: signal, source: post.url, date: null }] })
     assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)!), {
-      topic: 'match', candidates: [{ id: 0, kind: 'signal' }, { id: 1, kind: 'evidence' }],
+      topic: 'match', candidates: [{ id: 0, kind: 'signal' }],
     })
+  })
+
+  await t.test('a saved press-contact quote cannot stand in for the match reason', async () => {
+    modelText = '[1]'
+    const answer = await ask(why)
+    assert.equal(answer.status, 503, 'selecting the excerpt instead of the saved match signal must fail closed')
+    assert.deepEqual(await answer.json(), { error: 'dazl could not answer this question right now.' })
+  })
+
+  await t.test('with an excerpt but no match signal the answer is unknown without model dispatch', async () => {
+    db.prepare('UPDATE leads SET signal = ? WHERE id = ?').run(' ', saved)
+    try {
+      modelText = '[0]'
+      const before = requests.length
+      const answer = await ask(why)
+      assert.equal(answer.status, 200)
+      assert.equal((await answer.json()).facts.length, 0, 'an excerpt alone does not establish why the lead matched')
+      assert.equal(requests.length, before)
+    } finally { db.prepare('UPDATE leads SET signal = ? WHERE id = ?').run(signal, saved) }
   })
 
   await t.test('a known topic cannot select another saved topic', async () => {
     const website = 'What is their website?'
     modelText = '[0]'
     assert.equal((await ask(website)).status, 503, 'a saved match fact cannot answer a website question')
-    modelText = '[2]'
+    modelText = '[1]'
     assert.deepEqual(await (await ask(website)).json(), { facts: [{ section: 'company', text: `Website: ${domain}`, source: `https://${domain}/`, date: null }] })
-    modelText = '[3]'
+    modelText = '[2]'
     assert.deepEqual(await (await ask('What industry are they in?')).json(), { facts: [{ section: 'company', text: 'Industry: Construction payroll software', source: post.url, date: null }] })
     const before = requests.length
     assert.deepEqual(await (await ask('What technologies do they use?')).json(), { facts: [] })

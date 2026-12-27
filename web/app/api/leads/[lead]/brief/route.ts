@@ -28,7 +28,7 @@ type Row = {
 const noStore = { 'cache-control': 'no-store' }
 const refuse = (status: number, error: string) => NextResponse.json({ error }, { status, headers: noStore })
 
-async function savedBrief(lead: string, tenantId: string) {
+async function savedBrief(lead: string, tenantId: string, use: 'export' | 'question') {
   if (!/^[a-f0-9]{24}$/.test(lead)) return refuse(404, 'Not found')
   const db = await getDb()
   // #830: a lead of another workspace is not found, the same as one that does not exist
@@ -51,7 +51,9 @@ async function savedBrief(lead: string, tenantId: string) {
   } catch { return refuse(503, 'dazl could not read this lead\'s checks, so no brief was made. Try again in a minute.') }
   const facts = await db.all<BriefFact>(`SELECT e.kind, e.connector, e.value, e.label, e.source_url, e.retrieved_at FROM lead_enrichments e
       WHERE e.lead_id = ? AND e.tenant_id = ? ORDER BY e.insert_seq`, [lead, tenantId])
-  return { db, now, brief: accountBrief(row, facts, { gateHeld, now }) }
+  // An excerpt can come from the right page without saying why the lead matched.
+  const briefLead = use === 'question' ? { ...row, evidence_excerpt: null } : row
+  return { db, now, brief: accountBrief(briefLead, facts, { gateHeld, now }) }
 }
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ lead: string }> }) {
@@ -61,7 +63,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ lead
   const no = denied(user, 'export'); if (no) return no
   const format = req.nextUrl.searchParams.get('format') ?? 'docx'
   if (format !== 'docx' && format !== 'csv' && format !== 'print') return refuse(400, 'format must be docx, csv or print')
-  const saved = await savedBrief(lead, user.tenantId)
+  const saved = await savedBrief(lead, user.tenantId, 'export')
   if (saved instanceof NextResponse) return saved
   const { brief, now } = saved
   await audit(user, req, { action: 'export.brief', resource: 'lead', id: lead, summary: { format, statements: brief.statements.length, left_out: brief.leftOutNoSource + brief.leftOutUnconfirmed } })
@@ -88,7 +90,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ lea
   const question = typeof body?.question === 'string' ? body.question.trim() : ''
   if (!question || question.length > LEAD_QUESTION_MAX) return refuse(400, `Enter a question of up to ${LEAD_QUESTION_MAX} characters.`)
   const { lead } = await params
-  const saved = await savedBrief(lead, user.tenantId)
+  const saved = await savedBrief(lead, user.tenantId, 'question')
   if (saved instanceof NextResponse) return saved
   try {
     const model = ownerGuarded(saved.db, user.tenantId, subscriptionProvider)
