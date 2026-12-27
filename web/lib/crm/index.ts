@@ -23,7 +23,7 @@ export function saveCrmConfig(db: Database.Database, tenantId: string, cfg: CrmC
     // For CRM this timestamp marks the current credential, including an in-place reconnect.
     db.prepare('UPDATE tenant_connectors SET created_at = ? WHERE tenant_id = ? AND connector = ?')
       .run(Math.floor(Date.now() / 1000), tenantId, CONNECTOR)
-  })()
+  }).immediate()
 }
 export function getCrmConfig(db: Database.Database, tenantId: string, master?: Buffer): CrmConfig | null {
   return parseCrmConfig(getEnabledCredential(db, tenantId, CONNECTOR, master))

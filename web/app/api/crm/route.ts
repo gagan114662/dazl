@@ -19,6 +19,7 @@ export async function GET(req?: NextRequest) {
   let cfg: ReturnType<typeof getCrmConfig>
   try { cfg = getCrmConfig(db, user.tenantId) }
   catch {
+    captureError(new Error('Saved CRM credential could not be read'), { source: 'route', where: '/api/crm', method: 'GET', requestId: req && requestIdOf(req) })
     return NextResponse.json({ error: 'The saved CRM connection could not be read.', code: 'crm_credential_unreadable' }, { status: 503 })
   }
   // Status only. The key/URL is never returned.
