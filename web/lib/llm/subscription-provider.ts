@@ -2,12 +2,12 @@
 // operator's subscription on another host. No API key is sent and nothing here ever calls api.anthropic.com, so a call through
 // the link cannot bill an API key. It is used only when the link's address, its token and the subscription switch are all set;
 // a link that is down, or that does not state the bounded subscription contract, fails the call - it never falls back to a key.
-import { ProviderError, type DetailedCompletion, type Provider } from './provider.ts'
-import { SpendRefused } from './spend-guard.ts'
+import { ProviderError, type CompletionUsage, type DetailedCompletion, type Provider } from './provider.ts'
+import { markSubscriptionCompletion, SpendRefused } from './spend-guard.ts'
 import { connectionLost, waitForGateway } from './gateway-outage.ts'
 import { gatewayBusy, gatewayBusyPause, GATEWAY_BUSY_RETRIES, provenProviderLimit } from './gateway-busy.ts'
 import { configuredTimeoutMs } from './timeout-env.ts'
-import { modelCostUsd, reserveScanSpend, servedCostUsd } from '../scan/spend-cap.ts'
+import { modelCostUsd, reserveScanSpend, servedCostUsd, subscriptionEstimateUsd } from '../scan/spend-cap.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from './chatgpt-test.ts'
 import { apiKeyAccess } from './model-access.ts'
 
@@ -37,6 +37,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
   const codex = onChatgptTest() // the operator's own test accounts: the link's Codex transport (lib/llm/chatgpt-test.ts)
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${link.token}` }
   let handover = false // the link takes 'plans': Claude first, ChatGPT when Claude is at its limit (ops/hermes_buyer_gateway.py plans_complete)
+  let subscription = false
   const healthUrl = new URL('/health', link.url)
   const check = async () => {
     const health = await fetchImpl(healthUrl, { headers, signal: AbortSignal.timeout(10_000) })
@@ -52,6 +53,7 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
       c = await check()
     }
     handover = codex && c.plan_handover === true
+    subscription = codex ? handover && (c.subscription_auth === true || c.claude_code === true) : c.subscription_auth === true
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
   let res: Response, busy: string | null = null
   for (let retry = 0; ; retry++) {
@@ -73,7 +75,15 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
   }
   let data: Record<string, unknown>
-  try { data = await res.json() as Record<string, unknown> } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain') }
+  try {
+    data = await res.json() as Record<string, unknown>
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('subscription_link_unreadable')
+  } catch {
+    const settlement = hold?.settle(null)
+    hold?.uncertain()
+    await settlement
+    throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain')
+  }
   const u = (data.usage ?? {}) as Record<string, unknown>
   const usage = { input_tokens: num(u.input_tokens), output_tokens: num(u.output_tokens), cache_read_input_tokens: num(u.cache_read_input_tokens), cache_creation_input_tokens: num(u.cache_creation_input_tokens) }
   for (const k of Object.keys(usage) as (keyof typeof usage)[]) if (usage[k] === undefined) delete usage[k]
@@ -83,7 +93,25 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     ...(Object.keys(usage).length ? { usage } : {}),
     ...(typeof data.stop_reason === 'string' ? { stop: data.stop_reason } : {}),
   }
-  if (hold) await hold.settle(codex && out.model === CODEX_MODEL ? 0 : servedCostUsd(out.model, out.usage))
+  const codexAnswer = codex && out.model === CODEX_MODEL
+  // Price the raw receipt before filtering fields for consumers of DetailedCompletion.
+  const subscriptionAnswer = subscription && !codexAnswer
+  const cost = codexAnswer ? 0 : subscriptionAnswer ? subscriptionEstimateUsd(out.model, data.usage as CompletionUsage | undefined) : servedCostUsd(out.model, out.usage)
+  if (subscriptionAnswer) {
+    if (data.refusal || data.error || out.stop === 'refusal') {
+      hold?.rejected(res.status)
+      await hold?.settle(null)
+      throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
+    }
+    if (!out.text.trim() || cost === null) {
+      const settlement = hold?.settle(null)
+      hold?.uncertain()
+      await settlement
+      throw new ProviderError('retry', out.text.trim() ? 'subscription_link_usage_unknown' : 'subscription_link_unreadable', 'uncertain')
+    }
+    markSubscriptionCompletion(out, cost)
+  }
+  await hold?.settle(subscription ? 0 : cost, subscriptionAnswer && cost !== null ? { estimateUsd: cost } : undefined)
   return out
 }
 

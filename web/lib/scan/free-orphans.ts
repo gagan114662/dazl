@@ -9,12 +9,11 @@
 //    lib/search/tinyfish.ts (the same rule inside a live process). A free call a live attempt flagged maybe billed (a 402) carries
 //    reason 'maybe_billed' (spend-cap.ts uncertainDurable()) and is NOT settled here.
 //
-// 2. A MODEL call this process itself abandons at a graceful shutdown (a deploy's SIGTERM): the staging scan #1157 was filed for died
-//    3 seconds into a model call when a deploy stopped the process. The hand-back knows exactly which call it is abandoning (this
-//    attempt's own), so the call is recorded 'kept': charged at its reserved worst case, as an in-process settle with an unknown cost
-//    is (reason 'interrupted_kept'). The accounting is then certain, and the scan goes back to pending and runs again on the next
-//    process. ONLY the hand-back does this. A scan whose process died without one (a crash, SIGKILL, out of memory) is found by a
-//    reaper, which cannot tell an abandoned call from one still in flight on another host: it keeps the fail-closed rule.
+// 2. An ordinary MODEL hold this process itself abandons at graceful shutdown: only hand-back can keep it at its
+//    reserved worst case ('interrupted_kept') and return the scan to pending. A lost response body after possible dispatch
+//    is different: the call stays 'reserved' with 'maybe_billed', so the scan cannot be handed back. If that marker is still
+//    being saved or its write failed, hand-back skips the model sweep for the attempt; otherwise an unmarked unresolved hold
+//    could look ordinary. A reaper after a crash cannot make this distinction and leaves reserved model rows untouched.
 //
 // A priced non-model call (a priced TinyFish call, Apollo, PDL, render) is untouched everywhere, and so is every spend cap: a kept
 // call stays counted at its worst case against the scan's own cap, so a re-run cannot spend past it.
@@ -32,7 +31,8 @@ export const SETTLE_FREE_ORPHANS_STALE_SQL = `${FREE} AND user_id = ? AND scan_j
 export const SETTLE_FREE_ORPHANS_BIND_SQL = `${FREE} AND user_id = ? AND scan_job_id = ? AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND (status = 'pending' OR (status = 'running' AND claimed_at <= ?)))`
 // params: now, userId, jobId, attempt. The attempt this process owns and is handing back: its own rows only.
 export const SETTLE_FREE_ORPHANS_JOB_SQL = `${FREE} AND user_id = ? AND scan_job_id = ? AND attempt = ?`
+export const INTERRUPTED_MODEL_HOLD_REASON = 'interrupted_kept'
 // params: now, userId, jobId, attempt. Case 2 above: the hand-back only.
-export const KEEP_MODEL_CALLS_JOB_SQL = "UPDATE scan_spend_calls SET status = 'kept', reason = 'interrupted_kept', settled_at = ? WHERE status = 'reserved' AND kind IN ('llm.anthropic', 'llm.openai') AND reason IS NULL AND user_id = ? AND scan_job_id = ? AND attempt = ?"
+export const KEEP_MODEL_CALLS_JOB_SQL = `UPDATE scan_spend_calls SET status = 'kept', reason = '${INTERRUPTED_MODEL_HOLD_REASON}', settled_at = ? WHERE status = 'reserved' AND kind IN ('llm.anthropic', 'llm.openai') AND reason IS NULL AND user_id = ? AND scan_job_id = ? AND attempt = ?`
 
 export const numbered = (sql: string): string => { let i = 0; return sql.replace(/\?/g, () => `$${++i}`) }

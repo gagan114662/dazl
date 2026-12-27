@@ -9,6 +9,7 @@ import { admitTrialScan, ledger, linkTrialReservation, settleTrialReservation, t
 import { scanOutcome } from '../lib/scan/scan-outcome.ts'
 import { readTrialStatus } from '../lib/scan/trial.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { withUnreadSpend } from './helpers/spend-read-fault.ts'
 
 const NOW = 1_800_000_000, DAY = trialDay(NOW, 'UTC') // #2054: no saved zone on these accounts: the UTC fallback day
 const caps = { DAZL_TRIAL_SCAN_RESERVE_USD: '0.30', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '1', DAZL_TRIAL_GLOBAL_DAILY_USD: '10', TINYFISH_API_KEY: 'tf-fixture', DAZL_TRIAL_TINYFISH_SEARCH_USD: '0', DAZL_TRIAL_TINYFISH_FETCH_USD: '0', DAZL_TRIAL_ANTHROPIC_KEY: 'sk-fixture' }
@@ -135,7 +136,6 @@ const stopJob = (raw: Database.Database, id: string, spend: number | null) => {
   raw.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, finished_at, candidates, verified, needs_review, spend_reserved_usd, funded_by) VALUES (?, 'U', 'b', 'i', 'l', 'done', 'trial_budget_reached', 1800000000, 1800000000, 0, 0, 0, ?, 'trial')").run(id, spend)
 }
 const ID = 'a'.repeat(24)
-const failing = (real: ReturnType<typeof sqliteDb>, match: RegExp): ReturnType<typeof sqliteDb> => ({ ...real, get: (async (sql: string, p?: unknown[]) => { if (match.test(sql)) throw new Error('db down'); return real.get(sql, p as never) }) as never, all: (async (sql: string, p?: unknown[]) => { if (match.test(sql)) throw new Error('db down'); return real.all(sql, p as never) }) as never }) as never
 const setup = (spend: number | null, cap: number | null = null) => { const raw = new Database(':memory:'); migrateAllSqlite(raw); stopJob(raw, ID, spend); if (cap !== null) raw.prepare('UPDATE scan_jobs SET spend_cap_reserved_usd = ? WHERE id = ?').run(cap, ID); return sqliteDb(raw) }
 
 test('(a) status read: a successful read of an empty or zero column claims it; a recorded spend or a failed read does not', async () => {
@@ -146,7 +146,7 @@ test('(a) status read: a successful read of an empty or zero column claims it; a
   assert.doesNotMatch(await label(setup(0, 0.05)), /charged/, 'only the cap ledger recorded a paid call: no claim')
   assert.doesNotMatch(await label(setup(null, 0.05)), /charged/, 'cap ledger only, reservation column empty: no claim')
   assert.match(await label(setup(0, 0)), /Nothing was charged\./, 'both ledgers zero')
-  assert.doesNotMatch(await label(failing(setup(null), /spend_reserved_usd, spend_cap_reserved_usd/)), /charged/, 'the spend read FAILED: no claim')
+  assert.doesNotMatch(await label(withUnreadSpend(setup(null))), /charged/, 'the spend read FAILED: no claim')
 })
 test('(a) history list: an empty or zero column claims it; a recorded spend or a failed read does not (and the list still loads)', async () => {
   const label = async (db: ReturnType<typeof sqliteDb>) => { const j = (await historyJobs(db, 'U')).find(x => x.id === ID)!; return scanOutcome(j as never).label }
@@ -154,7 +154,7 @@ test('(a) history list: an empty or zero column claims it; a recorded spend or a
   assert.match(await label(setup(0)), /Nothing was charged\./)
   assert.doesNotMatch(await label(setup(0.12)), /charged/)
   assert.doesNotMatch(await label(setup(0, 0.05)), /charged/, 'cap ledger positive: no claim')
-  assert.doesNotMatch(await label(failing(setup(null), /spend_cap_reserved_usd AS cap FROM scan_jobs WHERE user_id/)), /charged/, 'the spend read FAILED: no claim, list intact')
+  assert.doesNotMatch(await label(withUnreadSpend(setup(null))), /charged/, 'the spend read FAILED: no claim, list intact')
 })
 test('(a) campaign page job: an empty or zero column reads as 0; a recorded spend stays', async () => {
   assert.equal((await campaignDetail(setup(null), 'U', ID))!.job.spend_usd, 0)

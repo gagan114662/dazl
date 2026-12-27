@@ -1,8 +1,8 @@
 // The buyer gateway (ops/hermes_buyer_gateway.py) is a service on the operator's machine. A restart (a deploy, a maintenance session,
 // a crash) refuses connections for a few seconds to a minute; on 2026-12-20 two force-kills of it cut a paying person's search
-// mid-run (#2124) because the first refused connection ended the step, and with it the search. A refused or dropped connection is
-// now waited out: the step is asked again once /health answers. The wait is bounded, shared by every question of one search, and
-// short enough to stay inside the job's claim window (lib/scan/store.ts: 195 s without a renewal).
+// mid-run (#2124) because the first refused connection ended the step, and with it the search. Callers wait out an outage only
+// when retrying is safe: a lost receipt after a mixed-plan dispatch is not proof of non-dispatch. The wait is shared by the
+// questions of a search and bounded by the job's claim window (lib/scan/store.ts).
 const DEFAULT_WAIT_MS = 90_000
 const POLL_MS = 3_000
 const PROBE_MS = 4_000

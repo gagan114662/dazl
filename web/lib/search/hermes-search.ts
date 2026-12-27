@@ -4,7 +4,7 @@ import {companyOnPage,isShown,type CheckedLead} from '../discover/check.ts'
 import type { DiscoverUsage } from '../discover/agent.ts'
 import { PUBLIC_SECTOR_BUYER_POLICY } from '../discover/public-sector-policy.ts'
 import type { DiscoveryRun } from '../discover/run.ts'
-import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain } from '../scan/spend-cap.ts'
+import { modelCostUsd, noteSearchBudgetRefusal, reserveScanSpend, servedCostUsd, scanModelPrice, spendAttemptRejected, spendAttemptUncertain, subscriptionEstimateUsd } from '../scan/spend-cap.ts'
 import { SpendRefused } from '../llm/spend-guard.ts'
 import { SearchRoom } from './search-room.ts'
 import { CODEX_MODEL, CODEX_TRANSPORT, PLANS_TRANSPORT, onChatgptTest } from '../llm/chatgpt-test.ts'
@@ -131,10 +131,7 @@ async function freeQueries(queries:string[],usage:DiscoverUsage,signal?:AbortSig
 const PEOPLE_QUERIES = 24, PEOPLE_GROUP = 20
 // This many companies in a row breaking, with none researched, is the search itself failing, not one bad company.
 const RESEARCH_BROKE_STOP=5
-// The search's own spending limit refused the next model call before it was sent: its budget on what its calls really cost
-// ('scan_spend_cap', analyze below), or its own cap in the ledger ('over_cap', lib/scan/spend-cap.ts). That is where a search
-// ends, not a failure. Every other refusal (the account's day or month limit, a lost claim, unsettled accounting, a provider
-// that rejected a request) is not the search's budget and still fails it.
+// The model ceiling uses list-price estimates; the scan ledger separately caps actual charges and outstanding holds.
 // The limits that end a search this way: its own budget (scan_spend_cap), the scan's cap on the ledger (over_cap), the limit the
 // request set for itself (over_limit) and the account's day or month limit (owner_pool_limit). Nothing else: a refusal for any
 // other reason (a lost claim, a cost that is not known, a provider's rejection) stops the search as a failure.
@@ -249,14 +246,16 @@ function boundedSignal(signal: AbortSignal | undefined, ms: number) {
   const timeout = AbortSignal.timeout(ms)
   return signal ? AbortSignal.any([signal, timeout]) : timeout
 }
-const completionRefusal=async(response:Response):Promise<string|null>=>{
-  if(response.status!==400&&response.status!==502)return null
-  try{
-    const body=await response.clone().json() as {error?:unknown}
-    if(response.status===400&&body.error==='invalid_completion')return 'invalid_completion'
-    if(response.status===502&&body.error==='completion_unavailable')return 'completion_unavailable'
+const completionRefusal = async (response: Response): Promise<{ code: string; notDispatched: boolean } | null> => {
+  if (response.status !== 400 && response.status !== 502) return null
+  try {
+    const body = await response.clone().json() as { error?: unknown; not_dispatched?: unknown }
+    if (response.status === 400 && body.error === 'invalid_completion') {
+      return { code: body.error, notDispatched: body.not_dispatched === true && Object.keys(body).length === 2 }
+    }
+    if (response.status === 502 && body.error === 'completion_unavailable') return { code: body.error, notDispatched: false }
     return null
-  }catch{return null}
+  } catch { return null }
 }
 // Only this single-field response guarantees the gateway stopped the private
 // Codex turn. A proxy timeout or an envelope carrying a refusal is ambiguous.
@@ -399,6 +398,17 @@ async function analyze(...question: Parameters<typeof askGateway>): ReturnType<t
     else { questionsOut--; nextTeamQuestion() }
   }
 }
+function refusedBeforeConnecting(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  const refusedConnect = (cause: unknown): boolean => {
+    const detail = cause as { code?: string; syscall?: string } | null | undefined
+    return detail?.code === 'ECONNREFUSED' && detail.syscall === 'connect'
+  }
+  const cause = error.cause
+  // Node can try both IPv6 and IPv4. The aggregate's top-level code alone does not prove that every attempt refused before connecting.
+  return cause instanceof AggregateError ? cause.errors.length > 0 && cause.errors.every(refusedConnect) : refusedConnect(cause)
+}
+
 async function askGateway(prompt: string, signal: AbortSignal | undefined, usage: DiscoverUsage, maxUsd: number, responseKind:'buyer_company_plan'|'buyer_venues'|'buyer_candidates'|'buyer_verification'|'buyer_research_turn'|'buyer_requests'|'buyer_same_places'|'buyer_qualify'|'buyer_company_kinds'|'buyer_market_wording'|'buyer_team_read'='buyer_verification', stableChars=0, { together, retryAllowed = true, beforeRetry, turn = false, note }: { together?: () => Promise<void>; retryAllowed?: boolean; beforeRetry?: () => Promise<void>; turn?: boolean; leaveLine?: AbortSignal; note?: StepNote } = {}): Promise<unknown> {
   let url: string, hold: Awaited<ReturnType<typeof reserveScanSpend>>
   const shared = roomOf(usage)
@@ -429,7 +439,13 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     hold = await reserve()
   } catch (error) { void together?.(); throw error }
   await together?.()
-  let settled = false, dispatched = false, flatPlan = false
+  let settled = false, dispatched = false, codexOnly = false
+  const lostSubscriptionReceipt = async (cause: unknown): Promise<never> => {
+    uncertainRuns.add(usage)
+    settled = true
+    await hold?.uncertainDurable()
+    throw new Error('accounting_uncertain', { cause })
+  }
   const research = responseKind === 'buyer_research_turn' || responseKind === 'buyer_qualify'
   const interrupt = (status: number | null, reason: string) => interruptions.get(usage)?.abort(new ResearchInterrupted(status, reason))
   let requestSignal: AbortSignal | undefined
@@ -458,7 +474,6 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const contract = await health.json()
     // The operator's own test accounts (lib/llm/chatgpt-test.ts) go through the operator's own plans: Claude first and ChatGPT when Claude is at its limit, or ChatGPT alone on an older link.
     const codex = onChatgptTest()
-    flatPlan = codex
     if(codex){ if(contract.codex_test!==true)throw new Error('chatgpt_test_unavailable') }
     else if(process.env.DAZL_BUYER_RESEARCH_AGENT!=='0'&&contract.subscription_auth!==true)throw new Error('subscription_auth_required')
     if (contract.completion_contract !== 'single-anthropic-v1' || contract.model !== MODEL || contract.max_tokens !== MAX_TOKENS || contract.tool_calls !== false || contract.retries !== 0 || contract.structured_outputs !== true || contract.schema_max_bytes !== 4096 || contract.competitive_scope !== 'end-buyer-v1') throw new Error('gateway_unbounded')
@@ -473,6 +488,11 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     const trial=responseKind==='buyer_research_turn'?process.env.DAZL_RESEARCH_MODEL:undefined
     const useModel=responseKind==='buyer_team_read'?TEAM_READ_MODEL:trial&&Array.isArray(contract.models)&&contract.models.includes(trial)&&scanModelPrice(trial)?trial:MODEL
     const useTokens=useModel===MODEL||responseKind==='buyer_team_read'?MAX_TOKENS:1500
+    const handover = codex && contract.plan_handover === true
+    codexOnly = codex && !handover
+    const subscription = !apiKeyAccess() && (codex
+      ? handover && (contract.subscription_auth === true || contract.claude_code === true)
+      : contract.subscription_auth === true)
     let response:Response|null=null
     // A retry shares the original deadline, including response bodies.
     const ms = configuredTimeoutMs(process.env.DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS, 120_000, 'DAZL_SUBSCRIPTION_LINK_TIMEOUT_MS')
@@ -485,16 +505,16 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       requestSignal.throwIfAborted()
       dispatched = true
       try {
-        response = await fetch(url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:contract.plan_handover===true?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
+        response = await fetch(url, { method: 'POST', redirect: 'error', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: useModel, max_tokens: useTokens, response_kind: responseKind, ...(codex?{transport:handover?PLANS_TRANSPORT:CODEX_TRANSPORT}:{}), ...(contract.prompt_cache===true&&stableChars>0&&stableChars<prompt.length?{cache_prefix_chars:stableChars}:{}) }), signal: requestSignal })
       } catch (error) {
-        // The gateway was killed or restarted while this question was open (#2124). On the operator's plans (flat, or the
-        // Claude subscription the gateway proves with subscription_auth) a lost answer cannot have billed an API key, so the
-        // question is asked again once the gateway answers, with its own reservation; the lost one keeps its worst case in
-        // dazl's ledger. A stalled answer (the deadline passed) is not a restart and is not asked again.
-        const onPlan = flatPlan || contract.subscription_auth === true
-        if (!onPlan || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
+        // A refused connection never reached the gateway. A lost reply on a mixed route can follow a paid dispatch,
+        // so leave it to the accounting-uncertain handler and do not ask again. Codex-only is free of incremental charges.
+        if (refusedBeforeConnecting(error)) dispatched = false
+        if (subscription && dispatched && connectionLost(error, signal)) return await lostSubscriptionReceipt(error)
+        const safeToRetry = codexOnly || (subscription && !dispatched)
+        if (!safeToRetry || !retryAllowed || lost >= 2 || requestSignal.aborted || !connectionLost(error, signal) || !await waitForGateway(usage, healthUrl, headers, signal)) throw error
         lost++
-        await hold?.settle(flatPlan ? 0 : null)
+        await hold?.settle(0)
         release()
         console.warn(JSON.stringify({ type: 'buyer_gateway_restarted', stage: responseKind, retry: true }))
         dispatched = false
@@ -525,7 +545,7 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         attempt--
         continue
       }
-      if (research && flatPlan && await reapedCodexTurn(response)) {
+      if (research && codexOnly && await reapedCodexTurn(response)) {
         const eligible = retryAllowed && attempt === 0
         const stalls = eligible || !turn ? 0 : (researchStalls.get(usage) ?? 0) + 1
         const outage = stalls >= RESEARCH_STALLS
@@ -557,8 +577,11 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         }
         continue
       }
-      const gatewayError=await completionRefusal(response)
-      if(gatewayError){
+      const refusal = await completionRefusal(response)
+      if (refusal) {
+        const gatewayError = refusal.code
+        // Both codes can follow a lost Claude receipt. Only the gateway's explicit pre-dispatch proof releases the mixed-plan hold.
+        if (handover && !refusal.notDispatched) throw new Error(gatewayError)
         const outage = research && gatewayError === 'completion_unavailable'
         if (outage) interrupt(response.status, gatewayError)
         const retry=!outage&&retryAllowed&&attempt===0
@@ -574,23 +597,50 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
         hold?.rejected(response.status, limit)
         if (limit) { await hold?.settle(0); settled = true }
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:response.status,gateway_error:'provider_refused',retry:false}))
-      } else if (research && flatPlan) interrupt(response.status, 'gateway_unavailable')
+      } else if (research && codexOnly) interrupt(response.status, 'gateway_unavailable')
       throw Object.assign(new Error(response.status === 404 ? 'discovery_model_unavailable' : 'model_request_failed'), { status: response.status })
     }
     if(!response?.ok)throw new Error('model_request_failed')
-    const data = await response.json()
-    if (refused(data)) refusedRuns.add(usage)
+    const body = await response.text().catch((error: unknown) => {
+      // A lost body is a transport failure, not a complete response with malformed JSON.
+      if (subscription) return lostSubscriptionReceipt(error)
+      throw error
+    })
+    const data = JSON.parse(body)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('model_response_invalid')
+    const rejected = refused(data)
+    if (rejected) refusedRuns.add(usage)
     const raw = data.usage
     const normalized = raw ? { input_tokens: raw.input_tokens ?? raw.prompt_tokens, output_tokens: raw.output_tokens ?? raw.completion_tokens, cache_creation_input_tokens: raw.cache_creation_input_tokens, cache_read_input_tokens: raw.cache_read_input_tokens } : undefined
-    // Price the model actually served. Unknown billing holds the reservation and stops.
-    // A Codex answer is on the operator's flat ChatGPT plan: it costs the search nothing.
-    const cost = codex && data.model === CODEX_MODEL ? 0 : servedCostUsd(data.model, normalized)
+    const codexAnswer = codex && data.model === CODEX_MODEL
+    const subscriptionAnswer = subscription && !codexAnswer
+    const cost = codexAnswer ? 0 : subscriptionAnswer ? subscriptionEstimateUsd(data.model, normalized) : servedCostUsd(data.model, normalized)
+    const text = data.response ?? data.text
+    let reply: unknown, formatError: unknown
+    if (!rejected) {
+      try {
+        reply = responseKind === 'buyer_team_read' ? textReply(text) : jsonReply(text)
+        if (subscriptionAnswer && !(typeof reply === 'object' && reply !== null && !Array.isArray(reply)) &&
+          !(responseKind === 'buyer_team_read' && typeof reply === 'string' && reply.trim())) throw new Error('model_response_invalid')
+      } catch (error) { formatError = error }
+    }
+    const replyRefused = refused(reply)
+    if (replyRefused) refusedRuns.add(usage)
+    const subscriptionRefused = subscriptionAnswer && (rejected || replyRefused)
+    // The estimate still bounds model usage even when a readable subscription answer has no incremental charge.
+    const charge = subscriptionAnswer && cost !== null ? (subscriptionRefused || formatError ? null : 0) : cost
     note?.cost(cost)
     note?.set({ model: typeof data.model === 'string' ? data.model : null, input_tokens: normalized?.input_tokens ?? null, output_tokens: normalized?.output_tokens ?? null, cache_read_tokens: normalized?.cache_read_input_tokens ?? null, cache_write_tokens: normalized?.cache_creation_input_tokens ?? null })
-    if (hold && cost === null) uncertainRuns.add(usage)
-    await hold?.settle(cost)
+    if (subscriptionRefused) hold?.rejected(response.status)
+    const settlement = hold?.settle(charge, subscriptionAnswer && cost !== null ? { estimateUsd: cost, discovery: true } : undefined)
+    const unknownCharge = hold && cost === null && !subscriptionRefused
+    if (unknownCharge) {
+      uncertainRuns.add(usage)
+      if (subscriptionAnswer) hold?.uncertain()
+    }
+    await settlement
     settled = true
-    if ((hold && cost === null) || spendAttemptUncertain()) throw new Error('accounting_uncertain')
+    if (unknownCharge || spendAttemptUncertain()) throw new Error('accounting_uncertain')
     usage.requests++
     usage.input_tokens += normalized?.input_tokens ?? 0
     usage.output_tokens += normalized?.output_tokens ?? 0
@@ -599,37 +649,36 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
     release()
     usage.usd += cost ?? 0
     addStageUse(usage,responseKind,cost??0,normalized?.input_tokens??0,normalized?.output_tokens??0)
-    if (refused(data)) throw new Error('provider_rejected')
-    let reply: unknown
-    // A team read answers in lines, not JSON (team-read.ts): its text is read as it came.
-    try { reply = responseKind === 'buyer_team_read' ? textReply(data.response ?? data.text) : jsonReply(data.response ?? data.text) } catch(error) {
-      console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof (data.response??data.text)==='string'?(data.response??data.text).length:0}))
-      throw error
+    if (rejected) throw new Error('provider_rejected')
+    if (formatError) {
+      console.error(JSON.stringify({type:'buyer_response_format',stage:responseKind,stop_reason:data.stop_reason??null,response_chars:typeof text==='string'?text.length:0}))
+      throw formatError
     }
-    if (refused(reply)) {
-      refusedRuns.add(usage)
-      throw new Error('provider_rejected')
-    }
+    if (replyRefused) throw new Error('provider_rejected')
     if (turn) researchStalls.delete(usage)
     return reply
   } catch (error) {
     release()
     if (!settled) {
-      // No charge before dispatch or on the flat plan. A lost metered answer
-      // still keeps its reservation and stops the search as accounting_uncertain.
+      // Before dispatch and on Codex-only, no extra charge is possible. A dispatched mixed-plan call needs a receipt to release its hold.
       const timedOut = requestSignal?.reason?.name === 'TimeoutError' || (error as Error)?.name === 'TimeoutError'
-      if (research && timedOut && !signal?.aborted && (!dispatched || flatPlan)) interrupt(null, 'gateway_timeout')
+      if (research && timedOut && !signal?.aborted && (!dispatched || codexOnly)) interrupt(null, 'gateway_timeout')
       // Close dispatch before awaiting the ledger write, including slow PostgreSQL commits.
       const status=(error as {status?:number})?.status
-      if (dispatched && !flatPlan && (status === undefined || status >= 500)) uncertainRuns.add(usage)
-      await hold?.settle(dispatched && !flatPlan ? null : 0)
+      const lostReceipt = dispatched && !codexOnly && (status === undefined || status >= 500)
+      const settlement = hold?.settle(dispatched && !codexOnly ? null : 0)
+      if (lostReceipt) {
+        uncertainRuns.add(usage)
+        hold?.uncertain()
+      }
+      await settlement
       if (!dispatched && (timedOut || (error as Error)?.message === 'gateway_unavailable')) checkAttempt(usage)
-      if(dispatched && flatPlan && !signal?.aborted && (status===undefined || status>=500)){
+      if(dispatched && codexOnly && !signal?.aborted && (status===undefined || status>=500)){
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:status??null,gateway_error:'flat_plan_failed',retry:false}))
         checkAttempt(usage)
         throw new CompletionRejected(status??502,'flat_plan_failed')
       }
-      if(dispatched && !flatPlan && (status===undefined || status>=500))throw new Error('accounting_uncertain',{cause:error})
+      if(lostReceipt)throw new Error('accounting_uncertain',{cause:error})
     }
     throw error
   }

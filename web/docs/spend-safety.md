@@ -105,11 +105,24 @@ paths keep the guards above.
    is refused ends `budget_stopped`; a refused TinyFish call reads as its count cap; a refused render renders nothing;
    a refused Apollo/PDL lookup is a failed lookup (its claim holds, as any failed lookup's does), and
    its workspace credit reservation is refunded, because no request was sent.
-3. **Settle once**, after the call, to the vendor-reported cost (`settled`); a replay changes nothing. A failed call, or
-   one with no usable cost, keeps its full worst case (`kept`). A crash between reserve and settle leaves `reserved` at the
-   worst case, which every later attempt of the scan still counts: never released.
-   One exception, by proof (GetFoolish/dazl-qa#48, `lib/llm/provider-refusal.ts` over the one reading of a provider answer in
-   `lib/llm/provider-outcome.ts`): a model request the provider **refused before running anything** settles at USD 0.
+3. **Settle once**, after the call, to the incremental charge (`settled`); a replay changes nothing. A closed call
+   without a known cash charge keeps its full worst case (`kept`). A crash before settlement, or a transport loss where
+   dispatch may have happened and no receipt came back, leaves an unresolved `reserved` hold. That hold blocks reclaim.
+   Key-funded calls settle to their reported cost. A verified subscription answer with readable usage settles at USD 0
+   on the cash ledger and the account pool. That receipt distinguishes a zero charge from a missing ledger on status and
+   trial allowance reads. Its list-price estimate counts toward the model ceiling; discovery stores the estimate with
+   the same settlement so a reclaimed attempt cannot use that model room again. After an ordinary shutdown hand-back,
+   a Claude hold still uses cash room at its worst case, and the next attempt deducts that amount once from the model ceiling.
+   A TinyFish step independently priced by the trial but priced at zero by the cash cap keeps its debit on the trial booking.
+   A mixed-plan gateway refusal releases its hold only on proof the request did not run. A refused connection before
+   dispatch can be retried. A complete but malformed reply with readable usage keeps the worst-case cash hold and its model
+   estimate. On reclaim the hold still counts in the cash ledger, but only the estimate reduces model room. Any format fallback
+   still has to fit both limits. A lost response body after possible dispatch
+   leaves the hold `reserved`, marks it `maybe_billed`, and stops further dispatch. The unresolved hold blocks hand-back.
+   If the marker is pending or failed at shutdown, the worker leaves the attempt's model reservations untouched so the
+   unresolved hold still prevents requeue even before the marker is durable.
+   A vendor refusal settles at USD 0 only when it proves the model did not run (GetFoolish/dazl-qa#48,
+   `lib/llm/provider-refusal.ts` and `lib/llm/provider-outcome.ts`).
    Proof is an HTTP status together with the provider's own error envelope, classed `key_rejected` (401 / 403),
    `out_of_credit` (402, a billing error type, or the provider's "credit balance is too low" sentence, which arrives
    with a 400) or `request_rejected`, AND one of these exact status and error type pairs: 400 `invalid_request_error`,
@@ -231,21 +244,24 @@ claim), on both engines, including two SQLite connections to one file as two ins
 ## A request that may have been billed is never re-run automatically (#363)
 
 Each paid model request writes a durable `scan_spend_calls` row ('reserved') BEFORE it is sent, on every path (hard cap, owner pool, job budget).
-Afterwards the row is settled to the vendor-reported cost. The failure classes are:
+Afterwards the row is settled as described under the hard per-scan cap above. The failure classes are:
 
 | Outcome of the request | Row | What happens |
 | --- | --- | --- |
 | Vendor answered a documented rejection (400, 401/403, 404, 413, 429) | settled/kept | The vendor docs name these rejections but do NOT say they are unbilled, so dazl does not claim 'uncharged' and does NOT retry automatically. The scan ends `provider_rejected` / `provider_rate_limited` (key errors stay `key_rejected`); no further model request in that attempt; the owner starts a new scan on purpose. The call stays counted (`kept`), unless the answer is on the proven-refusal allow-list of step 3 above, which settles it at USD 0. |
-| Timeout or dropped connection after send, 5xx, an unreadable 200 | stays 'reserved' | May have been billed. The scan ends `accounting_uncertain`; no further paid request of ANY vendor (model, TinyFish, Apollo, PDL, render) in that attempt - a process-local flag on the attempt's context, set where the row is left reserved; parallel healthy in-flight calls are not refused; no automatic retry. |
-| Process died (crash, restart, shutdown) with a row still 'reserved' | 'reserved' | Every re-claim path (stale reaper on both engines, queue-mode reaper, queue bind, PG status read, shutdown handoff) ends the job `accounting_uncertain` instead of re-running it. |
+| Timeout or dropped connection after send, 5xx, or a lost body on a successful response | stays 'reserved' | May have been billed. The scan ends `accounting_uncertain`; no further paid request of any vendor in that attempt. Parallel healthy in-flight calls are not refused; no automatic retry. |
+| Complete malformed mixed-plan reply with readable usage | 'kept' | The worst-case cash hold remains and the readable model estimate stays counted. The existing bounded format fallback can run only if its reservation fits. |
+| Ordinary model hold abandoned by its own worker on graceful shutdown | 'kept' (`interrupted_kept`) | Hand-back can requeue only when no unresolved hold remains. |
+| Crash with a row still 'reserved', or shutdown with a durable or unsaved `maybe_billed` marker | 'reserved' | Reclaim and hand-back end the job `accounting_uncertain` instead of re-running it. |
 | Process died before the request was sent | 'reserved' | Indistinguishable from the line above, so it is treated the same: a conservative false positive in dazl's own ledger. |
 
 The worst-case reservation of an uncertain call stays counted in every window (no automatic release). The owner starts a new scan on purpose.
 That amount is dazl's cost, never the person's charge (#2124; owner rule 2026-12-12, a failed search is never charged): the stopped search's
 outcome says dazl did not charge the person, and its Try again is that new scan on purpose, through the same reservation and limits as any search.
-Every paid vendor path follows the same rule (model, TinyFish search/fetch, Apollo org/people, PDL, render): a timeout/dropped connection after send, a 5xx, an unlisted
-status or an unreadable answer leaves the row 'reserved' (maybe billed; any later retry, reap or re-claim of that scan fails closed). Only the statuses
-the vendors document as rejections (400, 401, 403, 404, 413, 429; PDL 404 = no match, not billed) settle as 'kept'. That list is a reviewed ASSUMPTION: the
+Across paid vendors (model, TinyFish search/fetch, Apollo org/people, PDL, render), an unresolved transport outcome after possible dispatch
+leaves the hold 'reserved', so automatic replay fails closed. A complete mixed-plan reply with malformed content and readable usage is not a lost
+receipt: it becomes 'kept' as shown above. Documented vendor rejections (400, 401, 403, 404, 413, 429; PDL 404 = no match, not billed)
+also keep the hold unless the response proves no charge. That list is a reviewed ASSUMPTION: the
 Anthropic (https://docs.anthropic.com/en/api/errors) and OpenAI (https://developers.openai.com/api/docs/guides/error-codes) pages name these as rejected-request
 errors but state no billing guarantee. A scan that carries on after a swallowed non-model failure still finishes normally; its 'reserved' row only matters if it is later retried.
 Trade-off: a transient TinyFish timeout followed by a worker restart now ends the scan accounting_uncertain instead of re-running it. That is the intended fail-closed price.

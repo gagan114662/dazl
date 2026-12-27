@@ -180,7 +180,7 @@ export async function kickQueueRunner(
       ).all(nowS, claim.item.id, nowS - lease) as { id: string; attempts: number; status: string; error: string | null }[]
       const uncertain = ended.length === 1
       reportReapedScans(ended) // GetFoolish/dazl-qa#32: reported as the runner reports its own endings
-      if (uncertain) { try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(nowS); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table */ } q.complete(claim.token); continue }
+      if (uncertain) { try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(nowS); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* A settlement failure must not reopen the terminal scan. */ } q.complete(claim.token); continue }
       q.fail(claim.token, { retryable: true, error: 'domain_row_not_bindable' })
       continue
     }

@@ -3,6 +3,7 @@ import { isCarryStub } from './carry-exclusions.ts'
 import { placeTerms } from '../connectors/sitecrawl.ts'
 import { queryProfileOrigin } from './request-target.ts'
 import { migrateScanSpendCap } from './spend-cap.ts'
+import { migrateTrialBudget } from '../billing/trial-budget.ts'
 import { LLM_TIMEOUT_MS } from '../llm/provider.ts'
 import { TINYFISH_TIMEOUT_MS } from '../search/tinyfish.ts'
 import { RENDER_TIMEOUT_MS } from './fetch-page.ts'
@@ -160,6 +161,8 @@ export function migrateScan(db: Database.Database): void {
   migrateRunReport(db)
   migrateInsertionOrder(db, ['scan_jobs', 'leads']) // insert_seq (lib/db/insertion-order.ts); after any table rebuild above
   migrateScanSpendCap(db) // the per-scan hard spend cap's ledger columns and call rows (lib/scan/spend-cap.ts)
+  // Scan cost readers join the trial ledger even when a standalone scan store has no trial jobs.
+  migrateTrialBudget(db)
   // The optional local pin fence is installed by its admission transaction, not the portable bootstrap.
 }
 
@@ -456,7 +459,7 @@ export function reapStaleRunningJobs(db: Database.Database): void {
   const reaped = sqliteTransaction(db, t => reapExpiredStep(t, MAX_ATTEMPTS, now, cutoff))
   reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   db.prepare(REAP_STAGING_CHECKS_SQL).run(Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000) - STAGING_CHECK_DEAD_S)
-  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
+  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* Trial settlement is best-effort after the reaper has ended the scan. */ }
 }
 export function reapStaleJobs(db: Database.Database): void {
   parkPendingReservedJobs(db)
