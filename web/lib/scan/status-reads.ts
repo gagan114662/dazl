@@ -1,6 +1,6 @@
 // Scan-status domain reads over ONE injected store. No getDb, raw handle, reaper, runner or provider calls.
 import type { Db } from '../db/client.ts'
-import { VERIFIED_SUBSCRIPTION_CHARGE_SQL } from './job-cost.ts'
+import { SUBSCRIPTION_TRIAL_DEBIT_SQL } from './job-cost.ts'
 import { modelUsageOf, type ModelCall } from './model-usage.ts'
 
 // PG returns BIGINT columns as strings; preserve NULL (unknown), and normalize only schema-known numeric columns.
@@ -49,13 +49,13 @@ export async function readHeldPaidSteps(db: Db, tenantId: string, jobId: string)
     return Number.isSafeInteger(n) && n >= 0 ? n : null
   } catch { return null }
 }
-export async function readJobCost(db: Db, tenantId: string, jobId: string): Promise<{ estimate: string | null; reserved_usd: number | null; cap_reserved_usd: number | null; /** the two columns as stored, for the one cost reader (job-cost.ts), which must judge the stored value itself (#1517) */ raw: { run: unknown; cap: unknown; subscription: number }; /** the row was read: reserved_usd null then means the column is empty, not that the read failed */ read: boolean }> {
+export async function readJobCost(db: Db, tenantId: string, jobId: string): Promise<{ estimate: string | null; reserved_usd: number | null; cap_reserved_usd: number | null; /** the two columns as stored, for the one cost reader (job-cost.ts), which must judge the stored value itself (#1517) */ raw: { run: unknown; cap: unknown; subscriptionTrialUsd: number | null }; /** the row was read: reserved_usd null then means the column is empty, not that the read failed */ read: boolean }> {
   try {
     // Both reservation columns: spend_reserved_usd (a max_usd run's reservation) AND spend_cap_reserved_usd (the per-job
     // spend-cap ledger, spend-cap.ts). Reading only the first hid real reserved spend on cap-only runs. NULL stays null.
-    const row = await db.get<{ estimate: string | null; spend_reserved_usd: number | string | null; spend_cap_reserved_usd: number | string | null; subscription: number }>(`SELECT estimate, spend_reserved_usd, spend_cap_reserved_usd, ${VERIFIED_SUBSCRIPTION_CHARGE_SQL} AS subscription FROM scan_jobs j WHERE id = ? AND user_id = ?`, [jobId, tenantId])
-    return { estimate: row?.estimate ?? null, reserved_usd: row?.spend_reserved_usd == null ? null : Number(row.spend_reserved_usd), cap_reserved_usd: row?.spend_cap_reserved_usd == null ? null : Number(row.spend_cap_reserved_usd), raw: { run: row?.spend_reserved_usd ?? null, cap: row?.spend_cap_reserved_usd ?? null, subscription: row?.subscription ?? 0 }, read: !!row }
-  } catch { return { estimate: null, reserved_usd: null, cap_reserved_usd: null, raw: { run: null, cap: null, subscription: 0 }, read: false } }
+    const row = await db.get<{ estimate: string | null; spend_reserved_usd: number | string | null; spend_cap_reserved_usd: number | string | null; subscription_trial_usd: number | null }>(`SELECT estimate, spend_reserved_usd, spend_cap_reserved_usd, ${SUBSCRIPTION_TRIAL_DEBIT_SQL} AS subscription_trial_usd FROM scan_jobs j WHERE id = ? AND user_id = ?`, [jobId, tenantId])
+    return { estimate: row?.estimate ?? null, reserved_usd: row?.spend_reserved_usd == null ? null : Number(row.spend_reserved_usd), cap_reserved_usd: row?.spend_cap_reserved_usd == null ? null : Number(row.spend_cap_reserved_usd), raw: { run: row?.spend_reserved_usd ?? null, cap: row?.spend_cap_reserved_usd ?? null, subscriptionTrialUsd: row?.subscription_trial_usd ?? null }, read: !!row }
+  } catch { return { estimate: null, reserved_usd: null, cap_reserved_usd: null, raw: { run: null, cap: null, subscriptionTrialUsd: null }, read: false } }
 }
 
 // #1319: the per-scan cap a free-trial job ran under: what its trial reservation held (the job guard's limit, runner.ts).

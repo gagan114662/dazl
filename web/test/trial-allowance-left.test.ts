@@ -3,12 +3,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Db } from '../lib/db/client.ts'
-import { admitTrialScan, linkTrialReservation, settleTrialReservation, trialAllowanceLeft, trialDay } from '../lib/billing/trial-budget.ts'
+import { admitTrialScan, linkTrialReservation, settleTrialReservation, trialAllowanceLeft, trialDay, trialRefusal, trialTinyfishPrices } from '../lib/billing/trial-budget.ts'
+import { searchesThisMonth } from '../lib/billing/searches-this-month.ts'
 import { estimateRun } from '../lib/scan/price-estimate.ts'
 import { guardProvider, SpendGuard } from '../lib/llm/spend-guard.ts'
 import { subscriptionProvider } from '../lib/llm/subscription-provider.ts'
-import { runWithScanSpend, scanCapConfig } from '../lib/scan/spend-cap.ts'
+import { chargeTrialTinyfish, runWithScanSpend, scanCapConfig } from '../lib/scan/spend-cap.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
+import { readScanStatus } from '../lib/scan/status-read-service.ts'
+import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
+import { tfSearch } from '../lib/search/tinyfish.ts'
 import { bothEngines } from './helpers/engines.ts'
 import { CONTRACT, costing, GATEWAY, withEnv } from './helpers/search-budget-world.ts'
 
@@ -22,7 +26,7 @@ const mkUser = async (db: Db, id: string, email: string) => {
 let n = 0
 const scan = async (db: Db, u: { id: string; email: string }, o: { status: string; error: string | null; spent: number; settle: boolean }) => {
   const a = await admitTrialScan(db, u, { env: caps, now: NOW }); assert.ok(a.ok, JSON.stringify(a))
-  const id = `alw${String(++n).padStart(21, '0')}`
+  const id = `a11${(++n).toString(16).padStart(21, '0')}`
   await db.run("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, error, created_at, spend_reserved_usd, finished_at) VALUES (?, ?, 'b', 'i', 'l', ?, ?, ?, ?, ?)", [id, u.id, o.status, o.error, NOW, o.spent, NOW])
   await linkTrialReservation(db, u.id, a.reservation, id)
   if (o.settle) await settleTrialReservation(db, id, Number((await db.get<{ a: number }>('SELECT attempts AS a FROM scan_jobs WHERE id = ?', [id]))!.a), NOW)
@@ -57,6 +61,49 @@ bothEngines('#2726 a completed subscription scan does not debit the trial allowa
   assert.deepEqual(await left(db, u.id), { left_usd: 1, total_usd: 1 })
   assert.equal((await historyJobs(db, u.id)).find(j => j.id === id)?.spend_usd, 0)
 })
+
+for (const capPrice of ['0', '0.004']) {
+  bothEngines(`#2726 a zero model charge preserves the TinyFish trial debit with a scan price of ${capPrice}`, async ({ db }) => {
+    const u = await mkUser(db, 'f'.repeat(32), 'trial-search@example.com')
+    const id = await scan(db, u, { status: 'running', error: null, spent: 0, settle: false })
+    await db.run("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?", [id])
+    const attempt = Number((await db.get<{ attempts: number }>('SELECT attempts FROM scan_jobs WHERE id = ?', [id]))!.attempts)
+    const guard = new SpendGuard(0.3)
+    const provider = guardProvider(subscriptionProvider, guard)
+    const term = 'commercial roofers expanding in Utrecht'
+    const env = { ...caps, DAZL_TRIAL_TINYFISH_SEARCH_USD: '0.004', DAZL_SCAN_PRICE_TINYFISH_SEARCH_USD: capPrice, TINYFISH_ENABLED: '1' }
+    const prices = trialTinyfishPrices(env)
+    assert.ok(prices)
+    const gateway: typeof fetch = async url => new URL(String(url)).pathname === '/health' ? Response.json(CONTRACT)
+      : Response.json({ model: CONTRACT.model, response: term, usage: costing(0.012) })
+    await withEnv({ HERMES_GATEWAY_URL: GATEWAY, DAZL_HERMES_GATEWAY_TOKEN: 'fixture-service-token-only', DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' },
+      () => runWithScanSpend({ db, jobId: id, tenantId: u.id, attempt, cap: scanCapConfig({}), accountLimits: null }, async () => {
+        const query = await provider.complete!('', 'Describe the lead search', gateway, 600)
+        const result = await tfSearch(db, u.id, query, {}, { searches: 0 }, {
+          env, now: NOW, charge: (kind, units) => chargeTrialTinyfish(db, { id, user_id: u.id, attempts: attempt }, [guard], kind, units, kind === 'search' ? prices.searchUsd : prices.fetchUsd, env),
+          fetchImpl: async input => {
+            assert.equal(new URL(String(input)).searchParams.get('query'), term)
+            return Response.json({ results: [] })
+          },
+        })
+        assert.deepEqual(result, { ok: true, hits: [] })
+      }))
+    await db.run("UPDATE scan_jobs SET status = 'done', error = 'trial_budget_reached', candidates = 0, spend_reserved_usd = ? WHERE id = ?", [guard.reservedUsd, id])
+    await settleTrialReservation(db, id, attempt, NOW)
+    const allowance = await left(db, u.id, env)
+    const admission = await trialRefusal(db, u, { env: { ...env, DAZL_TRIAL_ACCOUNT_TOTAL_USD: '0.30' }, now: NOW })
+    const monthly = (await searchesThisMonth(db, u.id, NOW, env)).searches.find(s => s.id === id)?.cost_usd
+    const history = (await historyJobs(db, u.id)).find(j => j.id === id)?.spend_usd
+    // #1517: the same cost follows a search into each reader. The model guard held more than the one TinyFish search.
+    assert.ok(guard.reservedUsd > 0.004)
+    assert.deepEqual({ allowance, admission, monthly, history, campaign: (await campaignDetail(db, u.id, id))?.job.spend_usd },
+      { allowance: { left_usd: 0.996, total_usd: 1 }, admission: 'account_total_cap', monthly: 0.004, history: 0.004, campaign: 0.004 })
+    const status = await readScanStatus(db, u.id, id)
+    assert.match(status?.outcome.label ?? '', /reached its spending limit/)
+    assert.doesNotMatch(status?.outcome.label ?? '', /Nothing was charged/)
+    console.log(JSON.stringify({ scan_price_usd: Number(capPrice), recorded_debit_usd: monthly, allowance_left_usd: allowance?.left_usd, admission }))
+  })
+}
 
 bothEngines('allowance left: another account\'s trial work never counts; never below 0', async ({ db }) => {
   const u = await mkUser(db, 'b'.repeat(32), 'b@gmail.com'), v = await mkUser(db, 'c'.repeat(32), 'c@gmail.com')

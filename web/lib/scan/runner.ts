@@ -90,13 +90,13 @@ import { extractionNote } from './extraction-note.ts'
 import { canonicalUrl, limits as tfLimits, migrateTinyfish, pickFetchUrls, isLoginWalled, queryPlan, queryPrompt, windowAfter, tfFetch, tfFetchMany, tfSearch, tinyfishEnabled, sanitizeQueries, toEvidence, focusTerms, withGeography } from '../search/tinyfish.ts'
 import { buyerSourceCitation, companyHostsFromSearch, crawlConcurrency, crawlJob, defaultGet, hostNamesFor, MAX_SITES_PER_SCAN, ownSiteHost, sitecrawlEnabled, TECH_AUDIT } from '../connectors/sitecrawl.ts'
 import { freeCompanySitesDetailed, siteCompanyKey } from '../connectors/free-site-finder.ts'
-import { effectiveCapUsd, hasUnsavedSpendMarker, noteAccountLimitRefusal, priorDiscoveryModelUsd, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain, trackHandBackSpend } from './spend-cap.ts'
+import { chargeTrialTinyfish, effectiveCapUsd, hasUnsavedSpendMarker, noteAccountLimitRefusal, priorDiscoveryModelSpend, reserveScanSpend, scanSpendContext, scanSpendRow, servedCostUsd, spendAttemptLimit, spendAttemptRejected, spendAttemptUncertain, trackHandBackSpend } from './spend-cap.ts'
 import { captureError } from '../ops/errors.ts'
 import { recordPublishedMailRouting } from '../people/published-mail-routing.ts'
 import { findPaidWorkEmails } from '../people/paid-work-email.ts'
 import { credentialStore, withModelKeyOwner } from '../ops/model-credential.ts'
 import { reportScanFailure } from './failure-report.ts'
-import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, reserveAllUsd, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
+import { anthropicCountTokens, callCostUsd, COUNT_FACTOR, guardProvider, PooledGuard, SpendAccountingFailed, SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import { accountLimits, OWNER_POOL_LIMIT_REASON, ownerLimits, ownerSetting, PENDING_STALE_S, sharedPool } from '../llm/spend-pool.ts'
 import { settlePinnedTrialReservation, settleTrialReservation, trialCaps, trialTinyfishPrices, TRIAL_BUDGET_REASON } from '../billing/trial-budget.ts'
 import { HARD_CAP_USD, outsideScanSpend, runWithScanSpend, scanCapConfig } from './spend-cap.ts'
@@ -2141,7 +2141,8 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
   const ctx = scanSpendContext()
   const spendRoom = async () => {
     const capRoom = ctx ? (effectiveCapUsd(ctx) ?? 0) - ((await scanSpendRow(ctx.db, ctx.jobId, ctx.tenantId))?.spend_cap_reserved_usd ?? 0) : Infinity
-    return { capRoom, room: Math.min(capRoom, trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd)) }
+    const guardRoom = Math.min(trialReserveUsd ?? Infinity, ...spendGuards.map(g => g.limitUsd - g.reservedUsd))
+    return { capRoom, guardRoom, room: Math.min(capRoom, guardRoom) }
   }
   let signalGuidance = ''
   const requestText = (job.query ?? '').replace(/\s+/gu, ' ').toLowerCase()
@@ -2197,7 +2198,7 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
       }
     }
   }
-  const { capRoom, room } = await spendRoom()
+  const { capRoom, guardRoom, room } = await spendRoom()
   if (!(room >= DISCOVER_TRIAL_MIN_USD)) {
     // Too little remains for even the smallest search, so the scan names the limiting budget instead of starting a search it cannot pay for.
     // on a tie the named limit (the run's own, the account's, the free scan's) is reported rather than the recorded cap that mirrors it
@@ -2261,8 +2262,11 @@ async function runDiscoverLane(db: Database.Database, job: Job, key: string, spe
     if (!job.watch_id) known.push(...interruptedCompanies(db, job, sells?.offer || sells?.seller || null))
     const ownSite = (await readSellerProfile(process.env.DATABASE_URL ? await getDb() : sqliteDb(db), job.user_id).catch(() => null))?.website
     const renew = async () => { assertOwned(db,job); if(sharedScanQueue()){const queue=process.env.DATABASE_URL?await getDb():sqliteDb(db);await renewScanLeases(queue,sqliteDb(db),STALE_RUNNING_S)} }
-    const modelCeiling = hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, reserveUsd * 0.8)
-    const maxUsd = modelCeiling - await priorDiscoveryModelUsd()
+    const prior = await priorDiscoveryModelSpend()
+    // The transport still enforces capRoom. Reconstruct only the model ceiling before subtracting the prior model use.
+    const modelReserve = searchReserveUsd(job, Math.min(capRoom + prior.cashHeldUsd, guardRoom))
+    const modelCeiling = hermesSearchEnabled() && (process.env.DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS ?? '').split(',').some(id => id.trim() === job.user_id && id.trim() !== '*') ? Infinity : searchCapByUser(job.user_id) ?? Math.min(DISCOVER_MAX_USD, modelReserve * 0.8)
+    const maxUsd = modelCeiling - prior.modelUsd
     let listed = false
     // A later round skips the companies an earlier one confirmed (found) and spends only what that one left (spent).
     const round = (found: CheckedLead[], spent: number) => runHermesDiscovery(
@@ -2668,7 +2672,7 @@ async function runJobCapped(db: Database.Database, job: Job, deps: RunDeps): Pro
     // #1602: the TinyFish prices are no longer part of the trial's caps. Without them (NaN here) every TinyFish step of a free scan is
     // refused before it is sent: the charge below does not fit any limit, and the two planners further down plan zero searches.
     const trialTf = trial ? trialTinyfishPrices() : null, trialTfSearchUsd = trialTf?.searchUsd ?? NaN, trialTfFetchUsd = trialTf?.fetchUsd ?? NaN
-    if (trial) trialCharges.set(job, async (kind, units) => { await reserveAllUsd(spendGuards, units * (kind === 'search' ? trialTfSearchUsd : trialTfFetchUsd)) })
+    if (trial) trialCharges.set(job, (kind, units) => chargeTrialTinyfish(scanDb, job, spendGuards, kind, units, kind === 'search' ? trialTfSearchUsd : trialTfFetchUsd))
     // Narrowing flags of a query job's own budget (paid_fallback / credit_enrichment / judge = false). They only ever switch a paid
     // surface off; before this the query path honoured max_usd but ignored the flags.
     if (!job.csv_domain) deps = budgetDeps(deps, parseRunBudget(job.run_budget))

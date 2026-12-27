@@ -166,6 +166,44 @@ for (const shutdown of [false, true]) {
   })
 }
 
+for (const funding of ['user', 'trial'] as const) {
+  test(`#2726 a reclaimed ${funding} search does not discount its shutdown hold twice`, async () => {
+    let handedBack: number | undefined
+    const stub = world({ companies: 1, usage: call => costing(call.n === 1 ? 0.12 : call.n === 2 ? 0.60 : 0.01), onModel: call => {
+      if (call.n === 1) handedBack = requeueInFlightForShutdown(scan.db)
+    } })
+    const scan = await scanOf(stub, undefined, (db, id) => {
+      db.prepare('UPDATE scan_jobs SET funded_by = ? WHERE id = ?').run(funding, id)
+      if (funding === 'trial') db.prepare("INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) SELECT id, user_id, id, 1, 1, created_at FROM scan_jobs WHERE id = ?").run(id)
+    })
+    const realFetch = globalThis.fetch
+    globalThis.fetch = stub.fetch
+    try {
+      const { id, job, db } = scan
+      await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1', DAZL_SCAN_CAP_CAD: '1.50',
+        DAZL_SCAN_CAP_FX_CAD_PER_USD: '1.50', DAZL_SEARCH_CAP_USD_BY_USER: undefined, DAZL_SUBSCRIPTION_NO_DAILY_CAP_USERS: undefined,
+        DAZL_TRIAL_SCAN_RESERVE_USD: '1', DAZL_TRIAL_ACCOUNT_TOTAL_USD: '3', DAZL_TRIAL_GLOBAL_DAILY_USD: '10' }, async () => {
+        const untrack = trackInFlight(job)
+        try {
+          const ctx = { db: sqliteDb(db), jobId: id, tenantId: job.user_id, attempt: job.attempts, cap: scanCapConfig(), accountLimits: null }
+          await runWithScanSpend(ctx, () => runHermesDiscovery({ query, offer }, { apiKey: 'test-only', maxUsd: 0.14, readPage: stub.readPage }))
+        } finally { untrack() }
+        assert.equal(handedBack, 1)
+        assert.equal(stub.calls.length, 1)
+        const hold = scan.calls().find(call => call.reason === 'interrupted_kept')
+        assert.ok(hold && hold.reserve_usd > 0)
+        const reclaimed = claimKeyedJob(db, id)
+        assert.ok(reclaimed)
+        await runJob(db, reclaimed, scan.deps)
+        const resumed = stub.calls.slice(1).map(call => call.kind)
+        console.log(JSON.stringify({ funding, shutdown_hold_usd: hold.reserve_usd, reclaimed_steps: resumed }))
+        assert.ok(resumed.includes('buyer_candidates'), 'the next discovery step fits in the original model room less the hold')
+        assert.equal(scan.row().spent, hold.reserve_usd, 'the cash ledger still holds the full interrupted reservation')
+      })
+    } finally { globalThis.fetch = realFetch; scan.db.close() }
+  })
+}
+
 for (const [mode, expected] of [['subscription', 0], ['api_key', 0.01]] as const) {
   bothEngines(`#2726 a named account settles a ${mode} answer on both account windows`, async ({ db }) => {
     const provider = mode === 'subscription' ? subscriptionProvider : anthropicModel(CONTRACT.model)

@@ -67,7 +67,7 @@ import type Database from 'better-sqlite3'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { asDb, type DbLike, type Tx, type TxBody } from '../db/client.ts'
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, SpendRefused } from '../llm/spend-guard.ts'
+import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, reserveAllUsd, type SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import type { CompletionUsage } from '../llm/provider.ts'
 import { captureError } from '../ops/errors.ts'
 import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, releasePoolWindows, reservePoolWindows, settlePoolWindows, type PoolLimits } from '../llm/spend-pool.ts'
@@ -167,6 +167,23 @@ export function unitCostUsd(kind: keyof typeof UNIT_PRICE_ENV, units: number, en
     if (inside) return 0
   }
   throw new SpendRefused('price_unknown')
+}
+// The trial guard can price work the transport cap counts as free. Save that distinct debit on the trial booking,
+// including prepaid searches, before the caller is allowed to dispatch. A priced transport keeps using the cap ledger.
+export async function chargeTrialTinyfish(db: DbLike, job: ScanAttempt, guards: SpendGuard[], kind: 'search' | 'fetch', units: number, price: number, env: Env = process.env): Promise<void> {
+  const usd = units * price
+  await reserveAllUsd(guards, usd)
+  if (!usd) return
+  let capPrice: number
+  try { capPrice = unitCostUsd(`tinyfish.${kind}`, 1, env) } catch (error) {
+    if (!(error instanceof SpendRefused)) throw error
+    return // The transport records its own price refusal before dispatch.
+  }
+  if (capPrice !== 0) return
+  await asDb(db).run(`UPDATE trial_reservations SET spent_usd = COALESCE(spent_usd, 0) + ?
+    WHERE tenant_id = ? AND job_id = ? AND kind = 'scan'
+      AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ? AND status = 'running' AND funded_by = 'trial')`,
+    [usd, job.user_id, job.id, job.id, job.user_id, job.attempts])
 }
 // A model completion's worst case (see the header): the requested model's listed price, prompt bytes as input.
 export function modelCostUsd(model: string | undefined, prompt: string, maxTokens: number): number {
@@ -288,20 +305,22 @@ export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Pr
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
 
 // A shutdown-kept Claude call has no receipt or stage marker. Count its worst case rather than give the reclaimed search that model room again.
-export async function priorDiscoveryModelUsd(): Promise<number> {
+export async function priorDiscoveryModelSpend(): Promise<{ modelUsd: number; cashHeldUsd: number }> {
   const ctx = scanSpendContext()
-  if (!ctx || ctx.attempt <= 1) return 0
+  let modelUsd = 0, cashHeldUsd = 0
+  if (!ctx || ctx.attempt <= 1) return { modelUsd, cashHeldUsd }
   const rows = await asDb(ctx.db).all<{ reason: string; reserve_usd: number | string }>(`SELECT reason, reserve_usd FROM scan_spend_calls
     WHERE user_id = ? AND scan_job_id = ? AND attempt < ? AND kind = 'llm.anthropic'
       AND ((status IN ('settled', 'kept') AND reason LIKE ?) OR (status = 'kept' AND reason = ?))`,
     [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%', INTERRUPTED_MODEL_HOLD_REASON])
-  let total = 0
   for (const { reason, reserve_usd } of rows) {
-    const estimate = Number(reason === INTERRUPTED_MODEL_HOLD_REASON ? reserve_usd : reason.slice(DISCOVERY_MODEL_REASON.length))
+    const keptOnShutdown = reason === INTERRUPTED_MODEL_HOLD_REASON
+    const estimate = Number(keptOnShutdown ? reserve_usd : reason.slice(DISCOVERY_MODEL_REASON.length))
     if (!(estimate > 0 && Number.isFinite(estimate))) throw new SpendRefused('ledger_unavailable')
-    total += estimate
+    modelUsd += estimate
+    if (keptOnShutdown) cashHeldUsd += estimate
   }
-  return total
+  return { modelUsd, cashHeldUsd }
 }
 // Work a scan starts that is not the scan's own spend (autopilot's outreach drafting, under its own guards) runs outside
 // the scan's context: the cap neither counts nor refuses it.
