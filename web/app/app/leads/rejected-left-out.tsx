@@ -27,11 +27,11 @@ export function useRejectedLeftOut(jobId: string | null) {
     const request = new AbortController()
     fetch(`/api/scan/rejected?job_id=${encodeURIComponent(jobId)}`, { signal: request.signal })
       .then(r => r.ok ? r.json() : null)
-      .catch(() => null)
       .then(j => {
         if (!request.signal.aborted) setRead({ jobId, list: Array.isArray(j?.left_out) && j.left_out.length > 0
           ? { left_out: j.left_out, partial: j.partial === true, canUndo: j.can_undo === true } : null })
       })
+      .catch(() => { if (!request.signal.aborted) setRead({ jobId, list: null }) })
     return () => request.abort()
   }, [jobId])
   return read?.jobId === jobId ? read.list : null
