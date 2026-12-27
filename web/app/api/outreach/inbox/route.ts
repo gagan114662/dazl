@@ -5,6 +5,8 @@ import { readingState } from '@/lib/outreach/reply-reading'
 import { inboxPage, markThreadRead, parseInboxQuery, InboxQueryError, threadMessages } from '@/lib/outreach/inbox'
 import { sameOriginJson } from '@/lib/same-origin'
 import { denied } from '@/lib/workspace-access'
+import { can } from '@/lib/workspaces'
+import { changeInboxClaim, readInboxClaim } from '@/lib/outreach/inbox-claim'
 
 async function ownsInboxThread(db: Db, tenantId: string, threadId: string): Promise<boolean> {
   return !!(await db.get('SELECT 1 FROM inbound_messages WHERE tenant_id = ? AND thread_id = ? UNION ALL SELECT 1 FROM followup_threads WHERE tenant_id = ? AND thread_id = ?',
@@ -25,7 +27,8 @@ export async function GET(req: NextRequest) {
     const messages = await threadMessages(db, user.tenantId, threadId)
     // #830: a thread this workspace has no part of (another workspace's, or unknown) is not found, never an empty 200
     if (!messages.length && !(await ownsInboxThread(db, user.tenantId, threadId))) return NextResponse.json({ error: 'not_found' }, { status: 404 })
-    return NextResponse.json({ messages }, { headers: { 'Cache-Control': 'private, no-store' } })
+    const claim = await readInboxClaim(db, user.tenantId, threadId, user.actorId)
+    return NextResponse.json({ messages, claim, can_claim: can(user.role, 'operate') }, { headers: { 'Cache-Control': 'private, no-store' } })
   }
   let page
   try {
@@ -57,17 +60,22 @@ export async function GET(req: NextRequest) {
   })
 }
 
-// The browser acknowledges only the incoming messages in the displayed detail response. There is no client clock.
 export async function POST(req: NextRequest) {
   const user = await requireUser()
   if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  // Read state is the workspace's (one row per tenant and thread), so marking it is an operator's write.
   const no = denied(user, 'operate'); if (no) return no
   // Cookie-authenticated write: JSON only, and same-origin when the browser says where it came from (lib/same-origin.ts).
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   const b = await req.json().catch(() => null) as { thread_id?: unknown; action?: unknown; receipts?: unknown } | null
-  if (!b || typeof b.thread_id !== 'string' || !b.thread_id || b.thread_id.length > 200 || b.action !== 'read') return NextResponse.json({ error: 'bad_request' }, { status: 400 })
-  if (!Array.isArray(b.receipts) || !b.receipts.length || !b.receipts.every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) {
+  if (!b || typeof b.thread_id !== 'string' || !b.thread_id || b.thread_id.length > 200) return NextResponse.json({ error: 'bad_request' }, { status: 400 })
+  if (b.action === 'claim' || b.action === 'release') {
+    const db = await getDb()
+    if (!(await ownsInboxThread(db, user.tenantId, b.thread_id))) return NextResponse.json({ error: 'not_found' }, { status: 404 })
+    const { claim, conflict } = await changeInboxClaim(db, user.tenantId, b.thread_id, user.actorId, b.action)
+    return NextResponse.json({ claim }, { status: conflict ? 409 : 200 })
+  }
+  // Read acknowledgements name only replies displayed in that detail response.
+  if (b.action !== 'read' || !Array.isArray(b.receipts) || !b.receipts.length || !b.receipts.every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) {
     return NextResponse.json({ error: 'bad_request' }, { status: 400 })
   }
   const result = await markThreadRead(await getDb(), user.tenantId, b.thread_id, b.receipts)
