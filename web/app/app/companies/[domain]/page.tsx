@@ -1,53 +1,86 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { connection } from 'next/server'
+import { getDb } from '@/lib/db/client'
 import { publicSourceUrl } from '@/lib/outreach/provenance'
 import { personBasis } from '@/lib/people/lead-person'
 import { readCompanyDeal } from '@/lib/scan/company-deal'
+import { listUpcomingRenewals, readCompanyRenewal } from '@/lib/scan/company-renewal'
 import { readSavedCompany } from '@/lib/scan/saved-company'
 import { interactiveScanDb, requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { plainResearchText } from '../../leads/plain-research-text'
 import { DealForm } from './deal-form'
+import { RenewalForm } from './renewal-form'
 
 export default async function CompanyPage({ params }: { params: Promise<{ domain: string }> }) {
   await connection()
   const user = await requireUser()
   if (!user) redirect('/sign-in')
   const { domain } = await params
-  const db = interactiveScanDb()
+  const scanDb = interactiveScanDb()
+  const workspaceDb = await getDb()
   const { tenantId } = user
-  const leads = await readSavedCompany(db, tenantId, domain)
-  if (!leads.length) notFound()
-  const deal = await readCompanyDeal(db, tenantId, domain)
+  const [leads, renewalDate] = await Promise.all([
+    readSavedCompany(scanDb, tenantId, domain),
+    readCompanyRenewal(workspaceDb, tenantId, domain),
+  ])
+  if (!leads.length && !renewalDate) notFound()
+  const [deal, upcoming] = await Promise.all([
+    leads.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
+    listUpcomingRenewals(workspaceDb, tenantId),
+  ])
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link className="inline-flex min-h-11 items-center underline" href="/app/leads">Back to Leads</Link>
-      <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0].company}</h1>
-      <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
-      <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
-      <CompanyLeadList title="Research only" leads={leads.filter(lead => lead.holdState === 'research')} />
-      <h2 className="mb-2 mt-7 text-lg font-semibold">Deal</h2>
-      <div className="card space-y-4 p-4">
-        {can(user.role, 'operate') ? <DealForm key={`${tenantId}:${domain}`} deal={deal} domain={domain} tenantId={tenantId} /> : deal ? (
-          <dl className="grid gap-2 text-sm sm:grid-cols-3">
-            <div><dt>Amount</dt><dd className="font-medium">{deal.amount} {deal.currency}</dd></div>
-            <div><dt>Stage</dt><dd className="break-words font-medium">{deal.stage}</dd></div>
-            <div><dt>Expected close date</dt><dd className="font-medium"><time dateTime={deal.expectedClose}>{deal.expectedClose}</time></dd></div>
-          </dl>
-        ) : <p className="text-sm">No deal recorded.</p>}
-        {!!deal?.history.length && (
-          <div className="border-t border-[var(--line)] pt-3">
-            <h3 className="mb-1 text-sm font-semibold">Stage history (UTC)</h3>
-            <ol className="list-inside list-decimal space-y-1 text-sm">
-              {deal.history.map(({ stage, at }, index) => (
-                <li className="break-words" key={index}>{stage} · <time dateTime={at}>{at.slice(0, 10)}</time></li>
-              ))}
-            </ol>
-          </div>
-        )}
+      <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0]?.company ?? domain}</h1>
+      {!!leads.length && (<>
+        <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
+        <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
+        <CompanyLeadList title="Research only" leads={leads.filter(lead => lead.holdState === 'research')} />
+        <h2 className="mb-2 mt-7 text-lg font-semibold">Deal</h2>
+        <div className="card space-y-4 p-4">
+          {can(user.role, 'operate') ? <DealForm key={`${tenantId}:${domain}`} deal={deal} domain={domain} tenantId={tenantId} /> : deal ? (
+            <dl className="grid gap-2 text-sm sm:grid-cols-3">
+              <div><dt>Amount</dt><dd className="font-medium">{deal.amount} {deal.currency}</dd></div>
+              <div><dt>Stage</dt><dd className="break-words font-medium">{deal.stage}</dd></div>
+              <div><dt>Expected close date</dt><dd className="font-medium"><time dateTime={deal.expectedClose}>{deal.expectedClose}</time></dd></div>
+            </dl>
+          ) : <p className="text-sm">No deal recorded.</p>}
+          {!!deal?.history.length && (
+            <div className="border-t border-[var(--line)] pt-3">
+              <h3 className="mb-1 text-sm font-semibold">Stage history (UTC)</h3>
+              <ol className="list-inside list-decimal space-y-1 text-sm">
+                {deal.history.map(({ stage, at }, index) => (
+                  <li className="break-words" key={index}>{stage} · <time dateTime={at}>{at.slice(0, 10)}</time></li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      </>)}
+      <h2 className="mb-2 mt-7 text-lg font-semibold">Customer renewal</h2>
+      <div className="card p-4">
+        {can(user.role, 'operate') ? (
+          <RenewalForm key={`${tenantId}:${domain}`} domain={domain} tenantId={tenantId} renewalDate={renewalDate} />
+        ) : renewalDate ? (
+          <p className="text-sm">Renewal date: <time dateTime={renewalDate}>{renewalDate}</time></p>
+        ) : <p className="text-sm">No renewal recorded.</p>}
       </div>
+      <section aria-labelledby="upcoming-renewals">
+        <h2 id="upcoming-renewals" className="mb-2 mt-7 text-lg font-semibold">Workspace renewals due in the next 90 days</h2>
+        {upcoming.length ? (
+          <ul className="card divide-y divide-[var(--line)]">
+            {upcoming.map(({ company_domain, renewal_date }) => (
+              <li key={company_domain} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-sm">
+                <Link className="inline-flex min-h-11 items-center break-all underline" href={'/app/companies/' + encodeURIComponent(company_domain)}>{company_domain}</Link>
+                <time dateTime={renewal_date}>{renewal_date}</time>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="card p-4 text-sm">No renewals due in the next 90 days.</p>}
+      </section>
     </section>
   )
 }

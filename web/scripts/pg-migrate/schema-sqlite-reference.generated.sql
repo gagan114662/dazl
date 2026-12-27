@@ -179,6 +179,13 @@ CREATE TABLE company_first_published_email_display (
    PRIMARY KEY (tenant_id, lead_id)
  );
 
+CREATE TABLE company_renewals (
+    tenant_id TEXT NOT NULL,
+    company_domain TEXT NOT NULL,
+    renewal_date TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, company_domain)
+  );
+
 CREATE TABLE connector_audit (
       id         TEXT PRIMARY KEY,
       tenant_id  TEXT NOT NULL,
@@ -1378,6 +1385,8 @@ CREATE INDEX company_events_company ON company_events (tenant_id, company_key);
 
 CREATE INDEX company_events_tenant ON company_events (tenant_id, last_seen_at);
 
+CREATE INDEX company_renewals_due ON company_renewals (tenant_id, renewal_date, company_domain);
+
 CREATE INDEX connector_audit_insert_seq_idx ON connector_audit (insert_seq);
 
 CREATE INDEX connector_audit_tenant ON connector_audit (tenant_id, created_at);
@@ -1677,6 +1686,8 @@ CREATE TRIGGER tomb_company_events BEFORE INSERT ON company_events BEGIN SELECT 
 
 CREATE TRIGGER tomb_company_first_published_email_display BEFORE INSERT ON company_first_published_email_display BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
+CREATE TRIGGER tomb_company_renewals BEFORE INSERT ON company_renewals BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
 CREATE TRIGGER tomb_connector_audit BEFORE INSERT ON connector_audit BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_connector_claims BEFORE INSERT ON connector_claims BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
@@ -1904,6 +1915,8 @@ CREATE TRIGGER tomb_upd_company_deals BEFORE UPDATE OF tenant_id ON company_deal
 CREATE TRIGGER tomb_upd_company_events BEFORE UPDATE OF tenant_id ON company_events BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_company_first_published_email_display BEFORE UPDATE OF tenant_id ON company_first_published_email_display BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
+
+CREATE TRIGGER tomb_upd_company_renewals BEFORE UPDATE OF tenant_id ON company_renewals BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_connector_audit BEFORE UPDATE OF tenant_id ON connector_audit BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 

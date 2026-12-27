@@ -8,6 +8,7 @@ import { migrateAuth } from './sqlite-store.ts'
 import { migratePlatform } from './platform-tables.ts'
 import { migrateScan } from '../scan/store.ts'
 import { migrateCompanyDeals } from '../scan/company-deal.ts'
+import { migrateCompanyRenewals } from '../scan/company-renewal.ts'
 import { migrateSourceRuns } from '../scan/source-runs.ts'
 import { migrateCsv } from '../scan/csv-import.ts'
 import { migrateCommenterImport } from '../scan/commenter-import.ts'
@@ -68,7 +69,7 @@ export function migrateAllSqlite(db: Database.Database): void {
   migrateAuth(db)
   migratePlatform(db)
   const migrates = [
-    migrateScan, migrateCompanyDeals, migrateSourceRuns, migrateCsv, migrateCommenterImport, migrateTrial,
+    migrateScan, migrateCompanyDeals, migrateCompanyRenewals, migrateSourceRuns, migrateCsv, migrateCommenterImport, migrateTrial,
     migrateOutreach, migrateSequences, migrateReplies, migrateBounceLedger, migrateBounceScan, migrateLedger, migrateReopen,
     migrateAutopilot, migrateCalcom, migrateIndexing, migrateBriefs, migrateSeo,
     migrateNewsjacks, migrateMonitors, migratePlans, migrateMemory, migrateFeedback, migrateKeys,
