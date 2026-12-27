@@ -931,7 +931,7 @@ export default function LeadsClient() {
   useEffect(() => { if (leadKey) void loadScanDrafts() }, [leadKey])
   useEffect(() => { fetch('/api/crm').then(r => r.ok ? r.json() : null).then(j => setCrmOn(!!j?.configured)).catch(() => {}) }, [])
   const loadWatches = async () => {
-    const r = await fetch('/api/watch').catch(() => null)
+    const r = await fetch('/api/watch', { signal: AbortSignal.timeout(10_000) }).catch(() => null)
     const j = r?.ok ? await r.json().catch(() => null) : null
     if (!j) return null
     setWatches(j.watches ?? [])

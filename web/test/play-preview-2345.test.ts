@@ -27,6 +27,14 @@ test('#2345 shows the remaining monthly allowance, including an exhausted quota'
   assert.match(playAllowance({ ...usage, plan: 'pro', scan_limit: null, scans_used: 51 }, false), /No monthly search-count limit/)
 })
 
+test('#2345 an eligible scheduled trial still needs monthly quota', () => {
+  const usage = { has_key: false, plan: 'free' as const, scan_limit: 50, scans_used: 50, scheduled_model: 'subscription' as const,
+    scheduled_trial: { cap: 3, state: 'eligible' as const } }
+  assert.match(playAllowance(usage, true), /monthly allowance of 50 workspace searches is used up/)
+  assert.match(playAllowance(usage, true), /up to 3 trial searches in total/)
+  assert.doesNotMatch(playAllowance({ ...usage, scans_used: 49 }, true), /monthly allowance .* is used up/)
+})
+
 test('#2345 reads a fresh server clock and refuses expired preview times', async t => {
   const now = 1800000000
   const id = 'a'.repeat(24)
