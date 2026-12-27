@@ -1,7 +1,7 @@
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { enrichmentsForLeadsDb } from '../connectors/store.ts'
 import type { Db } from '../db/client.ts'
-import { discoverDateHold, discoverSite } from '../discover/card.ts'
+import { discoverDateHold, discoverProofHold, discoverSite } from '../discover/card.ts'
 import { publicSourceUrl } from '../outreach/provenance.ts'
 import { buyerRolesOf, leadPerson } from '../people/lead-person.ts'
 import { windowHeld } from '../outreach/currentness.ts'
@@ -76,9 +76,11 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
     if (row.review_reason && !confirmedHold && !window_held && !gate_held && heldState(lead)?.state === 'review') holdState = 'review'
 
     if (row.source_kind === 'discover' && (!holdReason || windowHold === holdReason)) {
-      const note = discoverDateHold({ ...lead, event_missing: requestedEventMissing(lead) }, now)
+      const discovery = { ...lead, event_missing: requestedEventMissing(lead) }
+      const dateHold = discoverDateHold(discovery, now)
+      const note = dateHold ?? discoverProofHold(discovery, now)
       if (note) {
-        holdReason ??= 'event_timing_unconfirmed'
+        holdReason ??= dateHold ? 'event_timing_unconfirmed' : 'discovery_proof_unconfirmed'
         holdState = 'research'
         holdNote = note
       }

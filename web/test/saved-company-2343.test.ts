@@ -80,27 +80,33 @@ test('#2343 groups saved leads and their sourced people by website within the ac
   }
 })
 
-test('#2343 distinguishes an undated Discovery result from a qualified profile fit inside and outside explicit windows', async () => {
+test('#2343 a Discovery profile match replaces the default date requirement, not fit grading or an explicit window', async () => {
   const raw = new Database(':memory:')
   try {
     migrateAllSqlite(raw)
     const db = sqliteDb(raw)
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status) VALUES ('broad','active','Seller','-','-','running')")
-    const add = (id: string, job: string) => db.run(
-      "INSERT INTO leads (id,scan_job_id,company,company_domain,signal,source_url,source_kind) VALUES (?,?,'Fixture Works','fixture.example','Fixture signal','https://fixture.example/proof','discover')", [id, job])
-    await add('undated', 'broad')
-    await add('qualified', 'broad')
+    const add = (id: string, job: string, fit: number | null) => db.run(
+      "INSERT INTO leads (id,scan_job_id,company,company_domain,signal,source_url,source_kind,fit) VALUES (?,?,'Fixture Works','fixture.example','Operates three clinics with online booking','https://fixture.example/proof','discover',?)", [id, job, fit])
+    await add('undated', 'broad', 4)
+    await add('qualified', 'broad', 4)
+    await add('ungraded-match', 'broad', null)
     await db.run("UPDATE scan_jobs SET status='done' WHERE id='broad'")
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,icp) VALUES ('window','active','Seller','-','-','running',?)", [JSON.stringify({ window_days: 30 })])
-    await add('explicit-window', 'window')
+    await add('explicit-window', 'window', 4)
     await db.run("UPDATE scan_jobs SET status='done' WHERE id='window'")
     const qualify = (id: string, tenant: string) => db.run(
       "INSERT INTO lead_enrichments (id,lead_id,tenant_id,connector,kind,value,source_url,source_date,retrieved_at) VALUES (?,?,?,'discover','qualification','MATCH 86/100: Fixture profile','https://fixture.example/proof',?,1)", [id + ':' + tenant, id, tenant, '2026-12-26'])
     await qualify('undated', 'other')
     await qualify('qualified', 'active')
+    await qualify('ungraded-match', 'active')
     await qualify('explicit-window', 'active')
     const rows = new Map((await readSavedCompany(db, 'active', 'fixture.example')).map(row => [row.id, row]))
     assert.equal(rows.get('qualified')?.holdReason, null)
+    const ungraded = rows.get('ungraded-match')
+    assert.equal(ungraded?.holdState, 'research')
+    assert.ok(ungraded.holdReason)
+    assert.match(ungraded.holdNote ?? '', /profile fit has not been checked yet/i)
     assert.equal(rows.get('undated')?.holdState, 'research')
     assert.match(rows.get('undated')?.holdNote ?? '', /signal has no date/)
     assert.equal(rows.get('explicit-window')?.holdReason, 'outside_window_undated')
