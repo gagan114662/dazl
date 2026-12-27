@@ -193,7 +193,7 @@ export default function AppSearchStart({ billing, planInterest, onPlanInterest, 
         {sendToSetup && !busy && <Icon name="arrow" className="search-pill-arrow" />}
       </button>)}
     {workspacePending && profileReady && <p className="text-sm" role="status">Waiting to confirm your workspace. <button type="button" className="underline underline-offset-2" onClick={() => void recheckWorkspace()}>Check workspace</button></p>}
-    {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
+    {profile === 'failed' && <p className="text-sm" role="alert">Could not load what you sell. <button type="button" className="min-h-11 underline underline-offset-2" onClick={() => setProfile('loading')}>Try again</button></p>}
     {needsOffer && <p className="text-sm" role="status" data-testid="needs-offer">First tell dazl what you sell. <a className="underline underline-offset-2" href={WELCOME_HREF}>Set it up</a></p>}
   </>
   return (
