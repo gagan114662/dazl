@@ -4,11 +4,13 @@ import { connection } from 'next/server'
 import { publicSourceUrl } from '@/lib/outreach/provenance'
 import { personBasis } from '@/lib/people/lead-person'
 import { readCompanyDeal } from '@/lib/scan/company-deal'
+import { listUpcomingRenewals, readCompanyRenewal } from '@/lib/scan/company-renewal'
 import { readSavedCompany } from '@/lib/scan/saved-company'
 import { interactiveScanDb, requireUser } from '@/lib/scan/service'
 import { can } from '@/lib/workspaces'
 import { plainResearchText } from '../../leads/plain-research-text'
 import { DealForm } from './deal-form'
+import { RenewalForm } from './renewal-form'
 
 export default async function CompanyPage({ params }: { params: Promise<{ domain: string }> }) {
   await connection()
@@ -19,7 +21,11 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
   const { tenantId } = user
   const leads = await readSavedCompany(db, tenantId, domain)
   if (!leads.length) notFound()
-  const deal = await readCompanyDeal(db, tenantId, domain)
+  const [deal, renewalDate, upcoming] = await Promise.all([
+    readCompanyDeal(db, tenantId, domain),
+    readCompanyRenewal(db, tenantId, domain),
+    listUpcomingRenewals(db, tenantId),
+  ])
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
@@ -48,6 +54,27 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
           </div>
         )}
       </div>
+      <h2 className="mb-2 mt-7 text-lg font-semibold">Customer renewal</h2>
+      <div className="card p-4">
+        {can(user.role, 'operate') ? (
+          <RenewalForm key={`${tenantId}:${domain}`} domain={domain} tenantId={tenantId} renewalDate={renewalDate} />
+        ) : renewalDate ? (
+          <p className="text-sm">Renewal date: <time dateTime={renewalDate}>{renewalDate}</time></p>
+        ) : <p className="text-sm">No renewal recorded.</p>}
+      </div>
+      <section aria-labelledby="upcoming-renewals">
+        <h2 id="upcoming-renewals" className="mb-2 mt-7 text-lg font-semibold">Workspace renewals due in the next 90 days</h2>
+        {upcoming.length ? (
+          <ul className="card divide-y divide-[var(--line)]">
+            {upcoming.map(({ company_domain, renewal_date }) => (
+              <li key={company_domain} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-sm">
+                <Link className="inline-flex min-h-11 items-center break-all underline" href={'/app/companies/' + encodeURIComponent(company_domain)}>{company_domain}</Link>
+                <time dateTime={renewal_date}>{renewal_date}</time>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="card p-4 text-sm">No renewals due in the next 90 days.</p>}
+      </section>
     </section>
   )
 }
