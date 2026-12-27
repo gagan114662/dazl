@@ -57,7 +57,7 @@ import { SearchLine } from './search-line'
 import { useSearchView } from './search-view'
 import { requestDraft, type DraftFeedback } from '@/lib/outreach/draft-feedback'
 import { LookalikeExclusions, LookalikeReasons, type LookalikeFit } from './lookalike-fit'
-import RejectedLeftOut from './rejected-left-out'
+import RejectedLeftOut, { useRejectedLeftOut } from './rejected-left-out'
 import CompanyListPanel from './company-list'
 import { reviewAction, sourceReadStatus } from '@/lib/scan/review-action'
 import { isUnconfirmedTimingResearch, uncheckableCause } from '@/lib/lead-state'
@@ -385,7 +385,7 @@ export default function LeadsClient() {
 
   const [spendLimit, setSpendLimit] = useState(false) // the search stopped at the account's own spending limit
   const [failedRefusal, setFailedRefusal] = useState<ScanOutcome['refusal'] | null>(null) // dazl-qa#48: a refusal that used nothing, and what the person can do about it
-  const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // what a finished scan says above its leads: a free scan's spending stop, or a result that is partial and why (lib/scan/done-notice.ts)
+  const [doneNote, setDoneNotice] = useState<DoneNotice | null>(null) // Finished scans with visible leads show this below the table, linked from the filters.
   const [enrichInterrupted, setEnrichInterrupted] = useState(false) // enrichment started but never ended (crash/restart): contacts and fit may be incomplete
   const [, setEmptyReason] = useState<string | null>(null) // why a scan that read pages still extracted nothing (counts only)
   const [, setStopRefusalReason] = useState<string | null>(null) // the recorded stop provenance; null = no reason kept (legacy), so budget words stay neutral
@@ -1446,7 +1446,8 @@ export default function LeadsClient() {
     <CompanyListPanel jobId={jobId} running={status === 'pending' || status === 'running'} folded={leads.length > 0} />
   </div>
 
-  const compactWarnings = !!jobId && finished && visibleLeads.length > 0
+  const compactWarnings = !!jobId && status === 'done' && visibleLeads.length > 0
+  const rejected = useRejectedLeftOut(currentView && status === 'done' && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 ? jobId : null)
   const noticeContents = <>
     {jobId && status === 'done' && enrichInterrupted && (
       <div className="card p-4 mb-4 text-sm" role="status" data-testid="enrich-interrupted">
@@ -1481,7 +1482,7 @@ export default function LeadsClient() {
         {providerIssues.map((i, k) => <p key={`${i.connector}:${i.status}:${k}`}>{providerIssueText(i)}</p>)}
       </div>
     )}
-    {currentView && status === 'done' && jobId && (quality?.drop_reasons?.previously_rejected ?? 0) > 0 && <RejectedLeftOut key={`rejected-${jobId}`} jobId={jobId} />}
+    {rejected && <RejectedLeftOut key={jobId} list={rejected} />}
   </>
   const notices = Children.toArray(noticeContents.props.children)
   const heldDetails = <>

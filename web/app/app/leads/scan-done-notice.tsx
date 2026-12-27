@@ -5,8 +5,7 @@ import type { DoneNotice } from '../../../lib/scan/done-notice.ts'
 // this file, with relative imports only, so the tests render exactly what the page renders (test/helpers/
 // scan-done-notice-runtime.mts), instead of reading the page's source text.
 
-// The notice above an OPEN scan's leads (Leads, and the first-run screen): a free scan's spending stop, or a result that
-// is partial and why (lib/scan/done-notice.ts decides which, from the scan's status). Nothing when there is no notice.
+// The first-run screen can show this inline. On Leads, the warning link takes people below the finished results to it.
 export function ScanDoneNotice({ notice }: { notice: DoneNotice | null | undefined }) {
   if (!notice) return null
   return (

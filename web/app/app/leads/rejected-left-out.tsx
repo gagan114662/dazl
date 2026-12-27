@@ -5,7 +5,8 @@ import InfoTip from '../ui/info-tip'
 
 // Refs #754: the companies this search found and left out because you rejected them, each with its reason and an Undo.
 // Undo is the lead card's own (it releases the rejected lead), so a later search can bring the company back.
-// Renders nothing when the search left none out, or when the list could not be read. The page mounts one per search (key).
+// The page uses the same read to decide whether it can link to these details.
+type RejectionList = { left_out: LeftOut[]; partial: boolean; canUndo: boolean }
 type Outcome = 'saving' | 'done' | 'failed' | 'refused' | 'limited' | 'gone'
 // What the person is told after each outcome. Each one says only what they can do next.
 // A candidate the search recorded without a name still gets a line a person can read.
@@ -19,19 +20,26 @@ const said = (company: string, outcome: Outcome): string => ({
   gone: `The rejected lead for ${company} is no longer in your account, so there is nothing to undo here.`,
 })[outcome]
 
-export default function RejectedLeftOut({ jobId }: { jobId: string }) {
-  const [list, setList] = useState<{ left_out: LeftOut[]; partial: boolean; canUndo: boolean } | null>(null)
+export function useRejectedLeftOut(jobId: string | null) {
+  const [read, setRead] = useState<{ jobId: string; list: RejectionList | null } | null>(null)
+  useEffect(() => {
+    if (!jobId) return
+    const request = new AbortController()
+    fetch(`/api/scan/rejected?job_id=${encodeURIComponent(jobId)}`, { signal: request.signal })
+      .then(r => r.ok ? r.json() : null)
+      .catch(() => null)
+      .then(j => {
+        if (!request.signal.aborted) setRead({ jobId, list: Array.isArray(j?.left_out) && j.left_out.length > 0
+          ? { left_out: j.left_out, partial: j.partial === true, canUndo: j.can_undo === true } : null })
+      })
+    return () => request.abort()
+  }, [jobId])
+  return read?.jobId === jobId ? read.list : null
+}
+
+export default function RejectedLeftOut({ list }: { list: RejectionList }) {
   const [undo, setUndo] = useState<Record<string, Outcome>>({})
   const [message, setMessage] = useState('')
-  useEffect(() => {
-    let live = true
-    fetch(`/api/scan/rejected?job_id=${encodeURIComponent(jobId)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(j => { if (live && Array.isArray(j?.left_out)) setList({ left_out: j.left_out, partial: j.partial === true, canUndo: j.can_undo === true }) })
-      .catch(() => {})
-    return () => { live = false }
-  }, [jobId])
-  if (!list || list.left_out.length === 0) return null
   async function restore(leadId: string, company: string) {
     if (undo[leadId] === 'saving' || undo[leadId] === 'done') return
     const settle = (outcome: Outcome) => { setUndo(u => ({ ...u, [leadId]: outcome })); setMessage(said(company, outcome)) }

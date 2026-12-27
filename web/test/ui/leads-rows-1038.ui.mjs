@@ -114,6 +114,43 @@ try {
   await companies.getByRole('button', { name: 'Show companies' }).click()
   await companies.getByText(/^51 to /).waitFor()
   console.log(`leads rows 1038 UI check passed: ${fullyVisible} of 28 rows fully visible at 1440x900 with a draft and warnings; warning link, company page, hold reason and consent retained`)
+
+  // #1038 review: failed recovery belongs above saved rows; only current rejection details belong behind a warning link.
+  const problems = []
+  for (const scenario of ['failed', 'undone', 'unreadable', 'rejected']) {
+    const check = await ctx.newPage()
+    await check.route('**/api/scan/status?*', async route => {
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({ response, json: { ...body, outcome: null, provider_issues: [], enrichment: null,
+        status: scenario === 'failed' ? 'failed' : 'done', error: scenario === 'failed' ? 'research_interrupted' : null,
+        quality: { ...body.quality, drop_reasons: { previously_rejected: 1 } } } })
+    })
+    await check.route('**/api/enrich/held', route => route.fulfill({ json: { held: [] } }))
+    await check.route('**/api/scan/rejected?*', route => route.fulfill(scenario === 'unreadable' ? { status: 503 } : {
+      json: { left_out: scenario === 'rejected' ? [{ company: 'Elm Dental Group', why: 'wrong location', lead_id: 'a'.repeat(24), found: 1 }] : [], partial: false, can_undo: true },
+    }))
+    const rejection = scenario !== 'failed' && check.waitForResponse('**/api/scan/rejected?*')
+    await check.goto(`${base}/app/leads?job_id=${JOB}&passive=1`, { waitUntil: 'domcontentloaded' })
+    await check.getByTestId('leads-row').first().waitFor()
+    if (rejection) await rejection
+    const link = check.locator('a[href="#search-warnings"]')
+    if (scenario === 'failed') {
+      const recovery = check.getByTestId('search-interrupted')
+      await recovery.getByRole('button', { name: 'Run search again' }).waitFor()
+      const above = await recovery.evaluate(node => !!(node.compareDocumentPosition(document.querySelector('[data-testid="leads-table"]')) & Node.DOCUMENT_POSITION_FOLLOWING))
+      if (!above || await link.count()) problems.push('failed search: retry must precede saved rows, without a warning link')
+    } else if (scenario === 'rejected') {
+      await link.click()
+      await check.getByRole('region', { name: 'Search warnings and held results' }).getByRole('button', { name: 'Undo rejection of Elm Dental Group' }).waitFor()
+    } else if (await link.count() || await check.locator('#search-warnings').count()) {
+      problems.push(`${scenario} rejection: no warning link or heading without details`)
+    }
+    if (process.env.SHOTS && (scenario === 'failed' || scenario === 'undone')) await check.screenshot({ path: path.join(process.env.SHOTS, `leads-${scenario}-1038-1440.png`) })
+    await check.close()
+  }
+  assert.deepEqual(problems, [])
+  console.log('Failed-search retry precedes the saved rows. Only a current rejection adds a warning link and reachable Undo.')
 } finally {
   try { await b?.close() } finally {
     srv?.kill()
