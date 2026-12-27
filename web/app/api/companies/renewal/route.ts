@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getDb } from '@/lib/db/client'
 import { sameOriginJson } from '@/lib/same-origin'
 import { saveCompanyRenewal } from '@/lib/scan/company-renewal'
 import { interactiveScanDb, requireUser } from '@/lib/scan/service'
@@ -16,7 +17,7 @@ export async function POST(req: NextRequest) {
   if (user.tenantId !== fields.tenantId) {
     return NextResponse.json({ error: 'Your active workspace changed. Reload this page before saving.' }, { status: 409 })
   }
-  const result = await saveCompanyRenewal(interactiveScanDb(), user, fields.domain, fields.renewalDate)
+  const result = await saveCompanyRenewal(await getDb(), user, fields.domain, fields.renewalDate, interactiveScanDb)
   if ('error' in result) return NextResponse.json({ error: result.error }, { status: result.status })
   return NextResponse.json(result)
 }

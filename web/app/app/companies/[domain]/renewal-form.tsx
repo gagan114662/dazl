@@ -1,14 +1,17 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import { useState, useTransition, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 
 export function RenewalForm({ domain, tenantId, renewalDate }: { domain: string; tenantId: string; renewalDate: string | null }) {
   const router = useRouter()
-  const [date, setDate] = useState(renewalDate ?? '')
+  const [draft, setDraft] = useState<string | null>(null)
+  const [refreshing, refresh] = useTransition()
+  const savedDate = renewalDate ?? ''
+  const date = draft ?? savedDate
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState<{ error?: string; saved?: true }>({})
-  const canSave = !pending && !!date && date !== renewalDate && !result.saved
+  const canSave = !pending && !refreshing && !!draft && draft !== savedDate
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -27,7 +30,10 @@ export function RenewalForm({ domain, tenantId, renewalDate }: { domain: string;
         return
       }
       setResult({ saved: true })
-      router.refresh()
+      refresh(() => {
+        setDraft(null)
+        router.refresh()
+      })
     } catch { setResult({ error: fallback }) }
     finally { setPending(false) }
   }
@@ -37,13 +43,14 @@ export function RenewalForm({ domain, tenantId, renewalDate }: { domain: string;
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid max-w-full gap-1 text-sm font-medium">
           Renewal date
-          <input className="field min-w-0" name="renewalDate" type="date" value={date} disabled={pending} required onChange={event => {
-            setDate(event.currentTarget.value)
+          <input className="field min-w-0" name="renewalDate" type="date" value={date} disabled={pending || refreshing} required onChange={event => {
+            const value = event.currentTarget.value
+            setDraft(value === savedDate ? null : value)
             setResult({})
           }} />
         </label>
         <button type="submit" className="btn-primary min-h-11" disabled={!canSave}>
-          {pending ? 'Saving…' : renewalDate || result.saved ? 'Save renewal date' : 'Mark as customer'}
+          {pending || refreshing ? 'Saving…' : renewalDate || result.saved ? 'Save renewal date' : 'Mark as customer'}
         </button>
       </div>
       {result.error && <p role="alert" className="text-sm">{result.error}</p>}

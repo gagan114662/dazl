@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import test from 'node:test'
 import type { Db } from '../lib/db/client.ts'
 import { listUpcomingRenewals, readCompanyRenewal, saveCompanyRenewal } from '../lib/scan/company-renewal.ts'
 import { deleteTenant } from '../lib/tenant/lifecycle.ts'
@@ -55,9 +54,23 @@ bothEngines('#2349 retains one date per saved company and never changes it after
   assert.equal(await readCompanyRenewal(db, workspace.tenantId, 'example.org'), '2027-02-10')
 })
 
-test('POST /api/companies/renewal #2349 refuses invalid dates, unknown companies and writes outside the active workspace', () => {
+bothEngines('#2349 advances the renewal window at workspace midnight, not UTC midnight', async ({ db }) => {
+  await db.run('INSERT INTO users (id,email,password_hash,salt,timezone) VALUES (?,?,?,?,?)',
+    [workspace.tenantId, ['calendar', 'example.test'].join('@'), 'unused', 'unused', 'America/Toronto'])
+  await savedCompanies(db, workspace.tenantId, ['today.example', 'boundary.example'])
+  assert.deepEqual(await saveCompanyRenewal(db, workspace, 'today.example', '2026-12-27'), { saved: true })
+  assert.deepEqual(await saveCompanyRenewal(db, workspace, 'boundary.example', '2027-03-28'), { saved: true })
+  assert.deepEqual(await listUpcomingRenewals(db, workspace.tenantId, new Date('2026-12-28T04:59:59Z')), [
+    { company_domain: 'today.example', renewal_date: '2026-12-27' },
+  ])
+  assert.deepEqual(await listUpcomingRenewals(db, workspace.tenantId, new Date('2026-12-28T05:00:00Z')), [
+    { company_domain: 'boundary.example', renewal_date: '2027-03-28' },
+  ])
+})
+
+bothEngines('POST /api/companies/renewal #2349 authorizes against saved leads but persists and erases in the selected workspace store', async ({ schema }) => {
   const child = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', '--import', './test/helpers/net-fence.ts',
-    '--loader', './test/helpers/tenant-route-loader.mjs', './test/helpers/company-renewal-route-2349-runtime.mts'], {
+    '--loader', './test/helpers/tenant-route-loader.mjs', './test/helpers/company-renewal-route-2349-runtime.mts', ...(schema ? [schema] : [])], {
     cwd: new URL('../', import.meta.url), encoding: 'utf8',
   })
   assert.equal(child.status, 0, child.stderr || child.stdout || child.error?.message)

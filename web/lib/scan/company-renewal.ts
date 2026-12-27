@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { dateInZone, readAccountZone, zoneOrFallback } from '../account-zone.ts'
 import type { Db } from '../db/client.ts'
 import { discoverSite } from '../discover/card.ts'
 import { can, type Membership } from '../workspaces.ts'
@@ -23,17 +24,18 @@ export async function readCompanyRenewal(db: Db, tenantId: string, domain: strin
 }
 
 export async function listUpcomingRenewals(db: Db, tenantId: string, now = new Date()) {
-  const end = new Date(now)
+  const today = dateInZone(now.getTime() / 1000, zoneOrFallback(await readAccountZone(db, tenantId)))
+  const end = new Date(`${today}T00:00:00Z`)
   end.setUTCDate(end.getUTCDate() + 90)
   // ISO calendar dates sort chronologically without depending on the database session's time zone.
   return db.all<{ company_domain: string; renewal_date: string }>(`SELECT company_domain, renewal_date FROM company_renewals
     WHERE tenant_id = ? AND renewal_date BETWEEN ? AND ? ORDER BY renewal_date, company_domain`,
-  [tenantId, now.toISOString().slice(0, 10), end.toISOString().slice(0, 10)])
+  [tenantId, today, end.toISOString().slice(0, 10)])
 }
 
 type RenewalResult = { saved: true } | { error: string; status: 400 | 403 | 404 }
 
-export async function saveCompanyRenewal(db: Db, user: Membership, domain: string, date: unknown): Promise<RenewalResult> {
+export async function saveCompanyRenewal(db: Db, user: Membership, domain: string, date: unknown, scanDb = () => db): Promise<RenewalResult> {
   if (!can(user.role, 'operate')) return { error: 'Your workspace role cannot edit renewals.', status: 403 }
   if (typeof date !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(date)) {
     return { error: 'Enter a valid renewal date.', status: 400 }
@@ -43,7 +45,8 @@ export async function saveCompanyRenewal(db: Db, user: Membership, domain: strin
     return { error: 'Enter a valid renewal date.', status: 400 }
   }
   const host = discoverSite(domain)
-  if (!host || !(await readSavedCompany(db, user.tenantId, domain)).length) {
+  // Lead visibility gates the first save, not edits to an existing customer record.
+  if (!host || (!(await readCompanyRenewal(db, user.tenantId, domain)) && !(await readSavedCompany(scanDb(), user.tenantId, domain)).length)) {
     return { error: 'This company is no longer available in your workspace.', status: 404 }
   }
   return db.tx<RenewalResult>(function* (t) {

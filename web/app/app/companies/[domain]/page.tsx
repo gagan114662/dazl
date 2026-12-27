@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { connection } from 'next/server'
+import { getDb } from '@/lib/db/client'
 import { publicSourceUrl } from '@/lib/outreach/provenance'
 import { personBasis } from '@/lib/people/lead-person'
 import { readCompanyDeal } from '@/lib/scan/company-deal'
@@ -17,43 +18,48 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
   const user = await requireUser()
   if (!user) redirect('/sign-in')
   const { domain } = await params
-  const db = interactiveScanDb()
+  const scanDb = interactiveScanDb()
+  const workspaceDb = await getDb()
   const { tenantId } = user
-  const leads = await readSavedCompany(db, tenantId, domain)
-  if (!leads.length) notFound()
-  const [deal, renewalDate, upcoming] = await Promise.all([
-    readCompanyDeal(db, tenantId, domain),
-    readCompanyRenewal(db, tenantId, domain),
-    listUpcomingRenewals(db, tenantId),
+  const [leads, renewalDate] = await Promise.all([
+    readSavedCompany(scanDb, tenantId, domain),
+    readCompanyRenewal(workspaceDb, tenantId, domain),
+  ])
+  if (!leads.length && !renewalDate) notFound()
+  const [deal, upcoming] = await Promise.all([
+    leads.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
+    listUpcomingRenewals(workspaceDb, tenantId),
   ])
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link className="inline-flex min-h-11 items-center underline" href="/app/leads">Back to Leads</Link>
-      <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0].company}</h1>
-      <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
-      <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
-      <CompanyLeadList title="Research only" leads={leads.filter(lead => lead.holdState === 'research')} />
-      <h2 className="mb-2 mt-7 text-lg font-semibold">Deal</h2>
-      <div className="card space-y-4 p-4">
-        {can(user.role, 'operate') ? <DealForm key={`${tenantId}:${domain}`} deal={deal} domain={domain} tenantId={tenantId} /> : deal ? (
-          <dl className="grid gap-2 text-sm sm:grid-cols-3">
-            <div><dt>Amount</dt><dd className="font-medium">{deal.amount} {deal.currency}</dd></div>
-            <div><dt>Stage</dt><dd className="break-words font-medium">{deal.stage}</dd></div>
-            <div><dt>Expected close date</dt><dd className="font-medium"><time dateTime={deal.expectedClose}>{deal.expectedClose}</time></dd></div>
-          </dl>
-        ) : <p className="text-sm">No deal recorded.</p>}
-        {!!deal?.history.length && (
-          <div className="border-t border-[var(--line)] pt-3">
-            <h3 className="mb-1 text-sm font-semibold">Stage history (UTC)</h3>
-            <ol className="list-inside list-decimal space-y-1 text-sm">
-              {deal.history.map(({ stage, at }, index) => (
-                <li className="break-words" key={index}>{stage} · <time dateTime={at}>{at.slice(0, 10)}</time></li>
-              ))}
-            </ol>
-          </div>
-        )}
-      </div>
+      <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0]?.company ?? domain}</h1>
+      {!!leads.length && (<>
+        <CompanyLeadList title="Saved leads" leads={leads.filter(lead => !lead.holdReason)} />
+        <CompanyLeadList title="Needs your review" leads={leads.filter(lead => lead.holdState === 'review')} />
+        <CompanyLeadList title="Research only" leads={leads.filter(lead => lead.holdState === 'research')} />
+        <h2 className="mb-2 mt-7 text-lg font-semibold">Deal</h2>
+        <div className="card space-y-4 p-4">
+          {can(user.role, 'operate') ? <DealForm key={`${tenantId}:${domain}`} deal={deal} domain={domain} tenantId={tenantId} /> : deal ? (
+            <dl className="grid gap-2 text-sm sm:grid-cols-3">
+              <div><dt>Amount</dt><dd className="font-medium">{deal.amount} {deal.currency}</dd></div>
+              <div><dt>Stage</dt><dd className="break-words font-medium">{deal.stage}</dd></div>
+              <div><dt>Expected close date</dt><dd className="font-medium"><time dateTime={deal.expectedClose}>{deal.expectedClose}</time></dd></div>
+            </dl>
+          ) : <p className="text-sm">No deal recorded.</p>}
+          {!!deal?.history.length && (
+            <div className="border-t border-[var(--line)] pt-3">
+              <h3 className="mb-1 text-sm font-semibold">Stage history (UTC)</h3>
+              <ol className="list-inside list-decimal space-y-1 text-sm">
+                {deal.history.map(({ stage, at }, index) => (
+                  <li className="break-words" key={index}>{stage} · <time dateTime={at}>{at.slice(0, 10)}</time></li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      </>)}
       <h2 className="mb-2 mt-7 text-lg font-semibold">Customer renewal</h2>
       <div className="card p-4">
         {can(user.role, 'operate') ? (
