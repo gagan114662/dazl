@@ -27,6 +27,20 @@ test('#2552 sends benefit-led descriptions of the seller’s own offering to sug
   ]) assert.equal(typedFirstSearch(description), null, description)
 })
 
+test('#2552 does not count search sources as the seller’s offer', () => {
+  for (const request of [
+    'Find dental clinics using our internal prospect list as your only source',
+    'Look for independent bookstores through our partner directory as the primary source',
+    'Find payroll firms only using our contact export',
+    'Using our member directory as a source, find translation firms',
+    'Reach purchasing managers using our vendor register as a source',
+  ]) {
+    const result = typedFirstSearch(request)
+    assert.ok(result && 'error' in result, request)
+    assert.match(result.error, /what you sell/, request)
+  }
+})
+
 test('#2552 asks for one audience rather than choosing between competing instructions', () => {
   const ambiguous = typedFirstSearch('We sell appointment scheduling software; find dental clinics in Oakville and look for dental suppliers in Burlington')
   assert.ok(ambiguous && 'error' in ambiguous)
