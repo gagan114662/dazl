@@ -459,7 +459,7 @@ export function reapStaleRunningJobs(db: Database.Database): void {
   const reaped = sqliteTransaction(db, t => reapExpiredStep(t, MAX_ATTEMPTS, now, cutoff))
   reportReapedScans(reaped) // GetFoolish/dazl-qa#32: a scan the reaper ended is reported as the runner reports its own endings
   db.prepare(REAP_STAGING_CHECKS_SQL).run(Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000) - STAGING_CHECK_DEAD_S)
-  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* no trial table in this store */ } // a trial scan the reaper just failed is settled (its free scan is given back if interrupted)
+  try { db.prepare(SETTLE_REAPED_TRIAL_SQL).run(Math.floor(Date.now() / 1000)); db.prepare(RELEASE_CREATION_RESERVE_SQL).run(); db.prepare(RELEASE_REFUSAL_RESERVE_SQL).run() } catch { /* Trial settlement is best-effort after the reaper has ended the scan. */ }
 }
 export function reapStaleJobs(db: Database.Database): void {
   parkPendingReservedJobs(db)
