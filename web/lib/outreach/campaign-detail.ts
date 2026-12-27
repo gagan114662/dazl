@@ -1,5 +1,5 @@
 import type { Db } from '../db/client.ts'
-import { recordedJobCostUsd, SUBSCRIPTION_TRIAL_DEBIT_SQL } from '../scan/job-cost.ts'
+import { recordedJobCostUsd, subscriptionTrialDebitSql } from '../scan/job-cost.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
 import { companyFirstResults, type CompanyFirstResultCounts } from '../scan/company-first-results.ts'
 import { hasSentHistory } from './campaign-view.ts'
@@ -38,7 +38,7 @@ export interface CampaignDetail {
 // On the Db layer (SQLite or Postgres). Leads list in insertion order and messages newest first with insertion order
 // breaking same-second ties, as the raw queries did with rowid (insert_seq: lib/db/insertion-order.ts).
 export async function campaignDetail(db: Db, tenantId: string, jobId: string): Promise<CampaignDetail | null> {
-  const job = await db.get<CampaignDetail['job'] & { spend_run_usd?: number | string | null; spend_cap_usd?: number | string | null; subscription_trial_usd: number | null }>(`SELECT id, query, status, error, CASE WHEN funded_by = 'trial' THEN 'trial' END AS funded_by, spend_reserved_usd AS spend_run_usd, spend_cap_reserved_usd AS spend_cap_usd, ${SUBSCRIPTION_TRIAL_DEBIT_SQL} AS subscription_trial_usd, created_at, candidates, verified, needs_review, dropped, enrich_started_at, enrich_finished_at FROM scan_jobs j WHERE id = ? AND user_id = ?`, [jobId, tenantId])
+  const job = await db.get<CampaignDetail['job'] & { spend_run_usd?: number | string | null; spend_cap_usd?: number | string | null; subscription_trial_usd: number | null }>(`SELECT id, query, status, error, CASE WHEN funded_by = 'trial' THEN 'trial' END AS funded_by, spend_reserved_usd AS spend_run_usd, spend_cap_reserved_usd AS spend_cap_usd, ${await subscriptionTrialDebitSql(db)} AS subscription_trial_usd, created_at, candidates, verified, needs_review, dropped, enrich_started_at, enrich_finished_at FROM scan_jobs j WHERE id = ? AND user_id = ?`, [jobId, tenantId])
   if (!job) return null
   const w = await db.get<{ icp: string | null; run_budget: string | null }>('SELECT icp, run_budget FROM scan_jobs WHERE id = ? AND user_id = ?', [job.id, tenantId])
   const rows = await db.all<Omit<CampaignDetail['leads'][number], 'window_held' | 'gate_held' | 'buyer_unreachable' | 'discover_state'> & { event_date: string | null; contact: string | null; source_kind: string | null; timing_note: string | null; signal: string | null; signal_kind: string | null; event_date_proof: string | null }>(`SELECT id, company, name, contact, evidence_excerpt, confidence, human_confirmed_at, review_reason, human_confirmed_from, quarantined_at, quarantine_reason, event_date, source_kind, timing_note, signal, signal_kind, event_date_proof

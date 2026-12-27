@@ -5,7 +5,7 @@ import type { Db } from '../db/client.ts'
 import { listJobs } from './store-db.ts'
 import { effectiveStatus } from './enrichment.ts'
 import { recordedEmptyReason, recordedPartialSources, recordedProviderStop, recordedStopRefusalReason } from './outcome-detail.ts'
-import { recordedJobCostUsd, SUBSCRIPTION_TRIAL_DEBIT_SQL } from './job-cost.ts'
+import { recordedJobCostUsd, subscriptionTrialDebitSql } from './job-cost.ts'
 
 // The Leads history list (GET /api/scan/jobs): the tenant's own past scans with what their outcome needs.
 // Read-only apart from the Z2 read-path settle below (a terminal failed scan's trial reservation).
@@ -23,7 +23,7 @@ export async function historyJobs(db: Db, userId: string, page: { limit?: number
   const kept = await freeSearchesKept(db, userId, jobs.filter(j => j.status === 'failed').map(j => j.id))
   const trial = new Set((await db.all<{ id: string }>("SELECT id FROM scan_jobs WHERE user_id = ? AND funded_by = 'trial'", [userId])).map(r => r.id))
   // A failed read leaves the map empty: no job then claims anything about charges (scan-outcome.ts), and the list still loads.
-  const spend = new Map((await db.all<{ id: string; run: number | string | null; cap: number | string | null; subscription_trial_usd: number | null }>(`SELECT id, spend_reserved_usd AS run, spend_cap_reserved_usd AS cap, ${SUBSCRIPTION_TRIAL_DEBIT_SQL} AS subscription_trial_usd FROM scan_jobs j WHERE user_id = ?`, [userId]).catch(() => [])).map(r => [r.id, recordedJobCostUsd(r.run, r.cap, r.subscription_trial_usd)]))
+  const spend = new Map((await db.all<{ id: string; run: number | string | null; cap: number | string | null; subscription_trial_usd: number | null }>(`SELECT id, spend_reserved_usd AS run, spend_cap_reserved_usd AS cap, ${await subscriptionTrialDebitSql(db)} AS subscription_trial_usd FROM scan_jobs j WHERE user_id = ?`, [userId]).catch(() => [])).map(r => [r.id, recordedJobCostUsd(r.run, r.cap, r.subscription_trial_usd)]))
   // #1727/#1862: the same recorded-spend truth the status read uses (status-reads.ts readRecordedSpend), for every
   // job at once: still-reserved paid steps that actually started, and what settled calls actually cost. Home's
   // journey reads this same list, so Past scans, Home and Leads phrase the billed claim from the same numbers. A

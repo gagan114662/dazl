@@ -19,5 +19,7 @@ test('a wildcard, a missing, zero, negative, non-numeric or absurd amount never 
 
 test('the search uses that ceiling in place of the standard one, and the operator-named unlimited account is unchanged', () => {
   const runner = fs.readFileSync(new URL('../lib/scan/runner.ts', import.meta.url), 'utf8')
-  assert.match(runner, /\? Infinity : searchCapByUser\(job\.user_id\) \?\? Math\.min\(DISCOVER_MAX_USD, reserveUsd \* 0\.8\)/)
+  assert.match(runner, /const modelReserve = searchReserveUsd\(job, Math\.min\(capRoom \+ prior\.cashHeldUsd, guardRoom\)\)/)
+  assert.match(runner, /\? Infinity : searchCapByUser\(job\.user_id\) \?\? Math\.min\(DISCOVER_MAX_USD, modelReserve \* 0\.8\)/)
+  assert.match(runner, /const maxUsd = modelCeiling - prior\.modelUsd/)
 })
