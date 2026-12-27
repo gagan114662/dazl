@@ -15,7 +15,7 @@ import { discoverState, discoverApprove, discoverContact, discoverLinkedIn, disc
 import { domainBasisFor, publishedContact, PUBLISHED_EMAIL_RE, type DomainBasisKind } from '../outreach/published-email.ts'
 import { eventDateCopy } from './date-copy.ts'
 import { reasonStaleDay } from '../discover/reason-dates.ts'
-import { domainReviewFor } from '../outreach/domain-review-view.ts'
+import { domainReviewFor, type ReviewState } from '../outreach/domain-review-view.ts'
 
 export interface CardLead {
   id?: string
@@ -67,14 +67,14 @@ const BASIS_TEXT: Record<DomainBasisKind, string> = {
 export type Identity = { text: string; state: 'fact' | 'user_confirmed' | 'unconfirmed' | 'conflict'; site: string | null; identityChecked?: boolean }
 // The lead facts identity needs: which websites the crawl recorded, how each was chosen, and any user review. Shared
 // with the contact route (outreach/contact-route.ts), which must agree with the card's identity line.
-export function identityOf(l: { id?: string; contact: string | null }, rows: { connector: string; kind: string; value: string; label?: string | null; source_url?: string | null }[]): Identity | null {
+export function identityOf(l: { id?: string; contact: string | null }, rows: { connector: string; kind: string; value: string; label?: string | null; source_url?: string | null }[], review?: () => ReviewState): Identity | null {
   const sites = [...new Set(rows.filter(r => r.connector === 'sitecrawl' && r.kind === 'domain').map(r => r.value.toLowerCase().split('|')[0]).filter(Boolean))]
   if (sites.length === 0) return null
   if (sites.length > 1) return { text: `several websites recorded (${sites.join(', ')}); which one is theirs is not settled`, state: 'conflict', site: null }
   const site = sites[0]
   const b = domainBasisFor(`x@${site}`, rows)
-  const reviewed = l.id ? domainReviewFor({ id: l.id, contact: l.contact }, rows).state === 'confirmed' : false
   if (b.kind === 'own_domain') return { text: `${site}: ${BASIS_TEXT.own_domain}`, state: 'fact', site }
+  const reviewed = l.id ? (review?.() ?? domainReviewFor({ id: l.id, contact: l.contact }, rows).state) === 'confirmed' : false
   if (reviewed) return { text: `${site}: you confirmed this is their site (${BASIS_TEXT[b.kind]})`, state: 'user_confirmed', site }
   const identityChecked = rows.some(r => r.connector === 'sitecrawl' && r.kind === 'domain_check' && r.value.toLowerCase() === `${site}|identity_checked`)
   return { text: `${site}: ${BASIS_TEXT[b.kind]}`, state: 'unconfirmed', site, ...(identityChecked ? { identityChecked } : {}) }

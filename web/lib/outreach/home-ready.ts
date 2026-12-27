@@ -56,7 +56,8 @@ function detailsOf(
   const rows = lead.enrichments ?? []
   const discover = isDiscoverLead(lead)
   const contact = discoverContact(lead)
-  const person = discover ? contact?.person : leadPerson(rows, buyerRoles, at.getTime(), identityOf(lead, rows))
+  const mailbox = batch.mailboxes.get(lead.id)
+  const person = discover ? contact?.person : leadPerson(rows, buyerRoles, at.getTime(), mailbox ? mailbox.website.identity() : identityOf(lead, rows))
   let email: string | null = null
   let emailUndeliverable = false
   let routingOnly = false
@@ -66,7 +67,7 @@ function detailsOf(
       const published = contact?.email
       const address = discover
         ? published && emailOnCompanySite(published.address, published.source, lead.company_domain) ? published.address : null
-        : batch.mailboxes.get(lead.id)?.email ?? null
+        : mailbox?.email ?? null
       const verdict = address ? recordedDeliverability(address, rows)?.verdict : undefined
       if (verdict === 'rejected' || verdict === 'no_mx') emailUndeliverable = true
       else if (address && recipientAllowed(db, tenantId, address)

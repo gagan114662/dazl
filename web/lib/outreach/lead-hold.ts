@@ -8,7 +8,7 @@ import { currentnessHeld, currentnessHeldFromRow, leadEventMissing, leadWindowHe
 import { requiredGateHeld, requiredGatesForRows, SALES_GATE_HELD } from '../scan/held-state.ts'
 import { eventDayVerified, surfaceStoredIntent, TIMING_REQUESTED } from '../scan/scoreboard.ts'
 import { jobWindowDays } from '../scan/window.ts'
-import { heldReason, legacyReadyEmails, publishedMailboxDecision, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
+import { heldReason, legacyReadyEmails, publishedMailboxDecision, readLeadWebsite, type LegacyEmailLead, type PreviewLead } from '../journey.ts'
 import { checkedMailboxesForLeads } from '../people/email-pattern.ts'
 import { isUnconfirmedTimingResearch } from '../lead-state.ts'
 import { discoverRecipientRefusal, discoverRecipientRefusals, recipientAllowed, suppressedRecipients } from './service.ts'
@@ -28,11 +28,13 @@ export const timingOptsFor = (job: Parameters<typeof jobWindowDays>[0]): TimingO
   return { windowDays, timingRequired: windowDays != null || TIMING_REQUESTED.test(job.query ?? '') }
 }
 
+type MailboxState = { email: string | null; refused: boolean; alternate?: string; unreadable?: true; website: ReturnType<typeof readLeadWebsite> }
+
 // Candidate checks are mailbox facts only. They do not become published contacts.
 export function legacyMailboxStates(
   db: Database.Database, tenantId: string, leads: readonly LegacyEmailLead[],
   enrichments: Record<string, PreviewLead['enrichments']>,
-): Map<string, { email: string | null; refused: boolean; alternate?: string; unreadable?: true }> {
+): Map<string, MailboxState> {
   const legacy = leads.filter(lead => lead.source_kind !== 'discover')
   if (!legacy.length) return new Map()
 
@@ -44,9 +46,11 @@ export function legacyMailboxStates(
       value: `${row.address}|${verdict}`, label: null, source_url: '', retrieved_at: row.checked_at })
   }
   const prepared = legacy.map(lead => {
-    const withEvidence = { ...lead, enrichments: [...(enrichments[lead.id] ?? []), ...(checks[lead.id] ?? [])] }
-    const addresses = legacyReadyEmails(withEvidence).filter(address => recipientAllowed(db, tenantId, address))
-    return { lead: withEvidence, addresses }
+    const facts = enrichments[lead.id] ?? []
+    const website = readLeadWebsite({ ...lead, enrichments: facts })
+    const withEvidence = { ...lead, enrichments: [...facts, ...(checks[lead.id] ?? [])] }
+    const addresses = legacyReadyEmails(withEvidence, website.identity()).filter(address => recipientAllowed(db, tenantId, address))
+    return { lead: withEvidence, addresses, website }
   })
   const addresses = [...new Set(prepared.flatMap(row => row.addresses))]
   const directIds = prepared.filter(({ lead, addresses }) => addresses.includes(lead.contact?.trim().toLowerCase() ?? '')).map(({ lead }) => lead.id)
@@ -57,15 +61,15 @@ export function legacyMailboxStates(
     contexts = leadContactContexts(db, tenantId, directIds)
   } catch (error) {
     captureError(error, { source: 'route', where: 'legacyMailboxStates' })
-    return new Map(prepared.map(({ lead, addresses }) => [lead.id, {
-      email: null, refused: publishedMailboxDecision(lead).refused, ...(addresses.length ? { unreadable: true } : {}),
+    return new Map(prepared.map(({ lead, addresses, website }) => [lead.id, {
+      email: null, refused: publishedMailboxDecision(lead).refused, ...(addresses.length ? { unreadable: true } : {}), website,
     }]))
   }
-  return new Map(prepared.map(({ lead, addresses }) => {
+  return new Map(prepared.map(({ lead, addresses, website }) => {
     const email = addresses.find(address => !blocked.has(address) && !restrictedContactFromRows(lead, address,
       () => contexts.get(lead.id) ?? null, () => lead.enrichments.filter(r => r.connector === 'sitecrawl' && r.kind === 'email'))) ?? null
     const { refused, alternate } = publishedMailboxDecision(lead)
-    return [lead.id, { email, refused: !email && refused, ...(alternate ? { alternate } : {}) }]
+    return [lead.id, { email, refused: !email && refused, ...(alternate ? { alternate } : {}), website }]
   }))
 }
 
@@ -82,11 +86,11 @@ export function leadHoldReason(db: Database.Database, tenantId: string, lead: Re
     preview.email_cannot_receive_mail = mailbox.refused
     if (mailbox.unreadable) preview.recipient_refused = 'unreadable'
   }
-  return reasonForPreview(preview, surfaced.timing)
+  return reasonForPreview(preview, surfaced.timing, mailbox?.website)
 }
 
-function reasonForPreview(preview: PreviewLead, timing: 'proof_backed' | 'unconfirmed'): string | null {
-  return heldReason(preview) ?? (isUnconfirmedTimingResearch({ ...preview, timing }) ? 'event timing unknown' : null)
+function reasonForPreview(preview: PreviewLead, timing: 'proof_backed' | 'unconfirmed', website?: MailboxState['website']): string | null {
+  return heldReason(preview, website) ?? (isUnconfirmedTimingResearch({ ...preview, timing }) ? 'event timing unknown' : null)
 }
 
 // #1181 Home selects a bounded page across scans. The raw row carries the
@@ -139,14 +143,15 @@ export async function homeHoldBatch(db: Database.Database, tenant: string, ids: 
     // readers above take their evidence from the unmodified stored row.
     const overlay = l.review_reason === null && l.enrichments.some(e => e.connector === 'scan:gate' && e.kind === 'gate_failed')
     const surfaced = surfaceStoredIntent(l, timing.get(job))
+    const mailbox = mailboxes.get(l.id)
     return reasonForPreview({
       ...l, ...surfaced, ...(overlay ? { review_reason: SALES_GATE_HELD, confidence: null } : {}),
-      recipient_refused: mailboxes.get(l.id)?.unreadable ? 'unreadable' : refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
+      recipient_refused: mailbox?.unreadable ? 'unreadable' : refusals.get(l.id) ?? null, stored_intent: l.intent ?? null,
       day_verified: eventDayVerified(l, { now: at }), window_held: windowHeld(l, at), event_missing: requestedEventMissing(l),
       public_body_held: discoverPublicBodyHeld({ ...l, qualification: grades.get(l.id) ?? null }, l),
-      currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailboxes.get(l.id)?.refused,
-      work_email_ready: mailboxes.has(l.id) ? !!mailboxes.get(l.id)?.email : undefined,
-    } as PreviewLead, surfaced.timing)
+      currentness_held: current, gate_held: gate, email_cannot_receive_mail: mailbox?.refused,
+      work_email_ready: mailbox ? !!mailbox.email : undefined,
+    } as PreviewLead, surfaced.timing, mailbox?.website)
   }
   return { byId, why, reviews, mailboxes }
 }

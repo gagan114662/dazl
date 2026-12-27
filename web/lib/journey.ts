@@ -5,25 +5,39 @@
 import { endedEarlyStep, SEARCH_PROBLEM, SEARCH_PROBLEM_NEXT, SPEND_LIMIT, SPEND_LIMIT_NEXT } from './plain-problem.ts'
 import { discoverNotReady, emailOnCompanySite, isDiscoverLead } from './discover/card.ts'
 import { evidenceStateOf } from './outreach/evidence-state.ts'
-import { domainReviewFor } from './outreach/domain-review-view.ts'
+import { domainReviewFor, type ReviewState } from './outreach/domain-review-view.ts'
 import { readContextLabel } from './outreach/contact-context.ts'
 import { EMAIL_CANNOT_RECEIVE_MAIL, mailboxReadiness, positiveMailRoute, WORK_EMAIL_UNCONFIRMED } from './outreach/contact-route.ts'
 import { NO_CONFIRMED_WORK_EMAIL, personalMailbox, WORK_EMAIL_CHECK_UNAVAILABLE } from './outreach/work-mailbox.ts'
 import { isGenericInbox, nameBound } from './outreach/generic-inbox.ts'
 import { classifyPurpose, displayedEmailSource, PUBLISHED_EMAIL_RE, publishedEmail } from './outreach/published-email.ts'
 import { scanOutcome, type ScanOutcomeKind } from './scan/scan-outcome.ts'
-import type { CardLead } from './scan/opportunity.ts'
+import { identityOf, type CardLead, type Identity } from './scan/opportunity.ts'
 import { heldState, type ResearchCause } from './lead-state.ts'
 import { buyerRolesOf, leadPerson } from './people/lead-person.ts'
-import { identityOf } from './scan/opportunity.ts'
 import { SEARCH_FORM_HREF } from './search-entry.ts'
 
 // A published address cannot establish the buyer's identity by itself (#1037).
 export const NO_OWN_BUYER = 'no buyer named on the company\'s own site'
-const ownSiteBuyer = (l: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>, roles = '') =>
-  leadPerson(l.enrichments ?? [], roles, undefined, identityOf(l, l.enrichments ?? []))
+const ownSiteBuyer = (l: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>, roles = '', site = identityOf(l, l.enrichments ?? [])) =>
+  leadPerson(l.enrichments ?? [], roles, undefined, site)
 
 export type PreviewLead = CardLead & { id: string; source_kind?: string | null; seen_before?: number | boolean | null; email_cannot_receive_mail?: boolean; work_email_ready?: boolean }
+
+// Share results only for this evidence snapshot, so a later request sees any new or withdrawn review.
+export function readLeadWebsite(lead: Pick<PreviewLead, 'id' | 'contact' | 'enrichments'>) {
+  const rows = lead.enrichments ?? []
+  let state: ReviewState | undefined
+  let site: Identity | null | undefined
+  const review = () => state ??= domainReviewFor(lead, rows).state
+  return {
+    review,
+    identity: () => {
+      if (site === undefined) site = identityOf(lead, rows, review)
+      return site
+    },
+  }
+}
 
 export const NO_PUBLISHED_EMAIL = 'no published email'
 
@@ -48,11 +62,10 @@ export function publishedMailboxDecision(lead: Pick<CardLead, 'contact' | 'sourc
 export const publishedAddressRefused = (lead: Parameters<typeof publishedMailboxDecision>[0]): boolean => publishedMailboxDecision(lead).refused
 
 export type LegacyEmailLead = Pick<PreviewLead, 'id' | 'contact' | 'company_domain' | 'source_url' | 'evidence_excerpt' | 'enrichments' | 'source_kind'> & { icp?: string | null }
-export function legacyPublishedEmails(lead: LegacyEmailLead): { address: string; source: string }[] {
-  const buyer = ownSiteBuyer(lead, buyerRolesOf(lead.icp))
+export function legacyPublishedEmails(lead: LegacyEmailLead, site = identityOf(lead, lead.enrichments ?? [])): { address: string; source: string }[] {
+  const buyer = ownSiteBuyer(lead, buyerRolesOf(lead.icp), site)
   if (!buyer) return []
   const rows = lead.enrichments ?? []
-  const site = identityOf(lead, rows)
   const companyDomain = site?.state === 'fact' || site?.state === 'user_confirmed' ? site.site : lead.company_domain
   const emails: { address: string; source: string }[] = []
   const primary = publishedEmail(lead)
@@ -68,12 +81,12 @@ export function legacyPublishedEmails(lead: LegacyEmailLead): { address: string;
   return emails
 }
 
-export function legacyReadyEmails(lead: LegacyEmailLead): string[] {
-  return legacyPublishedEmails(lead).flatMap(({ address }) => positiveMailRoute(mailboxReadiness(address, lead.enrichments ?? [])) ? [address] : [])
+export function legacyReadyEmails(lead: LegacyEmailLead, site?: Identity | null): string[] {
+  return legacyPublishedEmails(lead, site).flatMap(({ address }) => positiveMailRoute(mailboxReadiness(address, lead.enrichments ?? [])) ? [address] : [])
 }
 
 // Why a lead is not an opportunity (first failing check), or null when it is one.
-export function heldReason(l: PreviewLead): string | null {
+export function heldReason(l: PreviewLead, website?: ReturnType<typeof readLeadWebsite>): string | null {
   if (l.quarantined_at) return 'rejected'
   if (isDiscoverLead(l)) return discoverNotReady(l)
   // #1062: a REQUIRED check that has not passed (requiredGateHeld, the draft guard's own verdict) holds it whatever its review reason, evidence and date say.
@@ -83,12 +96,14 @@ export function heldReason(l: PreviewLead): string | null {
   if (l.window_held) return 'outside your time window or undated'
   if (l.currentness_held) return 'event timing unknown'
   if (!l.event_date || l.day_verified !== true) return 'no verified date'   // #1176: the proof the lead's own card shows (eventDayVerified, set by the leads route / home-ready); date_status is not read (no scan writes 'verified' since 2026-10-23)
-  if (domainReviewFor({ id: l.id, contact: l.contact }, l.enrichments ?? []).state === 'required') return 'company website not confirmed'
+  const reading = website ?? readLeadWebsite(l)
+  if (reading.review() === 'required') return 'company website not confirmed'
   if (l.fit === 0 && l.intent === null) return 'not a fit'
   if (l.recipient_refused === 'unreadable') return WORK_EMAIL_CHECK_UNAVAILABLE
   if (l.work_email_ready === true) return null
-  if (!ownSiteBuyer(l)) return NO_OWN_BUYER
-  if (l.work_email_ready === undefined && legacyReadyEmails(l).length > 0) return null
+  const site = reading.identity()
+  if (!ownSiteBuyer(l, '', site)) return NO_OWN_BUYER
+  if (l.work_email_ready === undefined && legacyReadyEmails(l, site).length > 0) return null
   if (l.email_cannot_receive_mail ?? publishedAddressRefused(l)) return EMAIL_CANNOT_RECEIVE_MAIL
   return publishedEmail(l) ? WORK_EMAIL_UNCONFIRMED : NO_PUBLISHED_EMAIL
 }

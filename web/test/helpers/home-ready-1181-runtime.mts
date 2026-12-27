@@ -13,6 +13,9 @@ import { listLeads } from '../../lib/scan/store.ts'
 import { enrichmentsForLeads } from '../../lib/connectors/store.ts'
 import { ownSiteBuyerRows } from './own-site-buyer.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
+import { readLeadWebsite } from '../../lib/journey.ts'
+import { domainReviewFor } from '../../lib/outreach/domain-review-view.ts'
+import { setDomainReview } from '../../lib/scan/domain-review-action.ts'
 
 const now = Math.floor(Date.now() / 1_000)
 const recent = new Date((now - 86400 * 3) * 1000).toISOString().slice(0, 10)
@@ -138,6 +141,42 @@ test('#1181 the per-scan cap is applied before hiding a higher-ranked row', asyn
   const result = await homeReady('seller', now, { perScan: 2 })
   assert.deepEqual([result.leads_in_window, result.leads_checked, result.scans_checked, result.capped], [3, 1, 0, true])
   assert.deepEqual(result.companies.map(c => c.lead_id), ['lead-1-2'])
+})
+
+test('#1181 reuses a stored website review within a Home read, not across reads', async t => {
+  const { db, job } = setup(t)
+  job(1, [1])
+  const lead = { id: 'lead-1-1', contact: null }
+  db.prepare("UPDATE lead_enrichments SET value = ?, label = ? WHERE lead_id = ? AND kind = 'domain'")
+    .run('clinic1.example|name_probe', 'domain-basis-v1:name_probe', lead.id)
+  const rows = () => enrichmentsForLeads(db, 'seller', [lead.id])[lead.id]
+  const binding = domainReviewFor(lead, rows()).binding
+  assert.ok(binding)
+  assert.equal(setDomainReview(db, 'seller', lead.id, 'confirm', binding).status, 'confirmed')
+
+  const enrichments = rows()
+  const stored = enrichments.find(row => row.connector === 'user' && row.kind === 'domain_review')
+  assert.ok(stored)
+  const label = stored.label
+  let comparisons = 0
+  Object.defineProperty(stored, 'label', { get: () => { comparisons++; return label } })
+  const website = readLeadWebsite({ ...lead, enrichments })
+  const identity = website.identity()
+  assert.equal(identity?.state, 'user_confirmed')
+  assert.equal(website.review(), 'confirmed')
+  assert.equal(website.identity(), identity)
+  assert.equal(comparisons, 1)
+
+  const before = await GET()
+  assert.equal(before.status, 200)
+  assert.equal((await before.json() as HomeReady).ready, 1)
+  assert.equal(setDomainReview(db, 'seller', lead.id, 'withdraw').status, 'withdrawn')
+  const after = await GET()
+  assert.equal(after.status, 200)
+  const { ready, companies } = await after.json() as HomeReady
+  assert.equal(ready, 0)
+  assert.equal(companies[0]?.reason, 'company website not confirmed')
+  console.log('Home Ready after confirming and withdrawing a website: 1 -> 0')
 })
 
 test('#1181 Home honors the latest matching source review before displaying a contact', async t => {
