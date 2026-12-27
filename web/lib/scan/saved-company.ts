@@ -98,6 +98,6 @@ export async function readSavedCompany(db: Db, tenantId: string, domain: string)
     }
     const person = holdReason ? null : leadPerson(enrichments, buyerRolesOf(row.icp), undefined, identityOf(row, enrichments))
     const isInquiry = row.source_kind === 'first_party' && row.dedup_key?.startsWith('fp:p:') === true
-    return { id: row.id, jobId: row.job_id, company: row.company, createdAt: row.created_at, isInquiry, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
+    return { id: row.id, jobId: row.job_id, company: row.company, sourceKind: row.source_kind, createdAt: row.created_at, isInquiry, signal: row.signal, source: publicSourceUrl(row.source_url), person, holdReason, holdState, holdNote }
   })
 }

@@ -334,17 +334,22 @@ function signalText(e: Accepted): string {
 
 const FP_LEADS_SQL = 'SELECT l.id FROM leads l JOIN scan_jobs j ON j.id = l.scan_job_id WHERE j.user_id = ? AND l.source_kind = ?'
 
-export async function readCompanyInquiries(db: Db, tenantId: string, website: string, firstKnownAt: number | undefined) {
+export async function readCompanyInquiries(db: Db, tenantId: string, website: string,
+  savedLeads: readonly { sourceKind: string | null; createdAt: number; company: string }[]) {
   const domain = normDomain(website)
-  if (firstKnownAt === undefined || !isSiteDomain(domain)) return []
+  const known = savedLeads.filter(lead => lead.sourceKind !== FP_SOURCE_KIND)
+  const company = known[0]?.company ?? null
+  if (!company || !isSiteDomain(domain)) return { company, inquiries: [] }
+  const firstKnownAt = known.reduce((first, lead) => Math.min(first, lead.createdAt), Infinity)
   // Use the domain at intake, not the research lead's website, which a later crawl can change.
-  return db.all<{ id: string; value: string; source_date: string; source_url: string }>(`
+  const inquiries = await db.all<{ id: string; value: string; source_date: string; source_url: string }>(`
     SELECT e.id, e.value, e.source_date, e.source_url
     FROM lead_enrichments e JOIN leads l ON l.id = e.lead_id JOIN scan_jobs j ON j.id = l.scan_job_id
     WHERE e.tenant_id = ? AND j.user_id = e.tenant_id AND l.quarantined_at IS NULL
-      AND e.connector = ? AND e.kind = ? AND e.inquiry_sender_domain = ? AND e.retrieved_at >= ?
+      AND e.connector = ? AND e.kind = ? AND e.inquiry_sender_domain = ? AND e.retrieved_at > ?
     ORDER BY e.source_date DESC, e.insert_seq DESC
   `, [tenantId, FP_CONNECTOR, FP_EVENT_KIND, domain, firstKnownAt])
+  return { company, inquiries }
 }
 
 function* eraseLeads(t: Tx, tenantId: string, where: string, params: (string | number)[]): TxBody<number> {

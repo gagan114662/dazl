@@ -28,18 +28,17 @@ export default async function CompanyPage({ params }: { params: Promise<{ domain
     readCompanyRenewal(workspaceDb, tenantId, domain),
   ])
   if (!saved.length && !renewalDate) notFound()
-  const known = saved.filter(lead => !lead.isInquiry)
-  const leads = known.length ? known : saved
-  const [deal, upcoming, inquiries] = await Promise.all([
-    leads.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
+  const [deal, upcoming, { company, inquiries }] = await Promise.all([
+    saved.length ? readCompanyDeal(scanDb, tenantId, domain) : null,
     listUpcomingRenewals(workspaceDb, tenantId),
-    readCompanyInquiries(workspaceDb, tenantId, domain, known.at(-1)?.createdAt),
+    readCompanyInquiries(workspaceDb, tenantId, domain, saved),
   ])
+  const leads = company ? saved.filter(lead => !lead.isInquiry) : saved
 
   return (
     <section className="mx-auto max-w-3xl px-4 py-8 sm:px-6">
       <Link className="inline-flex min-h-11 items-center underline" href="/app/leads">Back to Leads</Link>
-      <h1 className="mt-3 break-words text-3xl font-semibold">{leads[0]?.company ?? domain}</h1>
+      <h1 className="mt-3 break-words text-3xl font-semibold">{company ?? leads[0]?.company ?? domain}</h1>
       {!!inquiries.length && (
         <section aria-labelledby="incoming-inquiries">
           <h2 id="incoming-inquiries" className="mb-2 mt-7 text-lg font-semibold">Incoming inquiries</h2>
