@@ -7,11 +7,12 @@ import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import * as brief from '../../app/api/leads/[lead]/brief/route.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
+import { PAGE_PROVEN_EMAIL_LABEL } from '../../lib/discover/card.ts'
 import { SUBSCRIPTION_MODEL } from '../../lib/llm/subscription-provider.ts'
 import { createJob } from '../../lib/scan/store.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 
-const post = JSON.parse(readFileSync(new URL('../fixtures/lead-dates-2250/funding-blog.json', import.meta.url), 'utf8')) as { url: string; company: string; title: string }
+const post = JSON.parse(readFileSync(new URL('../fixtures/lead-dates-2250/funding-blog.json', import.meta.url), 'utf8')) as { url: string; company: string; title: string; blocks: string[] }
 const hex = () => randomBytes(12).toString('hex')
 
 test('POST /api/leads/[lead]/brief answers from a saved public source, refuses foreign IDs and honors the existing model limit', async t => {
@@ -22,8 +23,19 @@ test('POST /api/leads/[lead]/brief answers from a saved public source, refuses f
   const job = createJob(db, 'A', { business_name: 'Fixture', industry: 'construction software', location: 'Anywhere' })
   db.prepare("UPDATE scan_jobs SET status = 'running', attempts = 1 WHERE id = ?").run(job)
   const saved = hex()
-  db.prepare(`INSERT INTO leads (id, scan_job_id, company, source_kind, signal, source_url, score) VALUES (?, ?, ?, 'discover', ?, ?, 80)`)
-    .run(saved, job, post.company, post.title, post.url)
+  const domain = new URL(post.url).hostname.replace(/^www\./, '')
+  const author = JSON.parse(post.blocks[0]).author as { name: string; jobTitle: string }
+  const email = `${author.name.toLowerCase().replace(/ /g, '.')}@${domain}`
+  const signal = `${post.title}. Press contact: ${email}`
+  const quote = `${post.title}. For interviews, contact ${author.name} at ${email}.`
+  db.prepare(`INSERT INTO leads (id, scan_job_id, company, company_domain, source_kind, signal, evidence_excerpt, source_url, score)
+    VALUES (?, ?, ?, ?, 'discover', ?, ?, ?, 80)`).run(saved, job, post.company, domain, signal, quote, post.url)
+  const enrich = db.prepare(`INSERT INTO lead_enrichments
+    (id, lead_id, tenant_id, connector, kind, value, label, source_url, source_date, retrieved_at)
+    VALUES (?, ?, 'A', 'discover', ?, ?, ?, ?, '2026-03-25', 1774396800)`)
+  enrich.run(hex(), saved, 'person', `${author.name}, ${author.jobTitle}`, 'named on a public page', post.url)
+  enrich.run(hex(), saved, 'email', email, PAGE_PROVEN_EMAIL_LABEL, post.url)
+  enrich.run(hex(), saved, 'industry', 'Construction payroll software', 'industry on the company blog', post.url)
 
   const requests: string[] = []
   let modelText = '[0]'
@@ -57,24 +69,64 @@ test('POST /api/leads/[lead]/brief answers from a saved public source, refuses f
   assert.equal(requests.length, 0, 'looking up another workspace’s lead must stop before dispatch')
 
   setUser({ id: 'A', business_name: 'Fixture' })
-  const answer = await ask(why)
-  assert.equal(answer.status, 200)
-  assert.equal(answer.headers.get('cache-control'), 'no-store')
-  assert.deepEqual(await answer.json(), { facts: [{ section: 'why', text: post.title, source: post.url, date: null }] })
-  assert.deepEqual(JSON.parse(requests[0].split('\n').at(-1)!), {
-    question: why, facts: [{ id: 0, text: post.title, date: null, section: 'why' }],
+  await t.test('a question with no matching saved topic cannot turn a valid index into an answer', async () => {
+    const before = requests.length
+    for (const question of ['What is their annual software budget?', `What is their technology budget? Contact ${email}.`]) {
+      const answer = await ask(question)
+      assert.equal(answer.status, 200)
+      assert.equal((await answer.json()).facts.length, 0, 'an unrelated fact must not answer the question')
+    }
+    assert.equal(requests.length, before, 'unknown topics stop before dispatch')
   })
 
-  modelText = '[]'
-  const unknown = await ask('What is their annual software budget?')
-  assert.equal(unknown.status, 200)
-  assert.deepEqual(await unknown.json(), { facts: [] })
+  await t.test('the linked answer stays verbatim, but the model receives no saved contact data', async () => {
+    const answer = await ask('Why was this company picked?')
+    assert.equal(answer.status, 200)
+    assert.equal(answer.headers.get('cache-control'), 'no-store')
+    const prompt = requests.at(-1)!
+    assert.ok(!prompt.includes(email) && !prompt.includes(author.name), 'the prompt must omit saved contact data')
+    assert.deepEqual(await answer.json(), { facts: [{ section: 'why', text: signal, source: post.url, date: null }] })
+    assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)!), {
+      topic: 'match', candidates: [{ id: 0, kind: 'signal' }, { id: 1, kind: 'evidence' }],
+    })
+  })
 
-  modelText = '[1]'
-  assert.equal((await ask(why)).status, 503, 'an unsupported citation must not be shown as an answer')
-  assert.equal(requests.length, 3)
+  await t.test('a known topic cannot select another saved topic', async () => {
+    const website = 'What is their website?'
+    modelText = '[0]'
+    assert.equal((await ask(website)).status, 503, 'a saved match fact cannot answer a website question')
+    modelText = '[2]'
+    assert.deepEqual(await (await ask(website)).json(), { facts: [{ section: 'company', text: `Website: ${domain}`, source: `https://${domain}/`, date: null }] })
+    modelText = '[3]'
+    assert.deepEqual(await (await ask('What industry are they in?')).json(), { facts: [{ section: 'company', text: 'Industry: Construction payroll software', source: post.url, date: null }] })
+    const before = requests.length
+    assert.deepEqual(await (await ask('What technologies do they use?')).json(), { facts: [] })
+    assert.equal(requests.length, before, 'a known topic with no saved fact stops before dispatch')
+  })
 
-  process.env.DAZL_OWNER_DAY_MAX_USD = '0.000001'
-  assert.equal((await ask(why)).status, 429)
-  assert.equal(requests.length, 3, 'a workspace at its limit makes no model call')
+  await t.test('an empty answer is unknown; an invalid citation and budget refusal stay errors', async () => {
+    modelText = '[]'
+    const unknown = await ask(why)
+    assert.equal(unknown.status, 200)
+    assert.deepEqual(await unknown.json(), { facts: [] })
+    modelText = '[999]'
+    assert.equal((await ask(why)).status, 503, 'an unsupported citation must not be shown as an answer')
+    const before = requests.length
+    process.env.DAZL_OWNER_DAY_MAX_USD = '0.000001'
+    try {
+      assert.equal((await ask(why)).status, 429)
+      assert.equal(requests.length, before, 'a workspace at its limit makes no model call')
+    } finally { delete process.env.DAZL_OWNER_DAY_MAX_USD }
+  })
+
+  await t.test('without a subscription the answer is unavailable, with no API-key fallback', async t => {
+    delete process.env.DAZL_HERMES_GATEWAY_TOKEN
+    process.env.DAZL_MODEL_ACCESS = 'api_key'
+    process.env.DAZL_TRIAL_ANTHROPIC_KEY = hex()
+    const fetch = t.mock.method(globalThis, 'fetch')
+    const answer = await ask(why)
+    assert.equal(answer.status, 503)
+    assert.deepEqual(await answer.json(), { error: 'dazl could not answer this question right now.' })
+    assert.equal(fetch.mock.callCount(), 0, 'the route must not dispatch through an API key')
+  })
 })

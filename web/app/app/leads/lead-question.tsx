@@ -38,7 +38,7 @@ export default function LeadQuestion({ leadId }: { leadId: string }) {
   return <section className="mt-4 border-t pt-4 text-sm space-y-3" aria-label="Saved lead questions">
     <form className="space-y-2" onSubmit={ask}>
       <label className="block font-semibold" htmlFor="lead-question">Ask about this lead</label>
-      <p className="text-xs text-[var(--ink-2)]" id="lead-question-help">Answers use saved source facts. No new search runs.</p>
+      <p className="text-xs text-[var(--ink-2)]" id="lead-question-help">Ask why it matched, or about its website, industry or technology. Answers use saved facts. No new search runs.</p>
       <div className="flex flex-wrap gap-2">
         <input id="lead-question" aria-describedby="lead-question-help" className="field min-w-0 flex-1" value={question} onChange={event => setQuestion(event.target.value)} placeholder="Why did this lead match?" maxLength={LEAD_QUESTION_MAX} disabled={pending} required />
         <button className="btn-primary btn-sm min-h-11" type="submit" disabled={pending || !question.trim()}>Ask</button>

@@ -11,5 +11,5 @@ test('#2344: one question uses only this lead’s saved sources and has an unkno
   })
   assert.equal(result.error, undefined)
   assert.equal(result.status, 0, result.stdout + result.stderr)
-  assert.match(result.stdout, /# pass 1\b/)
+  assert.match(result.stdout, /# pass [1-9]\d*\b/)
 })
