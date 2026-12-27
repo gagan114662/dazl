@@ -3,6 +3,7 @@ import { acceptedMailbox } from './mailbox-evidence.ts'
 // The timer starts after seeding. CI asserts a read bound instead of a wall clock
 // sensitive to unrelated test workers. Run this file directly for local timings.
 import assert from 'node:assert/strict'
+import { Session } from 'node:inspector/promises'
 import test, { type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
@@ -10,9 +11,13 @@ import { GET } from '../../app/api/home/ready/route.ts'
 import { homeReady, type HomeReady } from '../../lib/outreach/home-ready.ts'
 import { leadHoldReason, timingOptsFor } from '../../lib/outreach/lead-hold.ts'
 import { listLeads } from '../../lib/scan/store.ts'
-import { enrichmentsForLeads } from '../../lib/connectors/store.ts'
+import { addEnrichment, enrichmentsForLeads } from '../../lib/connectors/store.ts'
 import { ownSiteBuyerRows } from './own-site-buyer.ts'
 import { setScanDb, setUser } from './tenant-route-db.ts'
+import { domainReviewFor } from '../../lib/outreach/domain-review-view.ts'
+import { setDomainReview } from '../../lib/scan/domain-review-action.ts'
+import { markCompanyFirstBudget } from '../../lib/company-first/product-discovery.ts'
+import { recordTimingProof } from '../../lib/scan/timing-proof.ts'
 
 const now = Math.floor(Date.now() / 1_000)
 const recent = new Date((now - 86400 * 3) * 1000).toISOString().slice(0, 10)
@@ -138,6 +143,57 @@ test('#1181 the per-scan cap is applied before hiding a higher-ranked row', asyn
   const result = await homeReady('seller', now, { perScan: 2 })
   assert.deepEqual([result.leads_in_window, result.leads_checked, result.scans_checked, result.capped], [3, 1, 0, true])
   assert.deepEqual(result.companies.map(c => c.lead_id), ['lead-1-2'])
+})
+
+async function readHomeOnce(scenario: string): Promise<HomeReady> {
+  // Count production calls without substituting a review verdict or depending on elapsed time.
+  const profiler = new Session()
+  profiler.connect()
+  try {
+    await profiler.post('Profiler.enable')
+    await profiler.post('Profiler.startPreciseCoverage', { callCount: true })
+    const response = await GET()
+    const { result } = await profiler.post('Profiler.takePreciseCoverage')
+    const calls = (file: string, fn: string) => result.filter(script => script.url.endsWith(file))
+      .flatMap(script => script.functions.filter(f => f.functionName === fn))
+      .reduce((n, f) => n + f.ranges[0].count, 0)
+    const counts = { website: calls('/scan/opportunity.ts', 'identityOf'), review: calls('/outreach/domain-review-view.ts', 'domainReviewFor') }
+    assert.equal(response.status, 200)
+    assert.deepEqual(counts, { website: 1, review: 1 }, scenario)
+    console.log(`Home website and review: ${scenario}, ${counts.website} identity and ${counts.review} review`)
+    return await response.json() as HomeReady
+  } finally { profiler.disconnect() }
+}
+
+test('#1181 the Home handler reads each website and review once, including completed company-first scans', async t => {
+  const { db, job } = setup(t)
+  const id = job(1, [1])
+  const lead = { id: 'lead-1-1', contact: null }
+  const rows = () => enrichmentsForLeads(db, 'seller', [lead.id])[lead.id]
+  const original = rows().find(row => row.kind === 'domain')
+  assert.ok(original)
+  const setDomain = db.prepare("UPDATE lead_enrichments SET value = ?, label = ? WHERE lead_id = ? AND kind = 'domain'")
+  setDomain.run(`${original.value.split('|')[0]}|name_probe`, 'domain-basis-v1:name_probe', lead.id)
+  const binding = domainReviewFor(lead, rows()).binding
+  assert.ok(binding)
+  assert.equal(setDomainReview(db, 'seller', lead.id, 'confirm', binding).status, 'confirmed')
+  assert.equal((await readHomeOnce('reviewed website')).ready, 1)
+
+  assert.equal(setDomainReview(db, 'seller', lead.id, 'withdraw').status, 'withdrawn')
+  const after = await readHomeOnce('withdrawn review')
+  assert.equal(after.ready, 0)
+  assert.equal(after.companies[0]?.reason, 'company website not confirmed')
+
+  setDomain.run(original.value, original.label, lead.id)
+  const person = rows().find(row => row.kind === 'person'), email = rows().find(row => row.kind === 'email')
+  assert.ok(person && email)
+  db.prepare('UPDATE leads SET source_url = ? WHERE id = ?').run(original.source_url, lead.id)
+  db.prepare('UPDATE scan_jobs SET enrich_finished_at = ?, run_budget = ?, icp = ? WHERE id = ?')
+    .run(now - 1, markCompanyFirstBudget(null), JSON.stringify({ who: [person.value.split(', ').slice(1).join(', ')] }), id)
+  addEnrichment(db, 'seller', lead.id, { connector: 'scan:actionable', kind: 'actionability', value: 'Actionable: confirmed',
+    label: `${person.value} - email: ${email.value}`, source_url: email.source_url, confidence: null, source_date: recent, retrieved_at: now })
+  assert.deepEqual(recordTimingProof(db, { id, user_id: 'seller' }), { proven: 1, held: 0 })
+  assert.equal((await readHomeOnce('completed company-first scan')).ready, 1)
 })
 
 test('#1181 Home honors the latest matching source review before displaying a contact', async t => {

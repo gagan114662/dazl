@@ -6,7 +6,7 @@ import { currentnessHeld, leadWindowHeld, windowHeld } from './currentness.ts'
 import { requiredGateHeld, requiredGateHeldForJob } from '../scan/held-state.ts'
 import { sqliteDb, type Db } from '../db/client.ts'
 import { hasCompanyFirstBudget } from '../company-first/product-discovery.ts'
-import { companyFirstResults } from '../scan/company-first-results.ts'
+import { companyFirstVisibility } from '../scan/company-first-results.ts'
 import { enrichState } from '../scan/enrichment.ts'
 import { reviewIsActionable, uncheckableCause } from '../lead-state.ts'
 import { discoverApprove, discoverCounts, discoverLinkedIn, discoverRoleUnconfirmed, type DiscoverCounts } from '../discover/card.ts'
@@ -95,7 +95,7 @@ export async function companyFirstShownDb(db: Db, tenantId: string, jobs: readon
     if (j.enrich_finished_at == null) { out.set(j.id, enrichState(j, Math.floor(now.getTime() / 1000)) === 'running' ? 'checking' : 'unfinished'); continue }
     // finished in this read: the visible set, but only from a visibility read that itself saw the stage finished (results.final). If a new
     // attempt started or the scan changed since this read, that read is not this scan's final result: still checking, never "all held".
-    const r = await companyFirstResults(db, tenantId, j.id, now)
+    const r = await companyFirstVisibility(db, tenantId, j.id, now)
     out.set(j.id, r?.final ? r.visibleIds : 'checking')
   }
   return out
@@ -304,7 +304,7 @@ export function nextAction(c: Omit<Campaign, 'next'>, undrafted: number, posts =
 
 // The Leads history's current split (#1136, HIST-BATCH; Hermes-PC finding 2 / XHawk High): for the scans the history lists, only what the
 // card's pill, label and next step need - discovery.leads and the qualification split listQual / currentRun read - in a bounded number
-// of queries whatever the scan or lead count (the jobs, their leads, which scans have emails, and 3 gate reads per scan: at most 63 for the 20 scans the history lists; #1062: plus, per company-first scan only, its companyFirstResults read - the run page's own gate, bounded by its 200-lead list), never the full per-lead /
+// of queries whatever the scan or lead count (the jobs, their leads, which scans have emails, and 3 gate reads per scan: at most 63 for the 20 scans the history lists; #1062: plus, per company-first scan only, its visibility read - the run page's own gate, bounded by its 200-lead list), never the full per-lead /
 // per-message campaign pipeline above. Same verdicts as listCampaigns (pinned by test/leads-history-1136.test.ts):
 //  - needsReview / research: reviewIsActionable over window_held (windowHeld, pure) and gate_held (requiredGateHeldForJob, the campaign page's batch reader);
 //  - heldResearch: a source-checked / confirmed lead held by its window, an uncheckable cause or a failed required check. Each of those

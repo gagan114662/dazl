@@ -7,7 +7,7 @@
 // job: a module ported to Db must use SQL both engines accept.
 import Database from 'better-sqlite3'
 import pg from 'pg'
-import type { CompanyFirstResults } from '../scan/company-first-results.ts'
+import type { CompanyFirstResults, CompanyFirstVisibility } from '../scan/company-first-results.ts'
 
 // Values both engines bind the same way. Booleans are not accepted: better-sqlite3 cannot bind them and PG would store
 // a real boolean, so a caller passes 0/1 for SQLite-style INTEGER flags (the schema's convention).
@@ -16,6 +16,7 @@ export interface RunResult { changes: number }
 export interface Db {
   readonly kind: 'sqlite' | 'pg'
   companyFirstResults?(tenantId: string, jobId: string, now: Date): Promise<CompanyFirstResults | null>
+  companyFirstVisibility?(tenantId: string, jobId: string, now: Date): Promise<CompanyFirstVisibility | null>
   all<T = Record<string, unknown>>(sql: string, params?: Param[]): Promise<T[]>
   get<T = Record<string, unknown>>(sql: string, params?: Param[]): Promise<T | undefined>
   run(sql: string, params?: Param[]): Promise<RunResult>
@@ -195,6 +196,10 @@ export function sqliteDb(handle: Database.Database): Db {
     async companyFirstResults(tenantId, jobId, now) {
       const { readBoundCompanyFirstResults } = await import('../scan/company-first-results.ts')
       return readBoundCompanyFirstResults(handle, db, tenantId, jobId, now)
+    },
+    async companyFirstVisibility(tenantId, jobId, now) {
+      const { readBoundCompanyFirstVisibility } = await import('../scan/company-first-results.ts')
+      return readBoundCompanyFirstVisibility(handle, db, tenantId, jobId, now)
     },
     async tx(body) { return sqliteTransaction(handle, body) },
     close: async () => { handle.close() },
