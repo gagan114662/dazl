@@ -134,6 +134,17 @@ CREATE TABLE commenter_rows (
       note        TEXT
     , insert_seq INTEGER);
 
+CREATE TABLE company_deals (
+    tenant_id TEXT NOT NULL,
+    company_domain TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    expected_close TEXT NOT NULL,
+    stage_history TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, company_domain)
+  );
+
 CREATE TABLE company_events (
       id                 TEXT PRIMARY KEY,
       tenant_id          TEXT NOT NULL,
@@ -1660,6 +1671,8 @@ CREATE TRIGGER tomb_commenter_batches BEFORE INSERT ON commenter_batches BEGIN S
 
 CREATE TRIGGER tomb_commenter_rows BEFORE INSERT ON commenter_rows BEGIN SELECT (SELECT user_id FROM commenter_batches WHERE id = NEW.batch_id); SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstone_keys WHERE tbl = 'commenter_batches' AND key = NEW.batch_id) OR EXISTS (SELECT 1 FROM commenter_batches p0 JOIN tenant_tombstones t0 ON t0.deleted_tenant = p0.user_id WHERE p0.id = NEW.batch_id); END;
 
+CREATE TRIGGER tomb_company_deals BEFORE INSERT ON company_deals BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
+
 CREATE TRIGGER tomb_company_events BEFORE INSERT ON company_events BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
 
 CREATE TRIGGER tomb_company_first_published_email_display BEFORE INSERT ON company_first_published_email_display BEGIN SELECT NEW.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id); END;
@@ -1885,6 +1898,8 @@ CREATE TRIGGER tomb_upd_calcom_hooks BEFORE UPDATE OF tenant_id ON calcom_hooks 
 CREATE TRIGGER tomb_upd_commenter_batches BEFORE UPDATE OF user_id ON commenter_batches BEGIN SELECT NEW.user_id; SELECT OLD.user_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.user_id IS NOT OLD.user_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.user_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.user_id))); END;
 
 CREATE TRIGGER tomb_upd_commenter_rows BEFORE UPDATE OF batch_id ON commenter_rows BEGIN SELECT (SELECT user_id FROM commenter_batches WHERE id = NEW.batch_id); SELECT (SELECT user_id FROM commenter_batches WHERE id = OLD.batch_id); SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.batch_id IS NOT OLD.batch_id AND ((EXISTS (SELECT 1 FROM tenant_tombstone_keys WHERE tbl = 'commenter_batches' AND key = NEW.batch_id) OR EXISTS (SELECT 1 FROM commenter_batches p0 JOIN tenant_tombstones t0 ON t0.deleted_tenant = p0.user_id WHERE p0.id = NEW.batch_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstone_keys WHERE tbl = 'commenter_batches' AND key = OLD.batch_id) OR EXISTS (SELECT 1 FROM commenter_batches p0 JOIN tenant_tombstones t0 ON t0.deleted_tenant = p0.user_id WHERE p0.id = OLD.batch_id))); END;
+
+CREATE TRIGGER tomb_upd_company_deals BEFORE UPDATE OF tenant_id ON company_deals BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
 CREATE TRIGGER tomb_upd_company_events BEFORE UPDATE OF tenant_id ON company_events BEGIN SELECT NEW.tenant_id; SELECT OLD.tenant_id; SELECT RAISE(ABORT, 'tenant deleted') WHERE NEW.tenant_id IS NOT OLD.tenant_id AND ((EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = NEW.tenant_id)) OR (EXISTS (SELECT 1 FROM tenant_tombstones WHERE deleted_tenant = OLD.tenant_id))); END;
 
