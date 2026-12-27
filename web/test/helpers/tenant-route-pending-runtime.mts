@@ -1,8 +1,8 @@
 // Two tenants, the real route handlers for the routes that were 'pending' in test/tenant-isolation-manifest.ts: list
 // reads and actions that take an id in the body or query. Tenant B, signed in, reads lists and uses tenant A's ids:
 // nothing of A's may come back, and A's rows must stay byte-unchanged (B may write rows of its own, e.g. an audit row
-// for its own refused attempt). Positive controls show A sees and acts on its own data. Any outbound fetch fails the
-// test: no paid model call, no CRM push, no send.
+// for its own refused attempt). Positive controls show A sees and acts on its own data. The outbound stub never
+// makes a real CRM, model or send request.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -30,8 +30,13 @@ const replies = await import('../../app/api/replies/route.ts')
 const newsjack = await import('../../app/api/seo/newsjack/route.ts')
 const watch = await import('../../app/api/watch/route.ts')
 
-const fetchCalls: string[] = []
-globalThis.fetch = (async (u: unknown) => { fetchCalls.push(String(u)); throw new Error('Unexpected network call') }) as typeof fetch
+const fetchCalls: { method: string; url: string }[] = []
+globalThis.fetch = async (target, options) => {
+  const url = String(target), method = options?.method ?? 'GET'
+  fetchCalls.push({ url, method })
+  if (method === 'GET' && url === 'https://api.hubapi.com/account-info/v3/details') return Response.json({ portalId: 96 })
+  throw new Error('Unexpected network call')
+}
 const A = { id: 'A', business_name: 'Acme' }, B = { id: 'B', business_name: 'Beta' }
 const hex = () => randomBytes(12).toString('hex')
 const req = (url: string, method: string, body?: unknown) => new NextRequest(`http://localhost${url}`, {
@@ -130,7 +135,7 @@ test("tenant B cannot read or change tenant A's rows through the list, body-id a
     swept++
   }
   assert.deepEqual(failures, [])
-  assert.equal(fetchCalls.length, 0, `the sweep made network attempts: ${fetchCalls.join(', ')}`)
+  assert.deepEqual(fetchCalls, [], 'the sweep does not contact any provider')
   console.log('SWEPT', swept)
 
   // Positive controls: A sees its own data and its actions act.
@@ -150,14 +155,17 @@ test("tenant B cannot read or change tenant A's rows through the list, body-id a
   // Same-action positives for the four handlers whose B call was a refusal or no-op: A's own call gets past the tenant
   // check and acts. Where the action leaves the app, it reaches the external boundary, which the fetch stub refuses,
   // so nothing real is called (no CRM push, no model call) - the attempt itself is the evidence.
-  const outbound = () => fetchCalls.splice(0).map(u => new URL(u).hostname)
+  const outbound = () => fetchCalls.splice(0)
   outbound()
   const push = (await crm.POST(req('/api/crm', 'POST', { action: 'push', lead_id: f.lead })))!
   assert.equal(push.status, 502) // looked up A's lead, attempted the push, the stub refused it
-  assert.deepEqual(outbound(), ['api.hubapi.com'])
+  assert.deepEqual(outbound(), [
+    { method: 'GET', url: 'https://api.hubapi.com/account-info/v3/details' },
+    { method: 'POST', url: 'https://api.hubapi.com/crm/v3/objects/contacts' },
+  ])
   const pol = JSON.parse(await text(polish.POST(req('/api/outreach/polish', 'POST', { message_id: f.draft }))))
   assert.equal(pol.rewritten, false)
-  assert.deepEqual(outbound(), ['api.anthropic.com']) // found A's draft and went to A's own provider key
+  assert.deepEqual(outbound().map(({ url }) => new URL(url).hostname), ['api.anthropic.com']) // found A's draft and went to A's own provider key
   const retry = JSON.parse(await text(hiringFeed.POST(req('/api/leads/hiring-feed', 'POST', { retry_job_id: f.job }))))
   assert.equal(retry.retrying, 1) // claimed A's failed crawl row
   const drafted = (await outreach.POST(req('/api/outreach', 'POST', { lead_id: f.lead2 })))!
