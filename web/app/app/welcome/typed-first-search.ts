@@ -3,13 +3,15 @@ import { welcomeSearch, type WelcomeRead } from '../../../lib/welcome.ts'
 
 // Bare “and find” can be part of the seller’s description, not an instruction to search.
 const pivot = /(?:\s*[,;—]\s*(?:(?:(?:I|we)\s+)?(?:want|need|would like)\s+to\s+)?|\s+and\s+(?:(?:(?:I|we)\s+)?(?:want|need|would like)\s+to\s+|(?=please\s)))(?:please\s+)?(?:find|look for|reach)(?=\s|[.!?]?$)\s*/gi
-const buyerOnly = /^(?:(?:(?:i|we)\s+)?(?:want|need|would like)\s+to\s+|(?:please|help me|can you|could you)\s+)*(?:find|look for|reach)\b/i
+const bareLookup = /^(?:find|look for)\b/i
+// “Reach” also describes what an offer does, so without a request cue it stays on the suggestion path.
+const addressedLookup = /^(?:(?:(?:i|we)\s+)?(?:want|need|would like)\s+to\s+|(?:please|help me|can you|could you)\s+)+(?:find|look for|reach)\b/i
 const anotherRequest = /\s+and\s+(?:find|look for|reach)(?=\s|[.!?]?$)/i
 const sellerWords = /^(?:(?:i|we)\s+(?:sell|offer|provide)|(?:i|we)\s+help)\b/i
 
 export function typedFirstSearch(input: string): { read: WelcomeRead; query: string } | { error: string } | null {
   const sentence = welcomeSearch(input)
-  if (buyerOnly.test(sentence)) return { error: 'Tell dazl what you sell as well as who to find, or enter your website.' }
+  if (bareLookup.test(sentence) || addressedLookup.test(sentence)) return { error: 'Tell dazl what you sell as well as who to find, or enter your website.' }
   const parts = [...sentence.matchAll(pivot)]
   if (!parts.length) return null
   const split = parts[0]

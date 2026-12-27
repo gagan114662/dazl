@@ -14,6 +14,8 @@ test('#2552 reviews an explicit audience without importing it into what the sell
 test('#2552 leaves seller descriptions and websites on the suggestion path', () => {
   assert.equal(typedFirstSearch('I run a bookkeeping firm in Toronto'), null)
   assert.equal(typedFirstSearch('I help teams write and find grants'), null)
+  assert.equal(typedFirstSearch('Reach new patients with online booking'), null)
+  assert.equal(typedFirstSearch('Reach field crews through secure dispatch alerts'), null)
   assert.equal(typedFirstSearch('studio.example'), null)
 })
 
@@ -24,7 +26,12 @@ test('#2552 asks for one audience rather than choosing between competing instruc
 })
 
 test('#2552 asks what the seller offers before reviewing a buyer-only request', () => {
-  for (const request of ['Find dental clinics in Oakville', 'I want to find dental clinics in Oakville']) {
+  for (const request of [
+    'Find dental clinics in Oakville',
+    'Look for independent pharmacies',
+    'I want to find dental clinics in Oakville',
+    'Could you please reach operations managers at independent pharmacies?',
+  ]) {
     const buyerOnly = typedFirstSearch(request)
     assert.ok(buyerOnly && 'error' in buyerOnly)
     assert.match(buyerOnly.error, /what you sell/)

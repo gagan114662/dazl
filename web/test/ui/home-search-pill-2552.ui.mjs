@@ -46,25 +46,48 @@ try {
   const page = await context.newPage()
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  const actions = []
   const exits = []
   page.on('pageerror', error => exits.push(error.message))
-  page.on('request', request => {
-    if (request.method() === 'POST' && request.url().startsWith(server.base + '/api/')) {
-      actions.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), key: request.headers()['idempotency-key'], workspace: request.headers()['x-dazl-search-workspace'] })
-    }
-  })
+  const observePosts = tab => {
+    const posts = []
+    tab.on('request', request => {
+      const url = new URL(request.url())
+      if (request.method() !== 'POST' || url.origin !== server.base || !url.pathname.startsWith('/api/')) return
+      posts.push({ path: url.pathname, body: request.postDataJSON(), key: request.headers()['idempotency-key'], workspace: request.headers()['x-dazl-search-workspace'] })
+    })
+    return posts
+  }
+  const actions = observePosts(page)
   const shots = process.env.SHOTS
   const capture = async name => {
     assert.ok(await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth), `${name} fits the screen`)
     if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({path:join(shots, name + '.png')}) }
   }
   const visit = path => page.goto(server.base + path)
-  await visit('/app/leads')
-  const setup = page.getByTestId('needs-offer').getByRole('link', { name: 'Set it up' })
+  let releaseInitialProfile
+  const initialProfileGate = new Promise(resolve => { releaseInitialProfile = resolve })
+  const holdInitialProfile = async route => {
+    await initialProfileGate
+    await route.continue()
+  }
+  await page.route('**/api/settings/profile', holdInitialProfile, { times: 1 })
+  const initialProfile = page.waitForRequest(r => r.url() === `${server.base}/api/settings/profile` && r.method() === 'GET')
+  const firstLeadsForm = page.getByTestId('app-search-start')
+  const missingOfferField = firstLeadsForm.getByRole('textbox', { name: 'Who do you want to reach?', exact: true })
+  const firstLeadsStart = firstLeadsForm.getByRole('button', { name: 'Start search', exact: true })
+  try {
+    await visit('/app/leads')
+    await initialProfile
+    assert.equal(await firstLeadsForm.getByTestId('needs-offer').count(), 0)
+    assert.ok(await firstLeadsStart.isDisabled())
+    await missingOfferField.fill(query)
+    await missingOfferField.press('Control+Enter')
+  } finally { releaseInitialProfile() }
+  const setup = firstLeadsForm.getByTestId('needs-offer').getByRole('link', { name: 'Set it up' })
   await setup.waitFor()
   assert.equal(await setup.getAttribute('href'), '/app/welcome')
-  assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isDisabled())
+  assert.ok(await firstLeadsStart.isDisabled())
+  await missingOfferField.press('Control+Enter')
   let profileReads = 0
   let finishRetry
   const retryGate = new Promise(resolve => { finishRetry = resolve })
@@ -79,6 +102,16 @@ try {
   await page.waitForURL('**/app/welcome')
   const form = page.locator('#welcome-form')
   const field = form.getByRole('textbox', { name: 'What you sell and who to find, or your website' })
+  const sellerDescription = 'Reach new patients with online booking'
+  await field.fill(sellerDescription)
+  await form.getByRole('button', { name: 'Get suggestion', exact: true }).waitFor()
+  await capture('welcome-seller-suggestion-390')
+  await page.setViewportSize({ width: 1280, height: 844 })
+  await capture('welcome-seller-suggestion-1280')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await field.fill('Could you please reach operations managers at independent pharmacies?')
+  await field.press('Control+Enter')
+  await page.getByText('Tell dazl what you sell as well as who to find, or enter your website.', { exact: true }).waitFor()
   await field.fill(offer + '; find')
   await field.press('Control+Enter')
   await page.getByText('Add who you want to find after “find”.', { exact: true }).waitFor()
@@ -94,7 +127,7 @@ try {
   assert.equal(await start.count(), 1)
   assert.equal(await form.getByRole('heading').innerText(), 'Who do you want to reach?')
   assert.equal(await page.getByText(/Step [12] of 2/).count(), 0)
-  assert.deepEqual(actions, [], 'typing, Enter and editing do not infer, save or start')
+  assert.deepEqual(actions, [], 'no offer, a buyer-only request, typing and plain Enter do not infer, save or start')
   const retryWorkspace = form.getByRole('button', { name: 'Retry workspace check' })
   await retryWorkspace.waitFor()
   assert.ok(await start.isDisabled())
@@ -129,6 +162,15 @@ try {
   assert.deepEqual(actions[1].body, { offer, query, reviewed: true, icp: { summary: query } })
   assert.deepEqual(actions.map(a => a.workspace), [owner, owner], 'both reviewed writes carry their original workspace')
   assert.match(actions[1].key, /^[a-f0-9]{32}$/)
+  const replay = scope => context.request.post(`${server.base}/api/scan`, {
+    headers: { 'Idempotency-Key': actions[1].key, 'X-Dazl-Search-Workspace': scope }, data: actions[1].body,
+  })
+  const matchingReplay = await replay(owner)
+  assert.equal(matchingReplay.status(), 200)
+  assert.deepEqual(await matchingReplay.json(), { job_id: job, status: 'pending', repeat: true })
+  const mismatchedReplay = await replay(other)
+  assert.equal(mismatchedReplay.status(), 409, 'the workspace check precedes an otherwise valid replay')
+  assert.deepEqual(await mismatchedReplay.json(), { error: 'workspace_changed' })
   assert.equal(raw.prepare('SELECT count(*) FROM scan_jobs WHERE user_id = ? AND operation_key = ?').pluck().get(owner, actions[1].key), 1)
 
   raw.prepare("UPDATE scan_jobs SET status='running', attempts=1, claimed_at=?, live_progress=? WHERE id=?").run(now, JSON.stringify({ found: 1, checking: 1, confirmed: 0, companies: [{ name: source.company, state: 'checking' }] }), job)
@@ -200,7 +242,8 @@ try {
   await leadsSource.waitFor()
   assert.equal(await leadsSource.getAttribute('href'), source.url)
 
-  const home = page.locator('#app-search-query')
+  const homeForm = page.getByTestId('app-search-start')
+  const home = homeForm.getByRole('textbox', { name: 'Who do you want to reach?', exact: true })
   await page.setViewportSize({ width: 1280, height: 844 })
   await visit(`/app?job_id=${job}`)
   await panel.getByRole('link', { name: 'Open Leads' }).waitFor()
@@ -208,6 +251,7 @@ try {
   await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Search', exact: true }).click()
   await page.waitForURL(url => url.pathname === '/app' && !url.searchParams.has('job_id'))
   await panel.waitFor({ state: 'detached' })
+  assert.equal(await homeForm.getByRole('textbox').count(), 1)
   assert.equal(await home.isEditable(), true)
   assert.equal(await home.inputValue(), '')
   await page.route('**/api/scan', route => route.fulfill({ status: 429, json: { error: 'Please wait before starting another search' } }), { times: 1 })
@@ -234,12 +278,14 @@ try {
   const retainedProof = proofTab.getByTestId('home-search-results')
   await retainedProof.getByRole('heading', { name: source.company, exact: true }).waitFor()
   const staleWelcome = await context.newPage()
+  const staleWelcomePosts = observePosts(staleWelcome)
   await staleWelcome.goto(`${server.base}/app/welcome`)
   await staleWelcome.locator('#welcome-site').fill(`${offer}; find ${query}`)
   await staleWelcome.getByTestId('welcome-understood').waitFor()
   await staleWelcome.waitForFunction(() => !document.querySelector('[data-testid="welcome-next"]')?.disabled)
 
   const fallback = await context.newPage()
+  const fallbackPosts = observePosts(fallback)
   const fallbackQuery = 'Independent design studios'
   let releaseProfile, releaseSuggestion
   const profileGate = new Promise(resolve => { releaseProfile = resolve })
@@ -273,9 +319,35 @@ try {
   const fallbackField = fallbackForm.getByRole('textbox', { name: 'Who do you want to reach?', exact: true })
   await fallback.waitForFunction(query => document.querySelector('#app-search-query')?.value === query, fallbackQuery)
   assert.equal(await fallbackForm.getByRole('textbox').count(), 1)
+  const leadsStart = fallbackForm.getByRole('button', { name: 'Start search', exact: true })
   await fallbackField.fill('')
   assert.ok(await fallbackField.evaluate(field => field.validity.valueMissing))
+  await leadsStart.click()
   await fallbackField.fill(fallbackQuery)
+  await fallbackField.press('Enter')
+  await fallbackField.fill(` ${fallbackQuery} `)
+  let answerLeadsStart
+  const leadsStartGate = new Promise(resolve => { answerLeadsStart = resolve })
+  const holdLeadsStart = async route => {
+    await leadsStartGate
+    await route.fulfill({ status: 429, json: { error: 'Please wait before starting another search' } })
+  }
+  await fallback.route('**/api/scan', holdLeadsStart)
+  const sentFromLeads = fallback.waitForRequest(r => new URL(r.url()).pathname === '/api/scan')
+  try {
+    await fallbackField.press('Control+Enter')
+    const sent = await sentFromLeads
+    assert.deepEqual(sent.postDataJSON(), { offer, query: fallbackQuery })
+    assert.equal(sent.headers()['x-dazl-search-workspace'], owner)
+    const starting = fallbackForm.getByRole('button', { name: 'Starting…', exact: true })
+    await starting.waitFor()
+    assert.ok(await starting.isDisabled())
+    await fallbackField.press('Control+Enter')
+  } finally { answerLeadsStart() }
+  await fallback.getByTestId('search-refused').waitFor()
+  await fallback.unroute('**/api/scan', holdLeadsStart)
+  assert.deepEqual(fallbackPosts.map(a => a.path), ['/api/scan/icp-from-url', '/api/settings/profile', '/api/scan', '/api/scan'],
+    'Leads only sends its one explicit submit, not the empty field, plain Enter or a duplicate while pending')
 
   const settings = await context.newPage()
   await settings.goto(`${server.base}/app`)
@@ -290,12 +362,22 @@ try {
   await workspace.selectOption(other)
   assert.equal((await switched).status(), 200)
   await retainedProof.waitFor({ state: 'detached' })
+  const readProfile = async () => {
+    const response = await context.request.get(`${server.base}/api/settings/profile`)
+    assert.equal(response.status(), 200)
+    return response.json()
+  }
+  const secondProfile = await readProfile()
+  assert.equal(secondProfile.workspace_id, other)
+  assert.equal(secondProfile.sells, 'Inventory planning tools')
   const profileRefusal = staleWelcome.waitForResponse(r => r.url() === server.base + '/api/settings/profile' && r.request().method() === 'POST')
   await staleWelcome.getByRole('button', { name: 'Start search', exact: true }).click()
-  assert.equal((await profileRefusal).status(), 409)
+  const refusedSave = await profileRefusal
+  assert.equal(refusedSave.status(), 409)
+  assert.deepEqual(await refusedSave.json(), { error: 'workspace_changed' })
   await staleWelcome.getByRole('link', { name: 'Review workspace' }).waitFor()
-  const newProfile = await (await context.request.get(`${server.base}/api/settings/profile`)).json()
-  assert.equal(newProfile.sells, 'Inventory planning tools')
+  assert.deepEqual(await readProfile(), secondProfile, 'the mismatched request cannot update the other workspace profile')
+  assert.deepEqual(staleWelcomePosts.map(a => a.path), ['/api/settings/profile'], 'a refused profile write cannot start a scan')
   await staleWelcome.close()
   const deniedFallback = fallback.waitForResponse(r => new URL(r.url()).pathname === '/api/scan' && r.request().method() === 'POST')
   await fallbackField.press('Control+Enter')
@@ -305,6 +387,7 @@ try {
   assert.deepEqual(fallbackResponse.request().postDataJSON(), { offer, query: fallbackQuery }, 'Leads sends the saved seller with the explicitly submitted request')
   await fallback.getByRole('link', { name: 'Review workspace' }).waitFor()
   assert.equal(await fallbackField.inputValue(), '')
+  assert.deepEqual(fallbackPosts.map(a => a.path), ['/api/scan/icp-from-url', '/api/settings/profile', '/api/scan', '/api/scan', '/api/scan'])
   await fallback.close()
   await settings.goto(`${server.base}/app`)
   await settings.getByRole('link', { name: /Edit what you sell/ }).waitFor()
@@ -407,7 +490,8 @@ try {
   assert.equal(raw.prepare('SELECT error FROM scan_jobs WHERE id = ?').pluck().get(active), 'cancelled')
   await page.unroute(heldProgress, pendingSnapshot)
   await panel.getByText('You stopped this search.', { exact: true }).waitFor()
+  assert.equal(actions.filter(a => a.path === '/api/scan').length, starts + 1, 'the lost start receipt never triggered another start')
   assert.equal(raw.prepare('SELECT count(*) FROM scan_spend_calls').pluck().get(), 0)
   assert.deepEqual(exits, [])
-  console.log('Typed search pill: review, one admitted operation, keyboard stop, malformed and mismatched reads, Ready and source parity, soft navigation, retained-tab switching, stale-start refusal, failed and empty searches, kept leads, and lost receipts after admission. No provider work.')
+  console.log('Typed search pill: seller suggestions, explicit Home and Leads starts, scoped replay and profile refusals, proof parity, keyboard stop, and lost receipts without duplicate starts. No provider work.')
 } finally { await browser?.close(); raw?.close(); server.stop() }
