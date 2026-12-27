@@ -1285,8 +1285,8 @@ export default function LeadsClient() {
                     <a className="pill pill-plain hover:border-[var(--ink-3)] min-h-11" href={`/api/leads/${l.id}/brief?format=csv`}>Download CSV</a>
                   </p>}
                   <LookalikeReasons fit={l.lookalike_fit} />
-                  {!l.quarantined_at && <LeadQuestion key={l.id} leadId={l.id} />}
                 </section>
+                {!l.quarantined_at && <LeadQuestion key={l.id} leadId={l.id} />}
                 <div className="lead-next">
                   {l.quarantined_at
                     ? <div className="text-xs mt-2 flex items-center gap-2"><span>{isRejection(l.quarantine_reason) ? l.quarantine_reason : 'Not suitable for this search'}<InfoTip>Kept with its evidence; it will not be drafted, sent or exported.</InfoTip></span><button className="btn-ghost btn-sm" disabled={!!contactPending[l.id]} onClick={() => quarantine(l.id, true)}>Undo</button></div>
