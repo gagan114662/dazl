@@ -1390,7 +1390,7 @@ export default function LeadsClient() {
             <a className="underline text-[#111] text-xs" href={l.source_url} target="_blank" rel="noopener noreferrer nofollow">source</a>
             <DiscoveredVia l={l} />
               </div>
-              {crmOn && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
+              {crmOn && !l.quarantined_at && <CrmPush leadId={l.id} initial={crmStates[l.id]} />}
             </details>
           </div>
   )

@@ -13,7 +13,7 @@
 //      answers it again with the resolution choices, not a second create;
 //   5. a lead the CRM already has shows the recorded record (the route never creates it again);
 //   6. every control is on screen and is what a click there hits, with no horizontal scroll.
-//   7. the CRM warning is visible after reload and the original-account form is usable; other legacy actions stay hidden.
+//   7. the CRM warning and original-account form are usable on an eligible lead; rejected leads have no CRM control.
 // --lead-panel runs just the signed-in lead-panel regression.
 // Exit 1 on a failed expectation. Missing playwright or build: NOT RUN, exit 2 (SMOKE_ALLOW_SKIP=1 makes it exit 0).
 import { createRequire } from 'node:module'
@@ -39,6 +39,7 @@ db.prepare("INSERT INTO users (id, email, password_hash, salt, email_verified_at
 const token = randomBytes(32).toString('hex'); db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(createHash('sha256').update(token).digest('hex'), 'u1', Math.floor(Date.now() / 1000) + 3600)
 db.prepare("INSERT INTO scan_jobs (id, user_id, business_name, industry, location, status, query) VALUES (?, 'u1', 'Synthetic Co', 'i', 'l', 'running', 'Synthetic buyer companies')").run(JOB)
 db.prepare("INSERT INTO leads (id, scan_job_id, company, name, contact, signal, source_url, evidence_excerpt, confidence, fit, intent, why, company_domain, source_kind, human_confirmed_at) VALUES ('lead-synth-1', ?, 'Synthetic Buyer International Holdings', 'Pat Example', 'pat@buyer.example', 'Hiring a sales lead', 'https://news.example/a', 'Synthetic Buyer is hiring a sales lead.', 80, 4, 4, 'synthetic', 'buyer.example', 'query', 1)").run(JOB)
+db.prepare("INSERT INTO leads (id, scan_job_id, company, signal, source_url, company_domain, source_kind, confidence, fit, quarantined_at) VALUES ('lead-synth-rejected', ?, 'Rejected prospect', 'Opened an office', 'https://news.example/rejected', 'rejected.example', 'query', 80, 4, unixepoch())").run(JOB)
 db.prepare("UPDATE scan_jobs SET status = 'done' WHERE id = ?").run(JOB); db.close()
 const port = pickUiPort(); const base = `http://127.0.0.1:${port}`
 const srv = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: dir, env: { PATH: process.env.PATH, DB_PATH: DB, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', NODE_OPTIONS: `--experimental-strip-types --import ${path.join(dir, 'test/helpers/net-fence.ts')}` }, stdio: 'ignore' })
@@ -63,11 +64,11 @@ async function scenario(w, name, answer, run) {
     return r.fulfill({ status: a.status ?? 200, json: a.json })
   })
   const panel = page.getByTestId('lead-panel')
-  const selectedLead = url => url.searchParams.get('lead') === 'lead-synth-1'
-  const open = async () => {
-    if (!selectedLead(new URL(page.url()))) {
-      await page.getByTestId('open-lead').click({ timeout: 10000 })
-      await page.waitForURL(selectedLead)
+  const open = async (lead = 'lead-synth-1') => {
+    const selected = url => url.searchParams.get('lead') === lead
+    if (!selected(new URL(page.url()))) {
+      await page.locator(`[data-lead-id="${lead}"]`).getByTestId('open-lead').click({ timeout: 10000 })
+      await page.waitForURL(selected)
     }
     await panel.getByText('Why we picked them', { exact: true }).click({ timeout: 10000 })
     await panel.getByTestId('why-picked-reason').waitFor({ state: 'visible', timeout: 10000 })
@@ -115,7 +116,13 @@ try {
       await control.getByRole('button', { name: 'Confirm and refresh' }).click()
       await control.getByText('Contact updated in HubSpot (contact 1234)', { exact: true }).waitFor({ state: 'visible' })
       assert.deepEqual(calls, ['push', 'push'])
-      console.log(`${w}px: the saved warning is visible after reload, the same record can be confirmed, and the legacy action stays hidden`)
+      await panel.getByTestId('lead-panel-close').click()
+      await page.getByTestId('tab-rejected').click()
+      await open('lead-synth-rejected')
+      await panel.getByRole('button', { name: 'Undo', exact: true }).waitFor({ state: 'visible' })
+      if (process.env.SHOTS) await panel.getByTestId('why-picked-reason').locator('..').screenshot({ path: path.join(process.env.SHOTS, `rejected-panel-${w}.png`) })
+      assert.equal(await control.count(), 0, 'a rejected lead must not have a CRM control')
+      console.log(`${w}px: the eligible lead shows its saved warning and confirms the same record; the rejected panel has no CRM control`)
     })
     if (process.argv.includes('--lead-panel')) continue
     await scenario(w, 'double-click', () => ({ delay: 1500, json: { ok: true, message: 'Contact created in HubSpot', external_id: '1234' } }), async ({ page, state, calls }) => {
