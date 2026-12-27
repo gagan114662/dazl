@@ -25,6 +25,7 @@ const ROOT = join(import.meta.dirname, '..')
 
 // Entry points outside a scan: must call the owner guard on the provider they call.
 const OWNER_ENTRY = [
+  'app/api/leads/[lead]/brief/route.ts',
   'lib/outreach/draft-llm.ts', 'lib/outreach/sequences.ts', 'lib/replies/threads.ts',
   'lib/seo/brief.ts', 'lib/seo/newsjack.ts', 'lib/scan/icp-from-site.ts',
 ]

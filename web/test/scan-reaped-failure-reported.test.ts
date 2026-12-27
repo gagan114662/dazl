@@ -10,6 +10,7 @@ import { bothEngines } from './helpers/engines.ts'
 import * as Legacy from '../lib/scan/store.ts'
 import * as S from '../lib/scan/store-db.ts'
 import { reapStaleScans } from '../lib/queue/scan-claimer.ts'
+import { trialDay } from '../lib/billing/trial-budget.ts'
 import { requeueInFlightForShutdown, trackInFlight } from '../lib/scan/runner.ts'
 import { reportScanFailure, resetScanFailureReports, setScanFailureReporter, type ScanFailureEvent } from '../lib/scan/failure-report.ts'
 
@@ -84,19 +85,24 @@ test('shutdown hand-back: a scan it ends (last attempt: timeout; reserved paid c
   } finally { s.restore() }
 })
 
-test('shutdown hand-back: an ending that is rolled back reports nothing', () => {
-  const s = stub()
+test('shutdown hand-back: an ending that is rolled back reports nothing', (t) => {
+  const db = mk(), s = stub()
   try {
-    const db = mk()
-    job(db, 'last', 3, Math.floor(Date.now() / 1000))
-    // the trial settle that follows the ending fails with something other than a missing table: the transaction rolls back
-    db.exec('CREATE TABLE trial_reservations (id TEXT)')
+    const now = Math.floor(Date.now() / 1000)
+    job(db, 'last', 3, now)
+    db.prepare("UPDATE scan_jobs SET funded_by = 'trial' WHERE id = ?").run('last')
+    db.prepare('INSERT INTO trial_reservations (id, tenant_id, job_id, reserve_usd, day, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run('last-booking', A, 'last', 0.30, trialDay(now, 'UTC'), now)
+    // The job's ending must be written before the following settlement can fail and roll it back.
+    db.exec(`CREATE TRIGGER fail_trial_settlement BEFORE UPDATE OF settled_at ON trial_reservations
+      BEGIN SELECT RAISE(ABORT, 'trial settlement write failed'); END;`)
+    const errors = t.mock.method(console, 'error', () => {})
     const off = trackInFlight({ id: 'last', attempts: 3, user_id: A } as never)
-    const realError = console.error; console.error = () => {}
-    try { requeueInFlightForShutdown(db) } finally { off(); console.error = realError }
+    try { requeueInFlightForShutdown(db) } finally { off() }
+    assert.match(String(errors.mock.calls[0]?.arguments[0]), /trial settlement write failed/)
     assert.deepEqual(st(db, 'last'), { status: 'running', error: null }, 'the ending was rolled back (the lease reaper ends it later)')
     assert.deepEqual(s.seen, [])
-  } finally { s.restore() }
+  } finally { s.restore(); db.close() }
 })
 
 // ---- the Db-layer reapers (both engines) ----

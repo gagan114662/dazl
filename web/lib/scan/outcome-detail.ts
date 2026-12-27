@@ -25,9 +25,10 @@ export async function recordedStopRefusalReason(db: Db, tenantId: string, job: {
 // (their key, our service, or the request itself). null when not recorded. Read-only and owner-scoped.
 export async function recordedProviderStop(db: Db, tenantId: string, job: { id: string; error: string | null }) {
   if (job.error !== 'provider_rejected' && job.error !== 'key_rejected' && job.error !== 'provider_rate_limited') return { provider_refusal: null }
-  const { provider_refusal, retry_at } = outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed')
+  const { provider_refusal, retry_at, discovery_answered } = outcomeInputs((await readRunReport(db, tenantId, job.id) as unknown[] | null)?.at(-1), [], 'failed')
   return {
     provider_refusal: provider_refusal ?? null,
+    ...(discovery_answered ? { discovery_answered } : {}),
     ...(job.error === 'provider_rate_limited' && provider_refusal === 'service' && Number.isSafeInteger(retry_at) &&
       retry_at != null && retry_at > 0 && retry_at <= 8_640_000_000_000 ? { retry_at } : {}),
   }

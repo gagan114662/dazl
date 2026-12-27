@@ -47,7 +47,7 @@ for (let i = 0; i < 150; i++) { try { await fetch(base + '/sign-in'); break } ca
 // Synthetic plays: two weekly watches (one live, one paused for quota) and one daily monitor. Dates at noon UTC.
 const T = Date.UTC(2026, 9, 26, 12) / 1000, W = 'a'.repeat(24), W2 = 'e'.repeat(24), M = 'c'.repeat(24), RUN = 'b'.repeat(24)
 const WATCHES = [
-  { id: W, query: 'Dental practices in Leeds opening a second location', icp: { summary: 'Independent dental practices', who: ['Practice owner'], where: ['Leeds, UK'], signals: ['opening a second location'] }, active: true, next_run_at: T + 7 * 86400, last_run_at: T, paused_reason: null, last_job_id: RUN, last_status: 'done', new_leads: 3, auto: true },
+  { id: W, query: 'Dental practices in Leeds opening a second location', icp: { summary: 'Independent dental practices', who: ['Practice owner'], where: ['Leeds, UK'], signals: ['opening a second location'] }, active: true, next_run_at: T + 7 * 86400, last_run_at: T, paused_reason: null, last_job_id: RUN, last_status: 'done', new_leads: 3, auto: false },
   { id: W2, query: 'Physio clinics in Manchester hiring', icp: { summary: 'Physiotherapy clinics', where: ['Manchester, UK'], signals: ['hiring'] }, active: false, next_run_at: T, last_run_at: T - 7 * 86400, paused_reason: 'quota', last_job_id: null, last_status: null, new_leads: 0 },
 ]
 // Three runs of the first watch, newest first (#351).
@@ -76,6 +76,8 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
   await ctx.clock.setFixedTime(new Date((T + 3600) * 1000))
   await ctx.addCookies([{ name: 'dazl_session', value: token, url: base }])
   const writes = []
+  let currentWatches = watches
+  let currentMonitors = monitors
   await ctx.route('**/*', async route => {
     const req = route.request(); const u = new URL(req.url()); const m = req.method(); const p = u.pathname
     if (u.origin !== base) return route.abort()
@@ -84,7 +86,19 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
     // #1042 Find leads now: the live weekly play starts; the monitor answers as an account without its own AI key
     if (m === 'POST' && p === `/api/plays/watch/${W}/run`) { writes.push([m, p, null]); return json({ job_id: '7'.repeat(24), next_run_at: T + 7 * 86400 + 3600 }, 202) }
     if (m === 'POST' && p === `/api/plays/monitor/${M}/run`) { writes.push([m, p, null]); return json({ error: 'no_api_key' }, 400) }
-    if (m !== 'GET') { writes.push([m, p, req.postData() ? JSON.parse(req.postData()) : null]); return json({ ok: true }) }
+    if (m !== 'GET') {
+      const body = req.postData() ? JSON.parse(req.postData()) : null
+      writes.push([m, p, body])
+      if (p === '/api/watch' && body?.action === 'resume') {
+        currentWatches = currentWatches.map(w => w.id === body.id ? { ...w, active: true, paused_reason: null, next_run_at: body.next_run_at } : w)
+      }
+      if (p === `/api/monitors/${M}` && m === 'PATCH') {
+        currentMonitors = currentMonitors.map(item => item.id === M ? { ...item, enabled: body.enabled ? 1 : 0 } : item)
+      }
+      return json({ ok: true })
+    }
+    if (p === '/api/watch') return json({ watches: currentWatches, saved_play_interval_s: 604800 })
+    if (p === '/api/usage') return json({ plan: 'free', scan_limit: 50, scans_used: 49, has_key: true, scheduled_model: 'subscription', preview_now: T + 3600 })
     // #1042 what's new: the live weekly play found 3 new leads in its last run; nothing after a check at or past it
     const nw = p.match(/^\/api\/plays\/(watch|monitor)\/([0-9a-f]{24})\/new$/)
     if (nw) {
@@ -99,7 +113,7 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
       watchReads.n++
       if (fail === 'plays') return json({ error: 'x' }, 503)
       const row = (kind, x) => ({ key: `${kind}-${x.id}`, kind, id: x.id, query: x.query, runs: [], last_job_id: x.last_job_id ?? null, last_run_at: x.last_run_at ?? null, last_status: null })
-      return json({ plays: [...watches.map(w => row('watch', w)), ...monitors.map(m => row('monitor', m)), ...once], watches, monitors, emails: true })
+      return json({ plays: [...currentWatches.map(w => row('watch', w)), ...currentMonitors.map(m => row('monitor', m)), ...once], watches: currentWatches, monitors: currentMonitors, emails: true })
     }
     if (p === '/api/scan/jobs') return json({ jobs: [] })
     if (p === '/api/scan/status' && u.searchParams.get('job_id') === STARTED) { statusReads.push(u.searchParams.get('readonly')); if (statusReads.length === 2) watchReads.atDone = watchReads.n; return json({ status: statusReads.length < 2 ? 'running' : 'done' }) }
@@ -118,7 +132,52 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
 const shot = async (page, name) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `${name}.png`), fullPage: true }) }
 const noScroll = async (page, w) => assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, `no horizontal scroll at ${w}px`)
 
+// Run this short check separately from the remaining Plays navigation and sidebar assertions.
+async function previewChecks() {
+  const { ctx, page, writes } = await open({ width: 390, height: 844, monitors: [{ ...MONITORS[0], enabled: 0 }] })
+  try {
+    const prompt = (button, accept) => Promise.all([
+      page.waitForEvent('dialog').then(async dialog => {
+        const message = dialog.message()
+        await (accept ? dialog.accept() : dialog.dismiss())
+        return message
+      }),
+      button.click(),
+    ]).then(([message]) => message)
+    await page.goto(`${base}/app/plays`, { waitUntil: 'domcontentloaded' })
+    const watch = page.getByTestId('saved-play').filter({ hasText: WATCHES[1].query })
+    const resume = watch.getByTestId('play-toggle')
+    assert.match(await prompt(resume, false), /Manchester hiring[\s\S]*2 Nov 2026, 13:02[\s\S]*Dazl subscription[\s\S]*1 of 50 workspace searches left this month/)
+    assert.deepEqual(writes, [])
+    await prompt(resume, true)
+    await watch.getByText('2 Nov 2026, 13:02', { exact: true }).waitFor()
+    assert.deepEqual(writes[0], ['POST', '/api/watch', { action: 'resume', id: W2, next_run_at: T + 3600 + 604800 + 120 }])
+
+    const monitor = page.getByTestId('saved-play').filter({ hasText: MONITORS[0].query })
+    const monitorResume = monitor.getByTestId('play-toggle')
+    assert.match(await prompt(monitorResume, false), /Accounting firms[\s\S]*27 Oct 2026, 12:00[\s\S]*Dazl subscription/)
+    assert.equal(writes.length, 1)
+    await prompt(monitorResume, true)
+    await monitor.getByText('27 Oct 2026, 12:00', { exact: true }).waitFor()
+    assert.deepEqual(writes[1], ['PATCH', `/api/monitors/${M}`, { enabled: true }])
+
+    await page.goto(`${base}/app/leads?job_id=${RUN}`, { waitUntil: 'domcontentloaded' })
+    await page.getByText('Profile used:', { exact: false }).click()
+    const save = page.getByRole('button', { name: 'Watch this weekly' })
+    assert.match(await prompt(save, false), /Dental practices[\s\S]*2 Nov 2026, 13:02[\s\S]*Dazl subscription/)
+    assert.equal(writes.length, 2)
+    const sent = page.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/watch')
+    await prompt(save, true)
+    const saved = (await sent).postDataJSON()
+    assert.equal(saved.query, WATCHES[0].query)
+    assert.equal(saved.next_run_at, T + 3600 + 604800 + 120)
+    console.log('PASS #2345: watch and monitor resume, save from Leads, and cancelling each writes nothing')
+  } finally { await ctx.close() }
+}
+
 try {
+  if (process.argv.includes('--preview-only')) await previewChecks()
+  else {
   for (const [width, height, tag] of [[1440, 900, 'desktop'], [390, 844, 'mobile']]) {
     const { ctx, page, writes } = await open({ width, height })
     // 1. From a lead run, the sidebar's Plays opens the plays page (desktop: the sidebar; phone: the same link in the menu).
@@ -221,14 +280,29 @@ try {
     // 3. Only the existing actions; Delete asks first.
     if (tag === 'desktop') {
       await cards.nth(0).getByTestId('play-toggle').click()
+      const nextRun = T + 3600 + 7 * 86400 + 120
+      let preview = ''
+      const cancelled = new Promise(resolve => page.once('dialog', async dialog => {
+        preview = dialog.message()
+        await dialog.dismiss()
+        resolve()
+      }))
       await cards.nth(1).getByTestId('play-toggle').click()
+      await cancelled
+      assert.match(preview, /Physio clinics in Manchester hiring/)
+      assert.match(preview, /2 Nov 2026, 13:02/)
+      assert.match(preview, /1 of 50 workspace searches left this month/)
+      assert.ok(!writes.some(([, , body]) => body?.action === 'resume'), 'cancelled preview writes nothing')
+      page.once('dialog', dialog => dialog.accept())
+      await cards.nth(1).getByTestId('play-toggle').click()
+      await cards.nth(1).getByText('2 Nov 2026, 13:02', { exact: true }).waitFor()
       await cards.nth(2).getByTestId('play-toggle').click()
       page.once('dialog', d => d.dismiss()); await cards.nth(0).getByTestId('play-delete').click()
       page.once('dialog', d => d.accept()); await cards.nth(2).getByTestId('play-delete').click()
       await page.waitForTimeout(500)
       assert.deepEqual(writes, [
         ['POST', `/api/plays/watch/${W}/run`, null], ['POST', `/api/plays/monitor/${M}/run`, null], // #1042 Find leads now (above)
-        ['POST', '/api/watch', { action: 'pause', id: W }], ['POST', '/api/watch', { action: 'resume', id: W2 }],
+        ['POST', '/api/watch', { action: 'pause', id: W }], ['POST', '/api/watch', { action: 'resume', id: W2, next_run_at: nextRun }],
         ['PATCH', `/api/monitors/${M}`, { enabled: false }], ['DELETE', `/api/monitors/${M}`, null],
       ], 'pause/resume/delete only, through the existing routes; a cancelled delete sends nothing')
       // 5. The bare Leads page is "Leads" and links back to Plays from its weekly watches.
@@ -273,6 +347,7 @@ try {
     await c1.close()
   }
   console.log('plays UI check passed: sidebar Plays -> saved plays (audience, signal, schedule, last/next run, status, results link), Leads -> results, pause/resume/delete via existing routes with a confirm, empty + unreadable states, every run of a play opening its own leads (#351), no overflow at 390px')
+  }
 } finally {
   await b.close(); srv.kill(); await new Promise(r => setTimeout(r, 500)); try { rmSync(tmp, { recursive: true, force: true }) } catch { /* Windows: the server may still hold the db file */ }
 }

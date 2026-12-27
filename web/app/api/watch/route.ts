@@ -29,11 +29,15 @@ export async function POST(req: NextRequest) {
   if (!sameOriginJson(req)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
   if (!(await rateLimit(`watch:${user.tenantId}`, 30, 60_000)).ok) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
   const body = await req.json().catch(() => null)
+  const reviewed = body?.next_run_at
+  if (reviewed !== undefined && (!Number.isSafeInteger(reviewed) || (body.action && body.action !== 'resume'))) {
+    return NextResponse.json({ error: 'Invalid next run time' }, { status: 400 })
+  }
   const db = await getDb()
   if (body?.action) {
     const id = typeof body.id === 'string' ? body.id : ''
     if (!['pause', 'resume', 'delete'].includes(body.action) || !/^[a-f0-9]{24}$/.test(id)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-    const done = await watchAction(db, user.tenantId, id, body.action)
+    const done = await watchAction(db, user.tenantId, id, body.action, undefined, reviewed)
     if (done === false) return NextResponse.json({ error: 'Not found' }, { status: 404 })
     if (done !== true) return NextResponse.json({ error: done.error, code: done.code }, { status: 409 })
     return NextResponse.json({ ok: true })
@@ -49,7 +53,7 @@ export async function POST(req: NextRequest) {
   if ('error' in targets) return NextResponse.json({ error: targets.error }, { status: 400 })
   if (targets.targets.length && body?.competitor_targets_confirmed !== true) return NextResponse.json({ error: 'confirm_competitor_targets' }, { status: 400 })
   const storedIcp = targets.targets.length ? { ...icp, competitor_targets: targets.targets } : icp
-  const { watch, error, code } = await createWatch(db, user.tenantId, query, JSON.stringify(storedIcp), nb.value)
+  const { watch, error, code } = await createWatch(db, user.tenantId, query, JSON.stringify(storedIcp), nb.value, undefined, reviewed)
   if (error) return NextResponse.json({ error, code }, { status: code ? 409 : 400 })
   return NextResponse.json({ watch })
 }

@@ -37,7 +37,8 @@ for (const stage of ['buyer_company_plan', 'buyer_candidates', 'buyer_research_t
     assert.equal(scan.row().error, null)
     assert.deepEqual(scan.leads().map(l => l.company).sort(), w.companies)
     assert.equal(scan.calls().length, w.calls.length - 2, 'a question that never ran is not counted as another call')
-    assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd! > 0))
+    assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0), '#2726: answered questions came from the subscription')
+    assert.equal(Number(scan.report().discover?.usd).toFixed(3), ((w.calls.length - 2) * 0.003).toFixed(3))
   })
 }
 
@@ -46,8 +47,9 @@ test('a gateway that stays busy costs nothing, skips that company and keeps the 
   assert.equal(result, 'done')
   assert.deepEqual(scan.leads().map(l => l.company).sort(), w.companies.filter(c => c !== 'Buyer 1 Offices'))
   assert.equal(w.calls.filter(c => c.company === 'Buyer 1 Offices').length, 3)
-  assert.equal(scan.calls().filter(c => c.actual_usd === 0).length, 1)
-  assert.ok(scan.calls().every(c => c.status === 'settled'))
+  assert.equal(scan.calls().length, w.calls.length - 2, 'three busy responses leave one ledger entry and no model answer')
+  assert.equal(scan.report().discover?.requests, scan.calls().length - 1)
+  assert.ok(scan.calls().every(c => c.status === 'settled' && c.actual_usd === 0), '#2726: completed subscription answers cost nothing too')
 })
 
 for (const [name, answer] of [

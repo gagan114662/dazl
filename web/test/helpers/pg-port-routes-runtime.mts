@@ -3,7 +3,7 @@
 // leave behind must be identical on both engines. On Postgres the raw SQLite handle is a trap: getScanDb() throws and
 // DB_PATH points at a file that cannot be opened, so a route that still reached for SQLite would fail here.
 // Synthetic data only; any outbound fetch fails the run.
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
@@ -16,6 +16,7 @@ import * as Legacy from '../../lib/scan/store.ts'
 
 process.env.DB_PATH = '/nonexistent-dazl-dir/app.db' // getAuthDb() cannot open: any raw access fails
 process.env.DAZL_TRIAL_ANTHROPIC_KEY = 'sk-ant-test-fixture-not-a-key' // makes the trial path run; never sent anywhere
+process.env.DAZL_HERMES_SEARCH = '0'
 
 const jobs = await import('../../app/api/scan/jobs/route.ts')
 const latest = await import('../../app/api/scan/latest/route.ts')
@@ -34,6 +35,7 @@ const A = 'a'.repeat(32), B = 'b'.repeat(32)
 const now0 = new Date()
 const T = Math.floor(Date.UTC(now0.getUTCFullYear(), now0.getUTCMonth(), 1) / 1000) + 60
 const STARTED = Math.floor(Date.now() / 1000) - 5
+const PREVIEW_NOW = T + 120
 // Ids per seed. 'scrambled': ids out of insertion order, so insertion order and id order disagree on every tie.
 // 'aligned': ids ascend in insertion order, so they agree, and the two engines must answer identically.
 type Ids = ReturnType<typeof makeIds>
@@ -105,6 +107,13 @@ async function call(name: string, res: Response | Promise<Response>): Promise<Ou
   return { name, status: r.status, body }
 }
 
+async function readUsage(name: string): Promise<Out> {
+  // #2345: both stores must report the same preview second even when their requests straddle a clock tick.
+  const clock = mock.method(Date, 'now', () => PREVIEW_NOW * 1000 + 500)
+  try { return await call(name, usage.GET(req('/api/usage'))) }
+  finally { clock.mock.restore() }
+}
+
 // Times the writes take from the clock are compared as "set or not"; everything else exactly.
 const shape = (rows: Record<string, unknown>[]) => rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, /_at$/.test(k) && typeof v === 'number' && v >= STARTED ? 'now' : v])))
 
@@ -124,7 +133,7 @@ async function scenario(db: Db, { J, L }: Ids): Promise<{ out: Out[]; rows: unkn
   const WHOLE = { summary: 'ONLY independent New York City clinics with 2-5 locations', who: ['Clinic administrators'], industries: ['Healthcare clinics'], sizes: ['2-5 locations'], where: ['New York City'], signals: ['Opened a new location within past 30 days'], exclude: ['Chains'], country: 'US', language: 'en', window_days: 180, lookalike: { v: 1, p: 6, q: 6, f: [{ d: 'i', t: 'dental', n: 3, x: 2.5 }], h: { p: 0.8, b: 0.4, n: 6 }, k: { c: 'abcde12345', x: 'zzzzz', n: 'yyyyy' } }, research: { v: 1, site: 'clinicdesk.example', q: 'Who buys this?', ans: { q: 'Who buys this?', o: 'o1', t: 'Clinic administrators' }, offers: [{ i: 'o1', n: 'ClinicDesk' }], hyps: [{ i: 'h1', o: 'o1', k: 'persona', t: 'Clinic administrators', s: 'sourced', u: 'https://clinicdesk.example/', q: 'for clinic administrators', at: 1800000000 }, { i: 'h2', o: 'o1', k: 'persona', t: 'Real estate coaches', s: 'rejected', u: 'https://clinicdesk.example/', q: null, at: null }] } }
   out.push(await call('profile save whole buyer', profile.POST(req('/api/settings/profile', 'POST', { buyer: WHOLE }))))
   out.push(await call('profile whole buyer read', profile.GET()))
-  out.push(await call('usage A', usage.GET(req('/api/usage'))))
+  out.push(await readUsage('usage A'))
   out.push(await call('confirm', confirm.POST(req(`/api/leads/${L.review}/confirm`, 'POST', {}), ctx({ lead: L.review }))))
   out.push(await call('confirm again', confirm.POST(req(`/api/leads/${L.review}/confirm`, 'POST', {}), ctx({ lead: L.review }))))
   out.push(await call('quarantine', quarantine.POST(req(`/api/leads/${L.third}/quarantine`, 'POST', { reason: 'wrong\ncompany' }), ctx({ lead: L.third }))))
@@ -139,7 +148,7 @@ async function scenario(db: Db, { J, L }: Ids): Promise<{ out: Out[]; rows: unkn
   out.push(await call('B release A', quarantine.DELETE(req(`/api/leads/${L.third}/quarantine`, 'DELETE'), ctx({ lead: L.third }))))
   out.push(await call('B cancel A', cancel.POST(req('/api/scan/cancel', 'POST', { job_id: J.aDone }))))
   out.push(await call('B jobs', jobs.GET()))
-  out.push(await call('B usage', usage.GET(req('/api/usage'))))
+  out.push(await readUsage('B usage'))
   out.push(await call('B profile', profile.GET()))
   setUser({ id: A, business_name: 'Acme Co' })
   out.push(await call('unconfirm', confirm.DELETE(req(`/api/leads/${L.review}/confirm`, 'DELETE'), ctx({ lead: L.review }))))
@@ -200,7 +209,11 @@ test('batch 1 routes on SQLite answer exactly as the raw store did, including sa
   assert.deepEqual(jobIds(by('B jobs')), [J.bDone])
   // billing_available (GetFoolish/dazl-qa#2) is not stored: it is false here because no plan can be bought in this test environment (lib/beta.ts)
   // plan_interest (GetFoolish/dazl-qa#2, owner decision 2026-12-08): this account has not asked to be told when plans open; the box would name its own address
-  assert.deepEqual(by('usage A').body, { plan: 'pro', scans_used: 2, finished_searches: 1, billing_available: false, can_manage_billing: true, plan_interest: false, plan_interest_email: `${A}@example.test`, scan_limit: null, has_key: true, billing_status: 'past_due', trial: null })
+  assert.deepEqual(by('usage A').body, {
+    plan: 'pro', scans_used: 2, finished_searches: 1, billing_available: false, can_manage_billing: true,
+    plan_interest: false, plan_interest_email: `${A}@example.test`, scan_limit: null, has_key: true,
+    billing_status: 'past_due', trial: null, scheduled_model: 'provider', scheduled_trial: null, preview_now: PREVIEW_NOW,
+  })
   // 2 of 3 trial scans left; no trial budget configured here (lib/billing/trial-budget.ts), so none would run now
   assert.deepEqual((by('B usage').body as { trial: unknown }).trial, { funded: false, remaining: 2, cap: 3, blocked: 'not_configured', used: 1, exempt: false })
   // skip_kinds (18b09957): the seller's own "don't approach" list is part of the saved profile's answer; none was saved here

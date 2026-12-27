@@ -1,6 +1,9 @@
 import { searchCapByUser } from './search-cap.ts'
 import { qaClaudeOnlyTransport } from './qa-provider-policy.ts'
 import { scanSpendSchemaSql } from './spend-schema.ts'
+import { DISCOVERY_MODEL_REASON, SUBSCRIPTION_MODEL_REASON } from './job-cost.ts'
+import { INTERRUPTED_MODEL_HOLD_REASON } from './free-orphans.ts'
+import type { ScanAttempt } from './lifecycle-sql.ts'
 // Hard per-scan spend cap (#377 / #533 closure blocker 1). Every paid provider call a scan can make reserves its
 // worst-case cost against the scan's own durable ledger row BEFORE the request is sent, and is refused (nothing is
 // sent) when the reservation would pass the scan's cap. The cap is the owner's CAD 5 per paid scan.
@@ -23,8 +26,8 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //     together;
 //   - a refusal is recorded in the same transaction (a 'refused' call row with its reason, and the job's refusal
 //     count), then thrown as SpendRefused before any request;
-//   - after the call, settle moves the reservation to the vendor-reported cost (status 'settled'), once: a replayed
-//     settle changes nothing. A call that failed, or reported no usable cost, keeps its full worst case ('kept').
+//   - after the call, settle moves the reservation to the charge (status 'settled'), once. A verified subscription answer
+//     charges zero even when priced at list rates elsewhere. A failed or unreadable call keeps its worst case ('kept').
 //     A crash between reserve and settle leaves the row 'reserved' at its worst case, forever: never released.
 //
 // The cap: DAZL_SCAN_CAP_CAD (default CAD 5; hard ceiling CAD 187.50, a higher value is clamped to it, so no setting
@@ -38,8 +41,8 @@ import { scanSpendSchemaSql } from './spend-schema.ts'
 //   - model completions: the prompt's UTF-8 bytes + INPUT_MARGIN_TOKENS as input tokens and the call's max_tokens as
 //     output, at the listed price of the REQUESTED model (SCAN_MODEL_PRICES_USD_PER_M below). Never the token
 //     counter's estimate. A model with no listed price is refused. dazl sends no cache_control, so no cache-write
-//     surcharge can apply (asserted by the paths test). After the call the reservation moves to the cost the vendor
-//     reported for the SERVED model; a served model with no price, or no usable usage, keeps the worst case;
+//     surcharge can apply (asserted by the paths test). The served model's price and usage estimate a metered charge;
+//     no usable price or usage keeps the worst case. Subscription transports verify whether that estimate is a charge;
 //   - TinyFish search / fetch: DAZL_SCAN_PRICE_TINYFISH_SEARCH_USD / _FETCH_USD (per search / per URL; else the
 //     trial's DAZL_TRIAL_TINYFISH_*_USD). Unset: USD 0, but only while dazl's own global daily caps
 //     (TINYFISH_GLOBAL_SEARCH_DAILY, TINYFISH_GLOBAL_FETCH_DAILY) stay inside TinyFish's documented free allowance
@@ -64,7 +67,7 @@ import type Database from 'better-sqlite3'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes } from 'node:crypto'
 import { asDb, type DbLike, type Tx, type TxBody } from '../db/client.ts'
-import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, SpendRefused } from '../llm/spend-guard.ts'
+import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, INPUT_MARGIN_TOKENS, PRICES_USD_PER_M, releaseFailure, reserveAllUsd, type SpendGuard, SpendRefused } from '../llm/spend-guard.ts'
 import type { CompletionUsage } from '../llm/provider.ts'
 import { captureError } from '../ops/errors.ts'
 import { accountLimits, ownerLimits, OWNER_POOL_LIMIT_REASON, poolWindowsFull, releasePoolWindows, reservePoolWindows, settlePoolWindows, type PoolLimits } from '../llm/spend-pool.ts'
@@ -165,6 +168,23 @@ export function unitCostUsd(kind: keyof typeof UNIT_PRICE_ENV, units: number, en
   }
   throw new SpendRefused('price_unknown')
 }
+// The trial guard can price work the transport cap counts as free. Save that distinct debit on the trial booking,
+// including prepaid searches, before the caller is allowed to dispatch. A priced transport keeps using the cap ledger.
+export async function chargeTrialTinyfish(db: DbLike, job: ScanAttempt, guards: SpendGuard[], kind: 'search' | 'fetch', units: number, price: number, env: Env = process.env): Promise<void> {
+  const usd = units * price
+  await reserveAllUsd(guards, usd)
+  if (!usd) return
+  let capPrice: number
+  try { capPrice = unitCostUsd(`tinyfish.${kind}`, 1, env) } catch (error) {
+    if (!(error instanceof SpendRefused)) throw error
+    return // The transport records its own price refusal before dispatch.
+  }
+  if (capPrice !== 0) return
+  await asDb(db).run(`UPDATE trial_reservations SET spent_usd = COALESCE(spent_usd, 0) + ?
+    WHERE tenant_id = ? AND job_id = ? AND kind = 'scan'
+      AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND attempts = ? AND status = 'running' AND funded_by = 'trial')`,
+    [usd, job.user_id, job.id, job.id, job.user_id, job.attempts])
+}
 // A model completion's worst case (see the header): the requested model's listed price, prompt bytes as input.
 export function modelCostUsd(model: string | undefined, prompt: string, maxTokens: number): number {
   if (typeof prompt !== 'string') throw new SpendRefused('cost_invalid')
@@ -182,6 +202,12 @@ export function servedCostUsd(servedModel: string | null | undefined, usage: Com
   const ok = (v: unknown, required: boolean) => (v === undefined ? !required : typeof v === 'number' && Number.isFinite(v) && v >= 0)
   if (!ok(usage.input_tokens, true) || !ok(usage.output_tokens, true) || !ok(usage.cache_creation_input_tokens, false) || !ok(usage.cache_read_input_tokens, false)) return null
   return (usage.input_tokens! * p.in + usage.output_tokens! * p.out + (usage.cache_creation_input_tokens ?? 0) * p.in * CACHE_WRITE_FACTOR + (usage.cache_read_input_tokens ?? 0) * p.in * CACHE_READ_FACTOR) / 1e6
+}
+
+// A readable model answer cannot be priced from two placeholder zero counters. Positive cache usage can price it too.
+export function subscriptionEstimateUsd(model: string | null | undefined, usage: CompletionUsage | undefined): number | null {
+  const usd = servedCostUsd(model, usage)
+  return usd !== null && Number.isFinite(usd) && usd > 0 ? usd : null
 }
 
 export interface ScanSpendCtx {
@@ -240,7 +266,7 @@ async function noteRefusal(ctx: ScanSpendCtx, kind: SpendKind, usd: number, reas
 }
 // #846/#847: a paid model call made for an account outside any scan (ownerGuarded paths: replies, drafts, sequences, SEO,
 // qualification, the website read) reserves its worst case on the account's day/month windows at the transport, before
-// the request, and settles to the vendor-reported cost after it. Set by lib/llm/owner-guard.ts for every account without
+// the request, and settles to the known charge after it, including zero for a verified subscription answer. Set by lib/llm/owner-guard.ts for every account without
 // its own operator entry (those keep their PooledGuard).
 // limits null: the account's own PooledGuard (an operator-named account, lib/llm/owner-guard.ts) already reserved the
 // call, so the transport adds nothing.
@@ -277,6 +303,25 @@ const windowsFor = (ctx: ScanSpendCtx, kind: string): PoolLimits | null => subsc
 // Runs fn with the scan's spend context: every gated paid call inside it (awaited or not) reserves on this scan.
 export function runWithScanSpend<T>(ctx: ScanSpendCtx, fn: () => Promise<T>): Promise<T> { return store.run(ctx, fn) }
 export function scanSpendContext(): ScanSpendCtx | undefined { return store.getStore() }
+
+// A kept row still uses cash room. Its model cost is the receipt's estimate, or the full hold if shutdown left no receipt.
+export async function priorDiscoveryModelSpend(): Promise<{ modelUsd: number; cashHeldUsd: number }> {
+  const ctx = scanSpendContext()
+  let modelUsd = 0, cashHeldUsd = 0
+  if (!ctx || ctx.attempt <= 1) return { modelUsd, cashHeldUsd }
+  const rows = await asDb(ctx.db).all<{ reason: string; reserve_usd: number | string; status: 'settled' | 'kept' }>(`SELECT reason, reserve_usd, status FROM scan_spend_calls
+    WHERE user_id = ? AND scan_job_id = ? AND attempt < ? AND kind = 'llm.anthropic'
+      AND ((status IN ('settled', 'kept') AND reason LIKE ?) OR (status = 'kept' AND reason = ?))`,
+    [ctx.tenantId, ctx.jobId, ctx.attempt, DISCOVERY_MODEL_REASON + '%', INTERRUPTED_MODEL_HOLD_REASON])
+  for (const { reason, reserve_usd, status } of rows) {
+    const held = status === 'kept' ? Number(reserve_usd) : 0
+    const estimate = reason === INTERRUPTED_MODEL_HOLD_REASON ? held : Number(reason.slice(DISCOVERY_MODEL_REASON.length))
+    if (!(estimate > 0 && Number.isFinite(estimate) && held >= 0 && Number.isFinite(held))) throw new SpendRefused('ledger_unavailable')
+    modelUsd += estimate
+    cashHeldUsd += held
+  }
+  return { modelUsd, cashHeldUsd }
+}
 // Work a scan starts that is not the scan's own spend (autopilot's outreach drafting, under its own guards) runs outside
 // the scan's context: the cap neither counts nor refuses it.
 export function outsideScanSpend<T>(fn: () => T): T { return store.exit(fn) }
@@ -308,6 +353,23 @@ export function effectiveCapUsd(ctx: ScanSpendCtx): number | null {
 // further paid request of ANY vendor is made in this attempt, so a stage that swallows the failure cannot pay for a fallback before the
 // scan ends. Process-local; across a restart the reaper/bind rules read the durable 'reserved' row instead.
 const uncertainAttempts = new WeakSet<ScanSpendCtx>() // one entry per attempt: the context is opened once around the whole attempt
+
+// The shutdown hook can run from another Next bundle and cannot await a marker write. Leave the affected attempt's
+// model reservations out of the shutdown sweep until every marker is saved; reserved model rows already block stale reclaim.
+const HAND_BACK_WRITES = Symbol.for('dazl.scan.handBackSpendWrites')
+function handBackWrites(): Map<string, Set<string>> {
+  const g = globalThis as unknown as Record<symbol, Map<string, Set<string>> | undefined>
+  return (g[HAND_BACK_WRITES] ??= new Map())
+}
+const handBackKey = (tenant: string, job: string, attempt: number) => JSON.stringify([tenant, job, attempt])
+export function trackHandBackSpend(job: ScanAttempt): () => void {
+  const key = handBackKey(job.user_id, job.id, job.attempts), writes = new Set<string>(), tracked = handBackWrites()
+  tracked.set(key, writes)
+  return () => { if (tracked.get(key) === writes) tracked.delete(key) }
+}
+export function hasUnsavedSpendMarker(job: ScanAttempt): boolean {
+  return (handBackWrites().get(handBackKey(job.user_id, job.id, job.attempts))?.size ?? 0) > 0
+}
 // A vendor answered a request with a documented rejection (429, 400, ...): counted, never retried, and no further paid request of ANY vendor in this attempt.
 const rejectedAttempts = new WeakMap<ScanSpendCtx, number>()
 const limitedAttempts = new WeakMap<ScanSpendCtx, { retryAt: number | null; calls: number }>()
@@ -330,16 +392,15 @@ export interface SpendHold {
   id: string
   kind: SpendKind
   usd: number
-  // After the call: the vendor-reported cost (moves the reservation to it), or null to keep the full worst case (the
-  // call failed, or reported nothing usable). Once only; never throws (a settle that cannot be saved keeps the worst
-  // case, which only over-counts).
-  settle(actualUsd: number | null): Promise<void>
+  // Move the reservation to the known charge, including zero for a verified subscription answer, or keep the full
+  // hold with null. Once only; a settlement that cannot be saved never releases the reservation.
+  settle(actualUsd: number | null, subscription?: { estimateUsd: number; discovery?: true }): Promise<void>
   // The request may have been billed and its outcome is unknown: the row stays 'reserved' and this attempt makes no further paid request.
   uncertain(): void
-  // #1157: uncertain(), plus a durable mark on a FREE row (awaited). The TinyFish paths use it; see the implementation.
+  // #1157: mark uncertainty durably when shutdown would otherwise release a free hold or keep an abandoned model hold.
   uncertainDurable(): Promise<void>
-  // The vendor refused the request (documented rejection status); call after settle(). The attempt stops paying and the scan ends with its own status
-  // (a BYOK enrichment vendor: only that vendor stops, see VENDOR_SCOPED_REJECTION).
+  // Close dispatch before awaiting settlement so no new call can start during the write. The scan ends with its refusal status;
+  // a BYOK enrichment refusal may instead stop only that vendor (see VENDOR_SCOPED_REJECTION).
   // `limit`: the provider proved this refusal was its rate limit and ran nothing (lib/llm/gateway-busy.ts provenProviderLimit).
   rejected(status: number, limit?: { retryAt: number | null } | null): void
 }
@@ -464,10 +525,14 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
     uncertain() { done = true; uncertainAttempts.add(ctx) },
     async uncertainDurable() {
       done = true; uncertainAttempts.add(ctx)
-      if (usd !== 0) return // a priced row is never a candidate for the free settle: nothing to mark
-      // If the write fails the attempt is still closed in this process (uncertainAttempts): the mark only matters once the process is gone.
-      try { await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId]) }
-      catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
+      // The shutdown sweep also converts unmarked model reservations to kept rows and can then requeue the job.
+      if (usd !== 0 && kind !== 'llm.anthropic') return
+      const writes = kind === 'llm.anthropic' ? handBackWrites().get(handBackKey(ctx.tenantId, ctx.jobId, attempt)) : undefined
+      writes?.add(id)
+      try {
+        const saved = await db.run("UPDATE scan_spend_calls SET reason = 'maybe_billed' WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [id, ctx.tenantId, ctx.jobId])
+        if (saved.changes === 1) writes?.delete(id)
+      } catch (e) { captureError(e, { source: 'worker', where: 'scan-spend-cap:mark-uncertain', tenantId: ctx.tenantId, ref: ctx.jobId }) }
     },
     rejected(status, limit) {
       if (limit) limitedAttempts.set(ctx, { retryAt: Math.max(limit.retryAt ?? 0, limitedAttempts.get(ctx)?.retryAt ?? 0) || null, calls: (limitedAttempts.get(ctx)?.calls ?? 0) + 1 })
@@ -476,12 +541,16 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
       if (vendor && status !== 404) { const m = rejectedVendors.get(ctx) ?? new Map<'apollo' | 'pdl', number>(); if (!m.has(vendor)) m.set(vendor, status); rejectedVendors.set(ctx, m) }
       else if (!rejectedAttempts.has(ctx)) rejectedAttempts.set(ctx, status)
     },
-    async settle(actualUsd) {
+    async settle(actualUsd, subscription) {
       if (done) return
       done = true
       const actual = typeof actualUsd === 'number' && Number.isFinite(actualUsd) && actualUsd >= 0 ? actualUsd : null
+      // Persist the reason for zero and the discovery estimate atomically with the cash movement, not in a best-effort trace.
+      const receipt = kind === 'llm.anthropic' && subscription && (actual === 0 || actual === null)
+        ? (subscription.discovery ? DISCOVERY_MODEL_REASON : SUBSCRIPTION_MODEL_REASON + 'completion:') + subscription.estimateUsd : null
       const write = () => db.tx(function* (t: Tx): TxBody<void> {
-        const persisted = [actual === null ? 'kept' : 'settled', actual, now(), id, ctx.tenantId, ctx.jobId]
+        const settlement = [actual === null ? 'kept' : 'settled', actual, now()]
+        const scope = [id, ctx.tenantId, ctx.jobId]
         // A terminal native hold may become nonblocking to a different scan only after terminal expiry.
         // A delayed response from the old worker cannot settle it after that terminal transition.
         const r = nativeSearch
@@ -489,15 +558,14 @@ export async function reserveScanSpend(kind: SpendKind, cost: () => number, nati
                 reason = CASE WHEN substr(reason,1,12) = 'native_loop:' THEN NULL ELSE reason END
               WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved' AND attempt = ?
                 AND EXISTS (SELECT 1 FROM scan_jobs WHERE id = ? AND user_id = ? AND status = 'running'
-                  AND attempts = ? AND claimed_at IS NOT NULL)`, [...persisted, attempt, ctx.jobId, ctx.tenantId, attempt])
-          : yield* t.run("UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ? WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", persisted)
+                  AND attempts = ? AND claimed_at IS NOT NULL)`, [...settlement, ...scope, attempt, ctx.jobId, ctx.tenantId, attempt])
+          : yield* t.run("UPDATE scan_spend_calls SET status = ?, actual_usd = ?, settled_at = ?, reason = COALESCE(?, reason) WHERE id = ? AND user_id = ? AND scan_job_id = ? AND status = 'reserved'", [...settlement, receipt, ...scope])
         if (nativeSearch && r.changes !== 1) throw new SpendRefused('ownership_lost')
         // Lock order (#846 review R3): the account's pool rows BEFORE the scan_jobs row, as reserve takes them, so a settle
         // and a parallel reservation of the same scan can never wait on each other in a cycle (a Postgres deadlock).
         // scan_spend_calls above is this hold's own row: no other transaction locks it.
         const moved = r.changes === 1 && actual !== null
-        // reported_usd stays the MODEL calls' vendor-reported cost (lib/growth/funnel.ts reads it as model spend): a non-model step moves
-        // reserved_usd, which the caps check, to its settled cost only (#1167)
+        // The growth funnel reads reported_usd as model charges only. Non-model steps move only reserved_usd, which the caps check (#1167).
         if (moved && pooled) yield* settlePoolWindows(t, ctx.tenantId, pooled, actual - usd, isModel(kind) ? actual : 0, at, now())
         if (r.changes === 1) {
           // A REAL reserved->settled/kept transition proves this hold's attempt was alive when its vendor call ended: refresh

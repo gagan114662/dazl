@@ -1,6 +1,6 @@
 // #2257: a subscription search for a request naming several countries stays one search: one plan, one spending limit and one
 // first round of the same size, each market asked in its own locale with an equal share of it, and one wording question, metered
-// like every other, adding each market's own-language searches. Every way that question can fail leaves the search truthful:
+// for the model ceiling, adding each market's own-language searches. Every way that question can fail leaves the search truthful:
 // an unknown charge or a refusal stops it before any web search, its own budget ends it there, and anything else falls back
 // to the planner's searches in each market's locale. Fixtures: the public benchmark request (bench/prompts.json
 // latam-nearshoring-new-plant), the subscription's recorded translation of it (fixtures/market-translation-2257), a plan in the
@@ -116,11 +116,11 @@ bothEngines('#2257: the benchmark request asks one metered wording question and 
   const rows = await scanSpendCalls(db, 'nearshoring', tenant)
   assert.deepEqual(g.kinds().sort(), ['buyer_company_plan', 'buyer_market_wording', 'buyer_venues'])
   assert.equal(rows.length, g.asked.length, 'one ledger row for each question, the wording question included')
-  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd !== null && row.actual_usd > 0))
-  assert.equal(r.usd, rows.reduce((sum, row) => sum + (row.actual_usd ?? 0), 0))
+  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
+  assert.equal(r.usd.toFixed(3), '0.009')
 })
 
-bothEngines('#2257: the search\'s own budget refuses the wording question: no web search and no further question, and the limit is named', async ({ db }) => {
+bothEngines('#2257, #2726: the model ceiling still refuses the wording question after subscription answers settled at zero', async ({ db }) => {
   // The plan's answer uses the budget up, so nothing is left to set aside for the wording question.
   const g = gateway({ plan: nearshoring, wording: recorded, tokens: kind => kind === 'buyer_company_plan' ? costing(0.95) : costing(0.003) })
   const r = await search(g, { query: benchmark.query, offer: benchmark.offer }, { db, job: 'refused' })
@@ -133,7 +133,8 @@ bothEngines('#2257: the search\'s own budget refuses the wording question: no we
   assert.equal(r.markets_unsearched, true)
   const rows = await scanSpendCalls(db, 'refused', tenant)
   assert.deepEqual(rows.filter(row => row.status === 'refused').map(row => [row.reason, row.actual_usd]), [['scan_spend_cap', null]])
-  assert.ok(r.usage.usd <= 1)
+  assert.deepEqual(rows.filter(row => row.status === 'settled').map(row => row.actual_usd), [0, 0])
+  assert.equal(r.usage.usd.toFixed(3), '0.953')
 })
 
 bothEngines('#2257: an unknown charge for the wording answer stops the search before any web search or other question', async ({ db }) => {
@@ -161,7 +162,7 @@ bothEngines('#2257: a gateway without the wording question is not asked it and h
   assert.equal(r.markets_unsearched, undefined)
 })
 
-bothEngines('#2257: a wording answer that breaks its contract is refused whole, still paid for, and every market searched without it', async ({ db }) => {
+bothEngines('#2257: a readable wording answer that breaks its contract is counted against the model ceiling but not used', async ({ db }) => {
   const g = gateway({ plan: nearshoring, wording: { markets: [...recorded.markets].reverse() } })
   const r = await search(g, { query: benchmark.query, offer: benchmark.offer }, { db, job: 'invalid' })
   assert.equal(r.stop, 'end_turn', r.note ?? '')
@@ -170,7 +171,8 @@ bothEngines('#2257: a wording answer that breaks its contract is refused whole, 
   assert.deepEqual(r.markets?.map(m => [m.country, m.wording, m.translated, m.queries]), [['MX', 'invalid', null, 4], ['BR', 'invalid', null, 4]])
   const rows = await scanSpendCalls(db, 'invalid', tenant)
   assert.equal(rows.length, 3)
-  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd! > 0), 'the refused answer is accounted for')
+  assert.ok(rows.every(row => row.status === 'settled' && row.actual_usd === 0))
+  assert.equal(r.usage.usd.toFixed(3), '0.009')
 })
 
 for (const [name, input] of [
