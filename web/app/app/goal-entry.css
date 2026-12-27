@@ -117,8 +117,6 @@
   @keyframes goal-wait { to { transform: rotate(360deg); } }
 }
 .app-shell .goal-entry.welcome { max-width: 760px; }
-.app-shell .goal-entry.welcome .welcome-step { color: var(--goal-muted); font-size: 13px; }
-.app-shell .goal-entry.welcome .welcome-step::before { content: none; }
 .app-shell .goal-entry.welcome .welcome-greeting { color: var(--goal-muted); font-size: 15px; }
 .app-shell .goal-entry.welcome .welcome-actions { margin-top: 12px; }
 .app-shell .goal-entry.welcome .welcome-preview {
@@ -146,7 +144,7 @@
   .app-shell .goal-entry :is(.search-composer, .welcome-input) { padding: 15px 12px 12px 16px; }
   .app-shell .goal-entry .search-composer #app-search-query,
   .app-shell .goal-entry .welcome-input #welcome-site { font-size: 16px; }
-  .app-shell .goal-entry.welcome[data-step="review"] .welcome-top { margin-bottom: 18px; }
+  .app-shell .goal-entry.welcome[data-step="suggested"] .welcome-top { margin-bottom: 18px; }
 }
 @media (forced-colors: active) {
   .app-shell .goal-entry :is(.welcome-input, .search-composer):focus-within {
@@ -197,6 +195,18 @@
 .app-shell .search-pill-actions .btn-primary:enabled:hover { background: var(--ink); }
 .app-shell .search-pill-actions svg { width: 16px; height: 16px; }
 .app-shell .search-pill-actions .search-pill-arrow { transform: rotate(-90deg); }
+.app-shell .welcome-understood {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.app-shell .welcome-understood dt { color: var(--ink-2); font-size: 13px; }
+.app-shell .welcome-understood dd { margin: 2px 0 0; }
 .app-shell .home-search-results { margin-top: 16px; overflow-wrap: anywhere; }
 .app-shell .home-search-wave { display: flex; align-items: center; gap: 3px; height: 18px; margin-block: 4px; color: var(--accent); }
 .app-shell .home-search-wave span { display: block; width: 4px; height: 40%; border-radius: 2px; background: currentColor; }

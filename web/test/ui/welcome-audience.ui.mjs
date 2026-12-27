@@ -94,7 +94,7 @@ try {
         assert.equal(posts.length,1,'manual setup must not dispatch a second inference, write or search')
         continue
       }
-      assert.match(await next.innerText(), /find.*leads/i, 'no mandatory targeting questions after inference')
+      assert.equal((await next.innerText()).trim(), 'Start search', 'a suggestion is followed by one explicit start action')
       const preview = await page.getByTestId('welcome').innerText()
       for (const group of profile.who) assert.ok(preview.includes(group))
       if (width === 360) assert.equal(preview.split(value).length, 2, 'the introduction is shown once when the summary repeats it')
