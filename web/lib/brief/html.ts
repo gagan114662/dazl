@@ -1,4 +1,4 @@
-import { BRIEF_SECTIONS, checkableSource, type AccountBrief } from './account-brief.ts'
+import { BRIEF_SECTIONS, briefEventDateText, checkableSource, type AccountBrief } from './account-brief.ts'
 import { xmlText as escapeText } from './docx.ts'
 
 export function briefHtml(brief: AccountBrief, leadId: string): string {
@@ -14,7 +14,8 @@ export function briefHtml(brief: AccountBrief, leadId: string): string {
     const empty = key === 'why' && brief.leftOutUnconfirmed
       ? 'Check the source on the lead before using its signal or quote.'
       : 'No sourced facts are saved in this section.'
-    return `<section><h2>${title}</h2>${rows.length ? `<ul>${rows.join('')}</ul>` : `<p>${empty}</p>`}</section>`
+    const dateStatus = key === 'why' ? `<p>${escapeText(briefEventDateText(brief.eventDate))}</p>` : ''
+    return `<section><h2>${title}</h2>${dateStatus}${rows.length ? `<ul>${rows.join('')}</ul>` : `<p>${empty}</p>`}</section>`
   })
   const leftOut = brief.leftOutNoSource
     ? `<p>Statements with no checkable source were left out (${brief.leftOutNoSource}).</p>` : ''

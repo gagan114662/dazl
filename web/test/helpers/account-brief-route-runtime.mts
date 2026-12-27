@@ -74,7 +74,7 @@ test('a saved lead\'s Word brief and CSV state each fact with its page, and none
 })
 
 test('#2347: the printable brief matches Word and keeps its workspace access rules', async () => {
-  const { saved } = store()
+  const { db, saved } = store()
   const print = await get(saved, '?format=print')
   assert.equal(print.status, 200)
   assert.match(print.headers.get('content-type') ?? '', /text\/html/)
@@ -90,6 +90,19 @@ test('#2347: the printable brief matches Word and keeps its workspace access rul
   assert.equal(sources.length, 5)
   for (const fact of [SIGNAL, 'Named on the source page: Dana Ruiz, Founder &amp; CEO', '2026-03-25']) {
     assert.ok(markup.includes(fact) && document.includes(fact), fact)
+  }
+  const verified = 'Event date: 2026-03-25, as the source page shows it.'
+  assert.ok(markup.includes(verified) && document.includes(verified))
+  db.prepare('UPDATE leads SET event_date = NULL, event_date_proof = NULL WHERE id = ?').run(saved)
+  const undatedPrint = await get(saved, '?format=print')
+  const undatedWord = await get(saved)
+  assert.equal(undatedPrint.status, 200)
+  assert.equal(undatedWord.status, 200)
+  const undatedDocument = unzip(Buffer.from(await undatedWord.arrayBuffer())).get('word/document.xml')!.toString('utf8')
+  for (const format of [await undatedPrint.text(), undatedDocument]) {
+    assert.match(format, /Event date: not confirmed on the source page\./)
+    assert.ok(format.includes(SIGNAL))
+    assert.doesNotMatch(format, /2026-03-25/)
   }
   for (const note of INTERNAL) assert.equal(markup.includes(note), false, note)
   setUser({ id: 'B', business_name: 'Other fixture' })
