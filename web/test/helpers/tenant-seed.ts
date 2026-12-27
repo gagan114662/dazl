@@ -60,29 +60,34 @@ export async function seedTenant(db: Db, tenant: string, tag: string): Promise<S
   const cons = await db.all<{ t: string; name: string; ty: string; def: string }>(`SELECT conrelid::regclass::text AS t, conname AS name, contype AS ty, pg_get_constraintdef(oid) AS def
     FROM pg_constraint WHERE connamespace = current_schema()::regnamespace AND contype IN ('c', 'f')`)
   const checks = new Map(cons.filter(c => c.ty === 'c').map(c => [c.name, c.def]))
-  // FOREIGN KEY (col) REFERENCES parent(id)
-  const fks = new Map<string, Map<string, string>>()
+  const fks = new Map<string, Map<string, { table: string; column: string }>>()
   for (const c of cons.filter(c => c.ty === 'f')) {
-    const m = /FOREIGN KEY \((\w+)\) REFERENCES (\w+)\(/.exec(c.def)
-    if (m) fks.set(c.t, (fks.get(c.t) ?? new Map()).set(m[1], m[2]))
+    const m = /FOREIGN KEY \(([\w, ]+)\) REFERENCES (\w+)\(([\w, ]+)\)/.exec(c.def)
+    if (!m) continue
+    const fk = fks.get(c.t) ?? new Map()
+    const target = m[3].split(',').map(col => col.trim())
+    m[1].split(',').forEach((col, i) => fk.set(col.trim(), { table: m[2], column: target[i] }))
+    fks.set(c.t, fk)
   }
-  const parents = (t: string) => { const nd = NOT_DIRECT[t]; return [...(nd && 'via' in nd ? [nd.via[1]] : []), ...(fks.get(t)?.values() ?? [])].filter(p => p !== t && tables.has(p)) }
+  const parents = (t: string) => { const nd = NOT_DIRECT[t]; return [...(nd && 'via' in nd ? [nd.via[1]] : []), ...[...(fks.get(t)?.values() ?? [])].map(f => f.table)].filter(p => p !== t && tables.has(p)) }
   const depth = (t: string, seen = new Set<string>()): number => seen.has(t) ? 0 : Math.max(0, ...parents(t).map(p => 1 + depth(p, new Set([...seen, t]))))
   const ids: Record<string, string[]> = {}, failed: Record<string, string> = {}, texts = new Set<string>()
+  const seeded: Record<string, Record<string, unknown> | undefined> = {}
   for (const t of [...tables.keys()].sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))) {
     const nd = NOT_DIRECT[t]
     const refs = new Map(fks.get(t) ?? [])
-    if (nd && 'via' in nd) refs.set(nd.via[0], nd.via[1])
+    if (nd && 'via' in nd) refs.set(nd.via[0], { table: nd.via[1], column: 'id' })
     const id = `${tag}${randomBytes(6).toString('hex')}`
     const values: Record<string, unknown> = {}
     let missing = ''
     for (const c of tables.get(t)!) {
-      if (TENANT_COLUMNS.includes(c.column)) values[c.column] = tenant
+      if (TENANT_COLUMNS.includes(c.column) || (t === 'memberships' && c.column === 'member_id')) values[c.column] = tenant
       else if (PRESET[t]?.[c.column] !== undefined) values[c.column] = PRESET[t][c.column]
       else if (refs.has(c.column)) {
-        const parentId = ids[refs.get(c.column)!]?.[0]
-        if (parentId !== undefined) values[c.column] = parentId
-        else if (!c.nullable) missing = `no ${refs.get(c.column)} row for ${c.column}`
+        const ref = refs.get(c.column)!
+        const value = seeded[ref.table]?.[ref.column]
+        if (value !== undefined) values[c.column] = value
+        else if (!c.nullable) missing = `no ${ref.table} row for ${c.column}`
       } else if (c.column === 'id' && isText(c.type)) values[c.column] = id
       else if (c.column === 'id' && c.hasDefault) continue
       else if (isText(c.type)) values[c.column] = marker(tag, t)
@@ -93,7 +98,8 @@ export async function seedTenant(db: Db, tenant: string, tag: string): Promise<S
     for (let attempt = 0; ; attempt++) {
       const cols = Object.keys(values)
       try {
-        const row = await db.get<{ id?: unknown }>(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`, cols.map(c => values[c]) as Param[])
+        const row = await db.get(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')}) RETURNING *`, cols.map(c => values[c]) as Param[])
+        seeded[t] = row
         ids[t] = [String(row?.id ?? values.id ?? '')].filter(Boolean)
         for (const v of Object.values(values)) if (typeof v === 'string' && v !== tenant) texts.add(v)
         break
