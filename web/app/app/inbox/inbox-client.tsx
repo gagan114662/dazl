@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import GmailGate from '../gmail-gate'
 import ConversionPanel from './conversion-panel'
 import { count, nullableText, readError, record, requestJson, string } from '../request-state'
+import type { InboxClaim } from '@/lib/outreach/inbox-claim'
 
 // One row per thread (its deciding reply), paginated and filtered on the server (lib/outreach/inbox.ts).
 interface Row { gmail_id: string; thread_id: string; from_email: string; excerpt: string; classification: string; received_at: number; replies: number; company: string | null; lead_name: string | null; followups_sent: number | null; stopped: string | null; unread: boolean; needs_owner: boolean }
@@ -32,8 +33,12 @@ function isPage(v: unknown): v is Info {
     Array.isArray(v.threads) && v.threads.every(isRow) && record(v.counts) && count(v.counts.threads) &&
     count(v.counts.needs_owner) && count(v.counts.unread) && count(v.counts.unread_needs_owner)
 }
-function isDetail(v: unknown): v is { messages: ThreadMsg[] } {
-  return record(v) && Array.isArray(v.messages) && v.messages.every((m: unknown) => record(m) &&
+function isClaim(v: unknown): v is InboxClaim | null {
+  return v === null || (record(v) && nullableText(v.name) && typeof v.mine === 'boolean')
+}
+function isDetail(v: unknown): v is { messages: ThreadMsg[]; claim?: InboxClaim | null; can_claim?: boolean } {
+  return record(v) && (v.claim === undefined || isClaim(v.claim)) && (v.can_claim === undefined || typeof v.can_claim === 'boolean') &&
+    Array.isArray(v.messages) && v.messages.every((m: unknown) => record(m) &&
     (m.dir === 'in' ? m.kind === 'reply' : m.dir === 'out' && (m.kind === 'original' || m.kind === 'followup')) &&
     nullableText(m.subject) && string(m.body) && count(m.at) && nullableText(m.classification) &&
     (m.receipt === undefined || (string(m.receipt) && /^[a-f0-9]{64}$/.test(m.receipt))))
@@ -95,6 +100,10 @@ function InterestedNote({ link }: { link: string | null }) {
 // filters or leaving Inbox cancels both. Reopening always reads a fresh detail rather than a cached excerpt.
 function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: boolean; onRead: (id: string) => void }) {
   const [messages, setMessages] = useState<ThreadMsg[] | null>(null)
+  const [claim, setClaim] = useState<InboxClaim | null>(null)
+  const [canClaim, setCanClaim] = useState(false)
+  const [claimBusy, setClaimBusy] = useState(false)
+  const [claimError, setClaimError] = useState('')
   const [failure, setFailure] = useState('')
   const [notice, setNotice] = useState<'failed' | 'changed' | 'viewer' | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -105,7 +114,10 @@ function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: 
     const c = new AbortController()
     void requestJson(`/api/outreach/inbox?thread_id=${encodeURIComponent(threadId)}`, isDetail, { signal: c.signal })
       .then(detail => {
-        if (!c.signal.aborted) setMessages(detail.messages)
+        if (c.signal.aborted) return
+        setMessages(detail.messages)
+        setClaim(detail.claim ?? null)
+        setCanClaim(detail.can_claim === true)
       })
       .catch(e => {
         if (!c.signal.aborted) setFailure(readError('this thread', e))
@@ -165,8 +177,32 @@ function ThreadDetail({ threadId, unread, onRead }: { threadId: string; unread: 
     return () => { c.abort(); observer.disconnect(); document.removeEventListener('visibilitychange', check) }
   }, [messages, unread, threadId, onRead])
 
+  async function updateClaim(action: 'claim' | 'release') {
+    setClaimBusy(true)
+    setClaimError('')
+    try {
+      const response = await fetch('/api/outreach/inbox', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ thread_id: threadId, action }) })
+      if (!response.ok && response.status !== 409) throw new Error('unconfirmed')
+      const result: unknown = await response.json()
+      if (!record(result) || !isClaim(result.claim)) throw new Error('unconfirmed')
+      setClaim(result.claim)
+      if (response.status === 409) setClaimError('Someone else is answering this conversation.')
+    } catch {
+      setClaimError('Could not confirm the change. Try again or reopen the conversation.')
+    } finally { setClaimBusy(false) }
+  }
+
   return (
     <div ref={pane} className="mb-3 border-l-2 border-[var(--line)] pl-3 space-y-4">
+      {messages && (claim || canClaim) && <div className="flex flex-wrap items-center gap-x-3 text-sm">
+        <p role="status" className={claim ? undefined : 'sr-only'}>{claim ? (claim.mine ? 'You’re answering this' : `${claim.name ?? 'A workspace member'} is answering this`) : ''}</p>
+        {canClaim && (!claim || claim.mine) && <button type="button" className="underline underline-offset-2 min-h-11"
+          disabled={claimBusy} onClick={() => void updateClaim(claim ? 'release' : 'claim')}>
+          {claim ? 'Release conversation' : "I'm answering this"}
+        </button>}
+      </div>}
+      {claimError && <p role="alert" className="text-sm">{claimError}</p>}
       {failure
         ? <p className="text-xs" role="alert" data-testid="thread-error">{failure} <button className="underline" onClick={retry}>Try again</button></p>
         : !messages ? <p className="text-xs text-[#6b6b6b]" data-testid="thread-loading">Loading...</p>

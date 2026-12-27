@@ -5,8 +5,10 @@ import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 import { sqliteDb } from '../../lib/db/client.ts'
+import { migrateAuth } from '../../lib/db/sqlite-store.ts'
 import { migrateScan, createJob } from '../../lib/scan/store.ts'
 import { migrateOutreach } from '../../lib/outreach/store.ts'
+import { migrateInboxClaims } from '../../lib/outreach/inbox-claim.ts'
 import { migrateReopen } from '../../lib/outreach/reopen.ts'
 import { migrateReplies } from '../../lib/outreach/replies.ts'
 import { migrateMonitors, createMonitor } from '../../lib/monitors.ts'
@@ -66,7 +68,7 @@ const BMARKS = [MB.sig, MB.thread, MB.co, MB.biz, MB.q, MB.mon, MB.mem, MB.subj,
 
 async function build() {
   const db = new Database(':memory:')
-  for (const m of [migrateScan, migrateSourceReview, migrateWatch, migrateKeys, migratePlans, migrateConnectors, migrateAdvanced, migrateBilling, migrateOutreach, migrateAutopilot, migrateLedger, migrateReplies, migrateThreadReplies, migrateSequences, migrateTrial, migrateCompetitors, migrateEvents, migrateWarm, migrateSeo, migrateMonitors, migrateCsv, migrateCommenterImport, migrateMemory, migrateReopen, migrateFeedback, migrateRunReport]) m(db)
+  for (const m of [migrateAuth, migrateScan, migrateSourceReview, migrateWatch, migrateKeys, migratePlans, migrateConnectors, migrateAdvanced, migrateBilling, migrateOutreach, migrateInboxClaims, migrateAutopilot, migrateLedger, migrateReplies, migrateThreadReplies, migrateSequences, migrateTrial, migrateCompetitors, migrateEvents, migrateWarm, migrateSeo, migrateMonitors, migrateCsv, migrateCommenterImport, migrateMemory, migrateReopen, migrateFeedback, migrateRunReport]) m(db)
   setScanDb(db)
   const master = randomBytes(32)
   const now = Math.floor(Date.now() / 1000)
@@ -99,10 +101,10 @@ async function build() {
   return { db, a, b }
 }
 
-test('tenant read route inventory: A and B each get their own content, never the other tenant\'s; A ids look nonexistent to B; GETs do not mutate; unauth is 401 for every route', async () => {
+test('tenant read route inventory: A and B each get their own content, never the other tenant\'s; A ids look nonexistent to B; GETs only write export audit events; unauth is 401 for every route', async () => {
   const { db, a, b } = await build()
-  // rate_limits and app_leases are global platform tables (no tenant data); rateLimit() writes there through getDb().
-  const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('rate_limits', 'app_leases') ORDER BY name").all() as { name: string }[]).map(r => r.name)
+  // rateLimit() writes global platform state; successful lead exports write the audit rows checked separately below.
+  const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('rate_limits', 'app_leases', 'audit_events') ORDER BY name").all() as { name: string }[]).map(r => r.name)
   const snap = () => JSON.stringify(tables.map(t => [t, db.prepare(`SELECT * FROM "${t}" ORDER BY rowid`).all()]))
   const before = snap()
   const text = async (r: Response) => r.text()
@@ -175,7 +177,11 @@ test('tenant read route inventory: A and B each get their own content, never the
   assert.deepEqual(await foreignLatest.json(), { error: 'not_found' })
   assert.deepEqual(await missingLatest.json(), { error: 'not_found' })
 
-  assert.equal(snap(), before, 'GET cohort left every table byte-unchanged')
+  assert.equal(snap(), before, 'GET cohort left application data byte-unchanged')
+  assert.deepEqual(db.prepare('SELECT tenant_id, actor_id, action, resource_id FROM audit_events ORDER BY seq').all(), [
+    { tenant_id: A.id, actor_id: A.id, action: 'export.leads', resource_id: a.job },
+    { tenant_id: B.id, actor_id: B.id, action: 'export.leads', resource_id: b.job },
+  ])
   // Unauthenticated: every route, enumerated.
   setUser(null)
   for (const r of routes) assert.equal((await r.call('A')).status, 401, `${r.name}: unauthenticated`)

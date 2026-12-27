@@ -58,18 +58,23 @@ export function seedTenantSqlite(db: Database.Database, tenant: string, tag: str
   const refsOf = (t: string) => [...(via(t) ? [via(t)![1]] : []), ...(db.prepare(`PRAGMA foreign_key_list("${t}")`).all() as { table: string }[]).map(f => f.table)].filter(r => r !== t && tables.has(r))
   const depth = (t: string, seen = new Set<string>()): number => seen.has(t) ? 0 : Math.max(0, ...refsOf(t).map(r => 1 + depth(r, new Set([...seen, t]))))
   const ids: Record<string, string> = {}, failed: Record<string, string> = {}
+  const seeded: Record<string, Record<string, unknown>> = {}
   for (const t of [...tables.keys()].sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))) {
     const v = via(t)
-    // foreign keys point at this tenant's own row in the referenced table
-    const fks = new Map((db.prepare(`PRAGMA foreign_key_list("${t}")`).all() as { from: string; table: string }[]).map(f => [f.from, f.table]))
+    const fks = new Map((db.prepare(`PRAGMA foreign_key_list("${t}")`).all() as { from: string; table: string; to: string | null }[]).map(f => [f.from, f]))
     const values: Record<string, unknown> = {}
     const id = `${tag}${randomBytes(6).toString('hex')}`
     let missing = ''
     for (const c of tables.get(t)!) {
-      if (TENANT_COLUMNS.includes(c.name)) values[c.name] = tenant
+      if (TENANT_COLUMNS.includes(c.name) || (t === 'memberships' && c.name === 'member_id')) values[c.name] = tenant
       else if (PRESET[t]?.[c.name] !== undefined) values[c.name] = PRESET[t][c.name]
       else if (v && c.name === v[0]) { if (ids[v[1]]) values[c.name] = ids[v[1]]; else missing = `no ${v[1]} row` }
-      else if (fks.has(c.name)) { const ref = fks.get(c.name)!; if (ids[ref]) values[c.name] = ids[ref]; else if (c.notnull) missing = `no ${ref} row for ${c.name}` }
+      else if (fks.has(c.name)) {
+        const ref = fks.get(c.name)!
+        const value = seeded[ref.table]?.[ref.to ?? 'id']
+        if (value !== undefined) values[c.name] = value
+        else if (c.notnull) missing = `no ${ref.table} row for ${c.name}`
+      }
       else if (c.name === 'id' && /INT/i.test(c.type) && c.pk) continue
       else if (c.name === 'id') values[c.name] = id
       else if (/INT|REAL|NUM/i.test(c.type)) { if (c.notnull && c.dflt_value === null) values[c.name] = 1 }
@@ -82,6 +87,7 @@ export function seedTenantSqlite(db: Database.Database, tenant: string, tag: str
       try {
         const r = db.prepare(`INSERT INTO "${t}" (${cols.map(c => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map(c => values[c] as never))
         ids[t] = String(values.id ?? r.lastInsertRowid)
+        seeded[t] = { ...values, id: ids[t] }
         break
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)

@@ -32,7 +32,7 @@ test('fresh database: the migrations create every app table; a second run applie
   const first = await runPgMigrations(db.pool)
   assert.deepEqual(first.applied, loadMigrations().map(m => m.version))
   const tables = (await db.all<{ t: string }>("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = current_schema() AND table_name <> 'dazl_schema_migrations' ORDER BY 1")).map(r => r.t)
-  assert.equal(SQLITE_TABLES.length, 143 + 1) // #2341 adds one workspace_goals table to the #2349 catalog.
+  assert.equal(SQLITE_TABLES.length, 145)
   assert.ok(tables.includes('workspace_goals'), '#2341 adds workspace goals to a freshly migrated database')
   assert.ok(SQLITE_TABLES.includes('scan_native_search_calls'))
   assert.ok(tables.includes('apollo_credit_total'))

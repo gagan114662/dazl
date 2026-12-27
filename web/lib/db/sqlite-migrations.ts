@@ -15,6 +15,7 @@ import { migrateCsv } from '../scan/csv-import.ts'
 import { migrateCommenterImport } from '../scan/commenter-import.ts'
 import { migrateTrial } from '../scan/trial.ts'
 import { migrateOutreach } from '../outreach/store.ts'
+import { migrateInboxClaims } from '../outreach/inbox-claim.ts'
 import { migrateSequences } from '../outreach/sequences.ts'
 import { migrateReplies } from '../outreach/replies.ts'
 import { migrateBounceLedger } from '../outreach/bounce-ledger.ts'
@@ -71,7 +72,7 @@ export function migrateAllSqlite(db: Database.Database): void {
   migratePlatform(db)
   const migrates = [
     migrateScan, migrateCompanyDeals, migrateCompanyRenewals, migrateWorkspaceGoals, migrateSourceRuns, migrateCsv, migrateCommenterImport, migrateTrial,
-    migrateOutreach, migrateSequences, migrateReplies, migrateBounceLedger, migrateBounceScan, migrateLedger, migrateReopen,
+    migrateOutreach, migrateInboxClaims, migrateSequences, migrateReplies, migrateBounceLedger, migrateBounceScan, migrateLedger, migrateReopen,
     migrateAutopilot, migrateCalcom, migrateIndexing, migrateBriefs, migrateSeo,
     migrateNewsjacks, migrateMonitors, migratePlans, migrateMemory, migrateFeedback, migrateKeys,
     migrateWatch, migrateWarm, migrateConnectors, migrateBilling, migrateOauth,
