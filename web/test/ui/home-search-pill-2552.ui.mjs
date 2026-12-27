@@ -65,6 +65,16 @@ try {
   await setup.waitFor()
   assert.equal(await setup.getAttribute('href'), '/app/welcome')
   assert.ok(await page.getByTestId('app-search-start').getByRole('button', { name: 'Start search' }).isDisabled())
+  let profileReads = 0
+  let finishRetry
+  const retryGate = new Promise(resolve => { finishRetry = resolve })
+  const profileRead = async route => {
+    if (route.request().method() !== 'GET' || new URL(route.request().frame().url()).pathname !== '/app/welcome') return route.continue()
+    if (++profileReads === 1) return route.fulfill({ status: 503, json: { error: 'unavailable' } })
+    await retryGate
+    return route.continue()
+  }
+  await page.route('**/api/settings/profile', profileRead)
   await visit('/app')
   await page.waitForURL('**/app/welcome')
   const form = page.locator('#welcome-form')
@@ -85,6 +95,24 @@ try {
   assert.equal(await form.getByRole('heading').innerText(), 'Who do you want to reach?')
   assert.equal(await page.getByText(/Step [12] of 2/).count(), 0)
   assert.deepEqual(actions, [], 'typing, Enter and editing do not infer, save or start')
+  const retryWorkspace = form.getByRole('button', { name: 'Retry workspace check' })
+  await retryWorkspace.waitFor()
+  assert.ok(await start.isDisabled())
+  await capture('welcome-workspace-unconfirmed-390')
+  const requestedRetry = page.waitForRequest(req => req.url() === server.base + '/api/settings/profile' && req.method() === 'GET')
+  try {
+    await retryWorkspace.click()
+    await requestedRetry
+    assert.ok(await start.isDisabled())
+    assert.equal(await field.inputValue(), `${offer}; find ${query}`)
+    await field.press('Control+Enter')
+    assert.deepEqual(actions, [], 'waiting for the workspace retry cannot infer, save or start')
+  } finally { finishRetry() }
+  await page.waitForFunction(() => !document.querySelector('[data-testid="welcome-next"]')?.disabled)
+  await page.unroute('**/api/settings/profile', profileRead)
+  assert.equal(profileReads, 2)
+  assert.equal(await field.inputValue(), `${offer}; find ${query}`)
+  assert.deepEqual(actions, [], 'workspace confirmation alone does not start a search')
   await capture('welcome-one-box-390')
   await page.setViewportSize({ width: 1280, height: 844 })
   await capture('welcome-one-box-1280')

@@ -18,8 +18,8 @@ import { typedFirstSearch } from './typed-first-search'
 
 type Step = 'site' | 'reading' | 'suggested' | 'starting' | 'unconfirmed'
 function go(to: string) { window.location.assign(to) }
-async function readProfile() {
-  const response = await fetch('/api/settings/profile', { cache: 'no-store', signal: AbortSignal.timeout(10000) })
+async function readProfile(signal: AbortSignal) {
+  const response = await fetch('/api/settings/profile', { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) })
   return response.ok ? response.json() : null
 }
 
@@ -34,6 +34,7 @@ export default function WelcomeClient() {
   const [savedWebsite, setSavedWebsite] = useState('')
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [workspaceReading, setWorkspaceReading] = useState(true)
+  const [workspaceAttempt, setWorkspaceAttempt] = useState(0)
   const [suggestionWorkspace, setSuggestionWorkspace] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [keep, setKeep] = useState({ signals: false, exclude: false })
@@ -53,11 +54,14 @@ export default function WelcomeClient() {
   useEffect(() => { void fetch('/api/usage').then(r => r.ok ? r.json() : null).then(j => { if (j) { setBilling(j.billing_available === true); setInterest(planInterestState(j)) } }).catch(() => {}) }, [])
 
   useEffect(() => {
-    void readProfile().then(profile => {
+    const controller = new AbortController()
+    void readProfile(controller.signal).then(profile => {
+      if (controller.signal.aborted) return
       if (typeof profile?.website === 'string') setSavedWebsite(profile.website)
       if (typeof profile?.workspace_id === 'string' && profile.workspace_id) setWorkspace(profile.workspace_id)
-    }).catch(() => {}).finally(() => setWorkspaceReading(false))
-  }, [])
+    }).catch(() => {}).finally(() => { if (!controller.signal.aborted) setWorkspaceReading(false) })
+    return () => controller.abort()
+  }, [workspaceAttempt])
   useEffect(() => { void fetch('/api/auth/email').then(r => r.ok ? r.json() : null).then(j => setName(firstName(j?.name))).catch(() => {}) }, [])
   useEffect(() => {
     if (step !== 'reading' && step !== 'starting') return
@@ -92,8 +96,7 @@ export default function WelcomeClient() {
     if ('error' in seller) { setError(seller.error); return }
     if (entered && 'error' in entered) { setError(entered.error); return }
     if (understood) {
-      if (workspaceReading) return
-      if (!workspace) { setError('Could not confirm your workspace. Reload before starting a search.'); return }
+      if (workspaceReading || !workspace) return
       return finish(understood.read, understood.query, workspace, true)
     }
     active.current = true
@@ -188,7 +191,7 @@ export default function WelcomeClient() {
   const nextLabel = manual ? 'Set up manually' : step === 'site' && !entered && !('error' in seller) ? 'Get suggestion' : 'Start search'
   const nextAction = showAction && (
     <button className="btn-primary goal-submit" type={manual ? 'button' : 'submit'}
-      disabled={step === 'site' && !!understood && workspaceReading}
+      disabled={step === 'site' && !!understood && !workspace}
       aria-keyshortcuts={!manual && step === 'site' ? 'Control+Enter Meta+Enter' : undefined}
       onClick={manual ? skip : undefined} data-testid="welcome-next">
       {nextLabel}
@@ -212,6 +215,12 @@ export default function WelcomeClient() {
               <div><dt>What you sell</dt><dd>{understood.read.sells}</dd></div>
               <div><dt>Who to find</dt><dd data-testid="welcome-audience">{understood.query}</dd></div>
             </dl>}
+            {understood && !workspace && <p className="welcome-workspace" role="status">
+              {workspaceReading ? 'Confirming your workspace…' : <>Could not confirm your workspace. <button type="button" className="underline underline-offset-2" onClick={() => {
+                document.getElementById('welcome-site')?.focus()
+                setWorkspaceReading(true); setWorkspaceAttempt(n => n + 1)
+              }}>Retry workspace check</button></>}
+            </p>}
             {nextAction}
           </SearchPill>
           <p id="welcome-count" className="text-sm mt-2" data-testid="welcome-count">{length !== null && `${length} / ${INTRODUCTION_MAX}${length > INTRODUCTION_MAX ? ` (${length - INTRODUCTION_MAX} too many)` : ''}`}</p>

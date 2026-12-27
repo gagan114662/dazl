@@ -207,6 +207,7 @@
 }
 .app-shell .welcome-understood dt { color: var(--ink-2); font-size: 13px; }
 .app-shell .welcome-understood dd { margin: 2px 0 0; }
+.app-shell .welcome-workspace { flex: 1 1 100%; padding-inline: 4px; font-size: 14px; }
 .app-shell .home-search-results { margin-top: 16px; overflow-wrap: anywhere; }
 .app-shell .home-search-wave { display: flex; align-items: center; gap: 3px; height: 18px; margin-block: 4px; color: var(--accent); }
 .app-shell .home-search-wave span { display: block; width: 4px; height: 40%; border-radius: 2px; background: currentColor; }

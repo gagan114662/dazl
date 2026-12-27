@@ -23,8 +23,10 @@ function focusField(field: 'offer' | 'query') { if (field === 'offer') open('/ap
 function open(to: string) { window.location.assign(to) }
 function showJob(next: string | null) {
   const url = new URL(location.href)
-  if (next) url.searchParams.set('job_id', next)
-  else url.searchParams.delete('job_id')
+  if (next) {
+    url.searchParams.set('job_id', next)
+    if (url.hash === '#new-search') url.hash = ''
+  } else url.searchParams.delete('job_id')
   window.history.replaceState(null, '', url)
 }
 // A person who pressed "Skip for now" on the setup is not sent back to it during this visit.
