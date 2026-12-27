@@ -74,6 +74,10 @@ export async function seedTenant(db: Db, tenant: string, tag: string): Promise<S
   const ids: Record<string, string[]> = {}, failed: Record<string, string> = {}, texts = new Set<string>()
   const seeded: Record<string, Record<string, unknown> | undefined> = {}
   for (const t of [...tables.keys()].sort((a, b) => depth(a) - depth(b) || a.localeCompare(b))) {
+    if (t === 'memberships') {
+      const existing = await db.get('SELECT * FROM memberships WHERE tenant_id = ? AND member_id = ?', [tenant, tenant])
+      if (existing) { seeded[t] = existing; ids[t] = []; continue }
+    }
     const nd = NOT_DIRECT[t]
     const refs = new Map(fks.get(t) ?? [])
     if (nd && 'via' in nd) refs.set(nd.via[0], { table: nd.via[1], column: 'id' })
