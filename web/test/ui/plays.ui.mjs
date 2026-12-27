@@ -171,7 +171,18 @@ async function previewChecks() {
     const saved = (await sent).postDataJSON()
     assert.equal(saved.query, WATCHES[0].query)
     assert.equal(saved.next_run_at, T + 3600 + 604800 + 120)
-    console.log('PASS #2345: watch and monitor resume, save from Leads, and cancelling each writes nothing')
+    const writesBeforeStall = writes.length
+    await page.route('**/api/watch', async route => {
+      if (route.request().method() !== 'GET') await route.fallback()
+      // Leave the reads pending until the browser cancels them.
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByText('Profile used:', { exact: false }).click()
+    await save.click()
+    await page.getByText('Could not check the next run or search allowance. Try again.').waitFor({ timeout: 15_000 })
+    assert.ok(await save.isEnabled())
+    assert.equal(writes.length, writesBeforeStall)
+    console.log('PASS #2345: watch and monitor resume, save from Leads, cancellation, and recovery after a stalled watch read')
   } finally { await ctx.close() }
 }
 
