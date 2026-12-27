@@ -484,7 +484,7 @@ export function claimPush(db: Database.Database, tenantId: string, destination: 
     ON CONFLICT (tenant_id, destination, lead_id) DO UPDATE SET status = 'pending', external_id = NULL, created_id = NULL, attempt_id = excluded.attempt_id, claimed_at = excluded.claimed_at, updated_at = excluded.updated_at, account_id = excluded.account_id, evidence_state = NULL, reason = NULL
     WHERE crm_push_claims.status IN ('failed', 'resolved_not_created') AND crm_push_claims.external_id IS NULL`).run(tenantId, destination, leadId, attemptId, now, now, accountId)
   if (r.changes === 1) return { attemptId }
-  const c = db.prepare('SELECT status, external_id, created_id, claimed_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as ConfirmableClaim
+  const c = db.prepare(`SELECT status, external_id, created_id, claimed_at, account_id, ${CONFIRMED_CONTACT} AS contact_confirmed FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?`).get(tenantId, destination, leadId) as ConfirmableClaim
   if (c.account_id && c.account_id !== accountId) return { blocked: 'account_changed' }
   if (claimIsDone(c, now)) return { blocked: accountId && legacyRecord(c) ? 'confirm_link' : 'done', externalId: c.external_id }
   return { blocked: c.status === 'pending' && c.claimed_at > now - STALE_CLAIM_SECONDS ? 'in_progress' : 'unknown' }
@@ -510,15 +510,17 @@ export function checkpointCrmWrite(db: Database.Database, tenantId: string, dest
     .run(accountId, id, change.created ? id : null, state, change.created ? 'created' : null, change.created || change.evidencePending ? EVIDENCE_WARNING : null, tenantId, destination, leadId, attemptId, accountId).changes === 1
 }
 
-type ConfirmableClaim = { status: string; external_id: string | null; created_id: string | null; claimed_at: number; account_id: string | null; evidence_state: string | null }
-const contactConfirmed = (c: { external_id: string | null; evidence_state: string | null }) => !!c.external_id && !!c.evidence_state
-const claimIsStale = (c: { status: string; claimed_at: number }, now: number) => c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS
-const claimIsDone = (c: ConfirmableClaim, now: number) => c.status === 'ok' || c.status === 'resolved_created' || (claimIsStale(c, now) && contactConfirmed(c))
+// Legacy claims can hold an owned record before any account or note checkpoint exists.
+const CONFIRMED_CONTACT = '(external_id IS NOT NULL AND (COALESCE(external_id = created_id, FALSE) OR evidence_state IS NOT NULL))'
+type ClaimStatus = { status: string; claimed_at: number; contact_confirmed: 0 | 1 }
+type ConfirmableClaim = ClaimStatus & { external_id: string | null; created_id: string | null; account_id: string | null }
+const claimIsStale = (c: ClaimStatus, now: number) => c.status === 'pending' && c.claimed_at <= now - STALE_CLAIM_SECONDS
+const claimIsDone = (c: ClaimStatus, now: number) => c.status === 'ok' || c.status === 'resolved_created' || (claimIsStale(c, now) && c.contact_confirmed === 1)
 const legacyRecord = (c: ConfirmableClaim) => !c.account_id && c.external_id === c.created_id ? c.external_id : null
 
 // A stale contact create is unknown, but a stale note write still has its confirmed contact ID.
 export function reclaimPush(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS(), accountId: string | null = null, confirmedLegacyId?: string): { attemptId: string; prior: 'done' | 'unknown'; priorStatus: 'ok' | 'resolved_created' | 'uncertain'; externalId: string | null; created: boolean; ageSeconds: number; legacy?: boolean; evidencePending?: boolean } | null {
-  const c = db.prepare('SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at, account_id, evidence_state FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?').get(tenantId, destination, leadId) as (ConfirmableClaim & { attempt_id: string; updated_at: number }) | undefined
+  const c = db.prepare(`SELECT status, external_id, created_id, attempt_id, claimed_at, updated_at, account_id, evidence_state, ${CONFIRMED_CONTACT} AS contact_confirmed FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?`).get(tenantId, destination, leadId) as (ConfirmableClaim & { attempt_id: string; updated_at: number; evidence_state: string | null }) | undefined
   if (!c || (c.account_id && c.account_id !== accountId)) return null
   const done = claimIsDone(c, now)
   const legacy = done && accountId ? legacyRecord(c) : null
@@ -535,17 +537,17 @@ export function reclaimPush(db: Database.Database, tenantId: string, destination
 export type PushState = 'none' | 'in_progress' | 'unknown' | 'done'
 // result and reason: what the last finished push did (PushRecord), null when none is recorded; at: when, in seconds.
 export interface PushStanding { state: PushState; externalId: string | null; result: PushRecord['result'] | null; reason: string | null; at: number | null }
-type ClaimRow = { lead_id: string; status: string; external_id: string | null; result: string | null; reason: string | null; claimed_at: number; updated_at: number; evidence_state: string | null }
+type ClaimRow = ClaimStatus & { lead_id: string; external_id: string | null; result: string | null; reason: string | null; updated_at: number }
 const RESULTS: readonly string[] = ['created', 'updated', 'already', 'failed', 'unknown']
 function standing(c: ClaimRow | undefined, now: number): PushStanding {
   if (!c) return { state: 'none', externalId: null, result: null, reason: null, at: null }
   const result = RESULTS.includes(c.result ?? '') ? c.result as PushRecord['result'] : null
   if (c.status === 'failed' || c.status === 'resolved_not_created') return { state: 'none', externalId: null, result: c.status === 'failed' ? 'failed' : null, reason: c.status === 'failed' ? c.reason : null, at: c.updated_at }
   if (c.status === 'pending' && c.claimed_at > now - STALE_CLAIM_SECONDS) return { state: 'in_progress', externalId: null, result: null, reason: null, at: c.claimed_at }
-  if (c.status === 'ok' || c.status === 'resolved_created' || (c.status === 'pending' && contactConfirmed(c))) return { state: 'done', externalId: c.external_id, result: result && result !== 'unknown' ? result : c.status === 'resolved_created' ? 'already' : 'created', reason: c.reason, at: c.updated_at }
+  if (claimIsDone(c, now)) return { state: 'done', externalId: c.external_id, result: result && result !== 'unknown' ? result : c.status === 'resolved_created' ? 'already' : 'created', reason: c.reason, at: c.updated_at }
   return { state: 'unknown', externalId: null, result: 'unknown', reason: c.status === 'uncertain' ? c.reason : null, at: c.updated_at }
 }
-const CLAIM_COLUMNS = 'lead_id, status, external_id, result, reason, claimed_at, updated_at, evidence_state'
+const CLAIM_COLUMNS = `lead_id, status, external_id, result, reason, claimed_at, updated_at, ${CONFIRMED_CONTACT} AS contact_confirmed`
 export function claimState(db: Database.Database, tenantId: string, destination: string, leadId: string, now = nowS()): PushStanding {
   return standing(db.prepare(`SELECT ${CLAIM_COLUMNS} FROM crm_push_claims WHERE tenant_id = ? AND destination = ? AND lead_id = ?`).get(tenantId, destination, leadId) as ClaimRow | undefined, now)
 }
@@ -577,6 +579,6 @@ export function resolveClaim(db: Database.Database, tenantId: string, destinatio
   // An unconfirmed ID is dropped; the person vouched for the contact being there, not for that ID.
   return db.prepare(`UPDATE crm_push_claims SET status = ?, result = ?, reason = NULL, external_id = NULL, updated_at = ? WHERE tenant_id = ? AND destination = ? AND lead_id = ?
     AND (account_id IS NULL OR account_id = ?)
-    AND (status = 'uncertain' OR (status = 'pending' AND claimed_at <= ? AND (external_id IS NULL OR evidence_state IS NULL)))`)
+    AND (status = 'uncertain' OR (status = 'pending' AND claimed_at <= ? AND NOT ${CONFIRMED_CONTACT}))`)
     .run(created ? 'resolved_created' : 'resolved_not_created', created ? 'already' : null, now, tenantId, destination, leadId, accountId, now - STALE_CLAIM_SECONDS).changes === 1
 }

@@ -248,13 +248,13 @@ test('#365 two tabs pushing a lead the CRM already has: one takes it, the other 
   const tab2 = reclaimPush(db, 'A', 'hubspot', 'lead-1', 1010)
   assert.deepEqual([tab1?.prior, tab1?.priorStatus, tab1?.externalId, tab1?.created, tab1?.ageSeconds, tab2], ['done', 'ok', '41', true, 9, null])
   assert.equal(claimState(db, 'A', 'hubspot', 'lead-1', 1011).state, 'in_progress')
-  // the tab that holds it records the update; a tab that died instead leaves it unknown, with the id to look up
+  // A refresh may be interrupted, but its already-confirmed record is not an unknown create.
   assert.ok(finishClaim(db, 'A', 'hubspot', 'lead-1', tab1!.attemptId, 'ok', '41', 1012, { result: 'updated' }))
   assert.deepEqual(claimState(db, 'A', 'hubspot', 'lead-1', 1013), { state: 'done', externalId: '41', result: 'updated', reason: null, at: 1012 })
   const died = reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000)!
   assert.equal(reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000 + 299), null, 'still held')
   const next = reclaimPush(db, 'A', 'hubspot', 'lead-1', 2000 + 300)
-  assert.deepEqual([next?.prior, next?.externalId, next?.created], ['unknown', '41', true], 'an update does not forget who created the record')
+  assert.deepEqual([next?.prior, next?.externalId, next?.created], ['done', '41', true], 'an interrupted update keeps the confirmed record')
   assert.equal(finishClaim(db, 'A', 'hubspot', 'lead-1', died.attemptId, 'ok', '41', 2301, { result: 'updated' }), false, 'the dead tab can no longer finish')
   // a lead never pushed, or one whose push failed, has nothing to take over; another tenant and another CRM see nothing
   assert.equal(reclaimPush(db, 'A', 'hubspot', 'lead-2', 1000), null)

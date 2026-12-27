@@ -10,7 +10,7 @@ import Database from 'better-sqlite3'
 import { NextRequest } from 'next/server'
 import { setScanDb, setUser } from './tenant-route-db.ts'
 import { migrateAllSqlite } from '../../lib/db/sqlite-migrations.ts'
-import { saveCrmConfig } from '../../lib/crm/index.ts'
+import { claimPush, finishClaim, reclaimPush, saveCrmConfig, STALE_CLAIM_SECONDS } from '../../lib/crm/index.ts'
 
 process.env.DB_PATH ??= path.join(mkdtempSync(path.join(tmpdir(), 'dazl-crm-')), 'app.db')
 process.env.DAZL_MASTER_KEY = randomBytes(32).toString('base64')
@@ -593,6 +593,32 @@ for (const [tenant, provider] of [['A', 'hubspot'], ['C', 'pipedrive']] as const
       assert.equal((await confirm()).json.result, 'updated')
       assert.equal(notePosts(), 1)
       assert.match(notes.get(96)?.[0].body ?? '', /3_50_1\.html/)
+    } finally { restore() }
+  })
+
+  test(`#365 ${provider}: an interrupted legacy confirmation cannot clear or recreate the saved contact`, async () => {
+    prepare()
+    try {
+      const claimedAt = Math.floor(Date.now() / 1000) - STALE_CLAIM_SECONDS - 2
+      const first = claimPush(db, tenant, provider, leadId, claimedAt)
+      assert.ok('attemptId' in first)
+      assert.ok(finishClaim(db, tenant, provider, leadId, first.attemptId, 'ok', id, claimedAt, { result: 'created' }))
+      assert.ok(reclaimPush(db, tenant, provider, leadId, claimedAt + 1, '96', id), 'the request stopped before its first checkpoint')
+
+      accounts.set('synthetic-other-account', 97)
+      connect('synthetic-other-account')
+      assert.equal((await post({ action: 'resolve', lead_id: leadId, created: false })).status, 409)
+      const standing = await reload()
+      assert.deepEqual([standing.state, standing.external_id], ['done', id])
+      assert.equal((await push(tenant)).json.outcome, 'confirm_link')
+      assert.deepEqual([calls.length, reads.length, noteCalls.length], [0, 0, 0])
+
+      connect(baseKey)
+      assert.equal((await push(tenant)).json.outcome, 'confirm_link', 'retry must request the original account again')
+      const refreshed = await post({ action: 'push', lead_id: leadId, confirm_link: { provider, external_id: id, account_id: '96' } })
+      assert.deepEqual([refreshed.status, refreshed.json.result, refreshed.json.external_id], [200, 'updated', id])
+      assert.equal(calls.length, 0, 'confirmation did not recreate the contact')
+      assert.equal(notePosts(), 1)
     } finally { restore() }
   })
 

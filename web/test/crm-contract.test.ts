@@ -169,7 +169,7 @@ test('route: truthful outcomes, audit rows, unknown blocks a blind retry until r
   assert.equal(r.error, undefined)
   assert.equal(r.status, 0, r.stdout + r.stderr)
   // A filtered or truncated child run can exit zero without exercising the CRM contract.
-  assert.match(r.stdout, /^# pass 32$/m)
+  assert.match(r.stdout, /^# pass 34$/m)
   assert.match(r.stdout, /^# fail 0$/m)
 })
 
