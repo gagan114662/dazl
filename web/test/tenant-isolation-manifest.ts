@@ -97,6 +97,7 @@ export const ROUTES: RouteEntry[] = [
   { path: 'leads/[lead]/feedback', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/feedback', method: 'DELETE', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/brief', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'export' },
+  { path: 'leads/[lead]/brief', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/lead-question-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/linkedin-draft', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/linkedin-draft-route-2591-runtime.mts' }, role: 'operate' },
   { path: 'leads/[lead]/warm-path', method: 'GET', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'read' },
   { path: 'leads/[lead]/warm-path', method: 'POST', auth: 'session', crossTenant: { covered: 'helpers/tenant-route-ids-runtime.mts' }, role: 'operate' },
@@ -302,6 +303,7 @@ export const ID_ROUTES: { route: string; undriven?: string }[] = [
     'PATCH /api/workspace/members', 'DELETE /api/workspace/members',
     'POST /api/tasks/complete', // not a session route: the extension's device token names the workspace
   ].map(route => ({ route })),
+  { route: 'POST /api/leads/[lead]/brief', undriven: 'helpers/lead-question-runtime.mts exercises the matched route and foreign id with a local subscription gateway' },
   { route: 'GET /api/leads/[lead]/linkedin-draft', undriven: 'off by default (DAZL_LINKEDIN_DRAFTS), so the sweep would only see its not found: helpers/linkedin-draft-route-2591-runtime.mts turns it on and calls it as B with A\'s lead' },
   { route: 'POST /api/workspace/switch', undriven: 'reads the session cookie through next/headers, which needs a request scope: helpers/workspace-members-runtime.mts' },
 ]

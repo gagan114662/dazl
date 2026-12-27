@@ -13,6 +13,7 @@ const tenant = 'f'.repeat(32)
 for (const mode of ['pending-health', 'pending-retry', 'gateway-health', 'gateway-retry', 'write-health', 'write-retry'] as const) {
   bothEngines(`Hermes stops ${mode} while an uncertain settlement is in flight`, async ({ db }) => {
     await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,?,?,?,'running',1)", [mode, tenant, 'Seller', 'food', 'Toronto'])
+    const durable = mode.startsWith('pending-')
     const writeFailure = mode.startsWith('write-')
     const health = mode.endsWith('-health')
     const realFetch = globalThis.fetch
@@ -20,21 +21,31 @@ for (const mode of ['pending-health', 'pending-retry', 'gateway-health', 'gatewa
     const settling = new Promise<void>(resolve => { announce = resolve })
     const released = new Promise<void>(resolve => { resume = resolve })
     let settlingCount = 0, probes = 0, calls = 0
-    // Both planner reservations precede health. Pause the first settlement until
-    // the other reservation is settled. No dependence on database or timer order.
-    const observed = Object.create(db) as typeof db
-    observed.tx = async (body, isolation) => {
-      if (calls) settlingCount++
-      if (writeFailure && calls && settlingCount <= 2) {
-        // Resume health after both writes reject and the attempt is marked uncertain.
-        if (settlingCount === 2) setImmediate(announce)
-        throw new Error('simulated ledger failure')
-      }
-      if (!writeFailure && settlingCount === 1) {
-        announce()
-        await released
-      } else if (settlingCount === 2) resume()
-      return db.tx(body, isolation)
+    // #2726: hold the first ledger write open until the sibling releases its reservation. The sibling must stop before dispatch, not wait for persistence.
+    const observed: typeof db = {
+      ...db,
+      async run(sql, params) {
+        if (durable && sql.includes("SET reason = 'maybe_billed'")) {
+          announce()
+          await released
+        }
+        return db.run(sql, params)
+      },
+      async tx(body, isolation) {
+        if (calls) settlingCount++
+        if (writeFailure && calls && settlingCount <= 2) {
+          // Resume health after both writes reject and the attempt is marked uncertain.
+          if (settlingCount === 2) setImmediate(announce)
+          throw new Error('simulated ledger failure')
+        }
+        if (durable) {
+          if (settlingCount === 1) resume()
+        } else if (!writeFailure && settlingCount === 1) {
+          announce()
+          await released
+        } else if (settlingCount === 2) resume()
+        return db.tx(body, isolation)
+      },
     }
     globalThis.fetch = async input => {
       const url = new URL(String(input))
@@ -50,7 +61,7 @@ for (const mode of ['pending-health', 'pending-retry', 'gateway-health', 'gatewa
       // A native provider call may have landed, even when the gateway
       // itself returned an HTTP response. Keep that reservation and stop.
       if (mode.startsWith('gateway-')) return Response.json({ error: 'accounting_uncertain' }, { status: 502 })
-      throw new TypeError('connection lost')
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket reset after dispatch'), { code: 'ECONNRESET' }) })
     }
     try {
       const result = await runWithScanSpend({ db: observed, jobId: mode, tenantId: tenant, attempt: 1, cap: scanCapConfig({}), accountLimits: null, requestMaxUsd: 1 },
@@ -59,8 +70,11 @@ for (const mode of ['pending-health', 'pending-retry', 'gateway-health', 'gatewa
       assert.equal(calls, health ? 1 : 2)
       const rows = await scanSpendCalls(db, mode, tenant)
       assert.equal(rows.length, 2)
-      assert.equal(rows.filter(r => r.status === (writeFailure ? 'reserved' : 'kept') && r.actual_usd === null).length, 1)
-      assert.equal(rows.filter(r => r.status === 'settled' && r.actual_usd === 0).length, 1)
+      const [held, ...others] = rows.filter(r => r.status !== 'settled')
+      assert.deepEqual(others, [])
+      assert.deepEqual([held?.status, held?.actual_usd], [writeFailure || durable ? 'reserved' : 'kept', null])
+      if (durable) assert.equal(held.reason, 'maybe_billed')
+      assert.ok(rows.some(r => r.status === 'settled' && r.actual_usd === 0))
     } finally { resume(); globalThis.fetch = realFetch }
   })
 }

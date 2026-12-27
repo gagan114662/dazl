@@ -8,10 +8,9 @@
 // Every other owner (#846/#847: never unlimited) runs each call in an account spend context (lib/scan/spend-cap.ts
 // runWithAccountSpend) with the deployment's day/month caps (spend-pool.ts accountLimits): the model transport reserves
 // the call's worst case on the same windows before the request, refuses it (owner_pool_limit) past a cap, and settles it
-// to the vendor-reported cost. A refused call is never made: the caller's own fallback (a template, an
-// error) applies, and nothing is billed.
-// After the call each completion is settled to what the vendor reported (guardProvider's settle, lib/llm/spend-guard.ts):
-// the served model's price with cache writes and reads, so an overrun past the limit is recorded and refuses every later
+// to the charge. A refused reservation prevents dispatch, so the caller's fallback applies and nothing is billed.
+// The guard settles verified subscription answers at zero (lib/llm/spend-guard.ts); other completions use the served model's
+// price with cache writes and reads. An overrun past the limit is recorded and refuses every later
 // call; no usage keeps the worst-case reservation; an unknown cost (unpriced served model, invalid counts) counts the rest
 // of the day (or, with only a month limit, the month) as spent. When that accounting cannot be saved, SpendAccountingFailed is thrown: the call happened, so a
 // caller must not treat it as a refusal (spendRefused is false for it), and every later reservation of the owner, from any

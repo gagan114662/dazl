@@ -19,6 +19,7 @@ import { readScanStatus } from '../lib/scan/status-read-service.ts'
 import { historyJobs } from '../lib/scan/history-jobs.ts'
 import { campaignDetail } from '../lib/outreach/campaign-detail.ts'
 import { bothEngines } from './helpers/engines.ts'
+import { withUnreadSpend } from './helpers/spend-read-fault.ts'
 import { recordedJobCostUsd } from '../lib/scan/job-cost.ts'
 import { trialAllowanceLeft, trialDay } from '../lib/billing/trial-budget.ts'
 
@@ -154,12 +155,11 @@ bothEngines('#1517: a stranded reserved call is named in the final cost; an unre
   const s = await readScanStatus(db, 'T', JOB) as unknown as { cost: { actual: { final_usd: number | null; summary: string } } }
   assert.equal(Number(s.cost.actual.final_usd), 0.35)
   assert.match(s.cost.actual.summary, /^Final cost \$0\.35, including 2 paid steps counted as billed at the amount reserved for them\. /)
-  const unread = { ...db, get: (async (sql: string, p?: unknown[]) => { if (/spend_reserved_usd, spend_cap_reserved_usd FROM scan_jobs/.test(sql)) throw new Error('db down'); return db.get(sql, p as never) }) as never } as typeof db
-  const u = await readScanStatus(unread, 'T', JOB) as unknown as { cost: unknown; outcome: unknown }
+  const u = await readScanStatus(withUnreadSpend(db), 'T', JOB) as unknown as { cost: unknown; outcome: unknown }
   assert.equal(u.cost, null)   // nothing read: no cost line at all, never a stated final cost
   assert.doesNotMatch(JSON.stringify(u), /Final cost|Nothing was charged/)
   // the held-step count cannot be read: the cost is not stated as final (the reservation sentence stands instead)
-  const heldUnread = { ...db, get: (async (sql: string, p?: unknown[]) => { if (/status IN \('reserved', 'kept'\)/.test(sql)) throw new Error('db down'); return db.get(sql, p as never) }) as never } as typeof db
+  const heldUnread = withUnreadSpend(db, /status IN \('reserved', 'kept'\)/)
   const h = await readScanStatus(heldUnread, 'T', JOB) as unknown as { cost: { actual: { final_usd: number | null; summary: string } } }
   assert.equal(h.cost.actual.final_usd, null)
   assert.doesNotMatch(h.cost.actual.summary, /Final cost/)

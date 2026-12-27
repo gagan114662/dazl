@@ -41,7 +41,7 @@ export const RELEASE_REFUSAL_RESERVE_SQL = `UPDATE scan_jobs SET spend_reserved_
     AND NOT EXISTS (SELECT 1 FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND ((c.status = 'settled' AND COALESCE(c.actual_usd, 0) > 0) OR (c.status = 'reserved' AND COALESCE(c.reserve_usd, 0) > 0)))
     AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) = 0
     AND (COALESCE(spend_reserved_usd, 0) > 0 OR COALESCE(spend_cap_reserved_usd, 0) > 0)`
-export async function settleReapedTrial(db: AsyncDb, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_SQL, [now]); await db.run(RELEASE_CREATION_RESERVE_SQL); await db.run(RELEASE_REFUSAL_RESERVE_SQL) } catch { /* a store without the trial table: nothing to settle */ } }
+export async function settleReapedTrial(db: AsyncDb, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_SQL, [now]); await db.run(RELEASE_CREATION_RESERVE_SQL); await db.run(RELEASE_REFUSAL_RESERVE_SQL) } catch { /* Trial settlement is best-effort after the terminal job update. */ } }
 // Z2 (#1921): the same settle and releases, scoped to one job. A scan that died before the runner's finalizer
 // (failed at creation, refused, or reaped after its worker died) can sit terminal with its trial reservation
 // unsettled: the outcome copy would promise the free search back while the trial counter and the allowance
@@ -68,4 +68,4 @@ export const RELEASE_REFUSAL_RESERVE_FOR_JOB_SQL = `UPDATE scan_jobs SET spend_r
     AND (SELECT COUNT(*) FROM scan_spend_calls c WHERE c.scan_job_id = scan_jobs.id AND c.status = 'kept' AND COALESCE(c.reserve_usd, 0) > 0) = 0
     AND (COALESCE(spend_reserved_usd, 0) > 0 OR COALESCE(spend_cap_reserved_usd, 0) > 0)
     AND scan_jobs.id = ?`
-export async function settleReapedTrialForJob(db: AsyncDb, jobId: string, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_FOR_JOB_SQL, [now, jobId]); await db.run(RELEASE_CREATION_RESERVE_FOR_JOB_SQL, [jobId]); await db.run(RELEASE_REFUSAL_RESERVE_FOR_JOB_SQL, [jobId]) } catch { /* a store without the trial table: nothing to settle */ } }
+export async function settleReapedTrialForJob(db: AsyncDb, jobId: string, now = nowS()): Promise<void> { try { await db.run(SETTLE_REAPED_TRIAL_FOR_JOB_SQL, [now, jobId]); await db.run(RELEASE_CREATION_RESERVE_FOR_JOB_SQL, [jobId]); await db.run(RELEASE_REFUSAL_RESERVE_FOR_JOB_SQL, [jobId]) } catch { /* Settlement is best-effort and does not block reading the terminal job. */ } }

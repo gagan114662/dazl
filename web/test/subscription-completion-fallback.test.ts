@@ -14,6 +14,7 @@ process.env.HERMES_SEARCH_URL='http://search.fixture.test:8001'
 process.env.DAZL_HERMES_GATEWAY_TOKEN='fixture-service-token-only'
 process.env.DAZL_BUYER_RESEARCH_AGENT='1'
 process.env.DAZL_HERMES_SEARCH='1'
+process.env.DAZL_SEARCH_RESEARCH_PARALLEL='1'
 process.env.HERMES_COMPLETION_BACKOFF_MS='1'
 // This test scripts every model request by its prompt; the fit-and-area question (test/p1-fit-precheck.test.ts) is tested on its own.
 process.env.DAZL_BUYER_FIT_CHECK='0'
@@ -32,7 +33,9 @@ for(const scenario of [
  const raw=new Database(':memory:');migrateAllSqlite(raw);const db=sqliteDb(raw),job='refusal-no-charge'
  await db.run("INSERT INTO scan_jobs (id,user_id,business_name,industry,location,status,attempts) VALUES (?,?,'Bakery','food','Oakville','running',1)",[job,A])
  const docs=Array.from({length:2},(_,i)=>({url:`https://zero${i}.fixture.test/team`,title:`Zero ${i} Offices`,snippet:`Zero ${i} Offices operates an Oakville office for forty staff.`}))
+ const rejectedDoc = scenario.error === 'completion_unavailable' ? docs[1] : docs[0]
  const real=globalThis.fetch;let rejected=0
+ const refusalHolds = new Set<string>()
  globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input));if(u.pathname==='/health')return Response.json(contract)
   const b=JSON.parse(String(init?.body))
@@ -41,7 +44,12 @@ for(const scenario of [
   if(b.response_kind==='buyer_company_plan')return answered({seller_category:'bread supplier',buyer_types:['offices'],buyer_contacts:['Office Manager'],location:'Oakville',search_queries:['office teams Oakville']})
   if(b.response_kind==='buyer_candidates'){const batch=JSON.parse(b.prompt.split('EVIDENCE: ')[1]);return answered({candidates:batch.map((p:{title:string;url:string})=>({company:p.title,evidence_url:p.url,signal:p.title+' operates an Oakville office for forty staff.',buyer_fit:true,is_competitor:false,competitive_relation:'end_buyer'}))})}
   const buyer=JSON.parse(b.prompt.split('BUYER: ')[1].split('\nSOURCES READ')[0]);const d=docs.find(x=>x.url===buyer.evidence_url)!
-  if(d===docs[0]&&rejected++<scenario.attempts)return Response.json({error:scenario.error},{status:scenario.status})
+  if(d===rejectedDoc&&rejected++<scenario.attempts){
+   const pending=(await scanSpendCalls(db,job,A)).filter(c=>c.status==='reserved')
+   assert.equal(pending.length,1,'the serial research turn has a durable hold before it answers')
+   refusalHolds.add(pending[0].id)
+   return Response.json({error:scenario.error},{status:scenario.status})
+  }
   const domain=new URL(d.url).hostname,quote=d.title+' operates an Oakville office for forty staff.'
   return answered({action:'finish',record:{canonical_company:d.title,domain,person:'Dana Ruiz',title:'Office Manager',person_source_url:d.url,email:'dana.ruiz@'+domain,email_source_url:d.url,evidence_url:d.url,evidence_quote:quote,signal:quote,why:'Workplace breakfasts.',competitive_relation:'end_buyer',status:'complete'}})
  }
@@ -64,8 +72,10 @@ for(const scenario of [
   }else{
    assert.equal(result.stop,'end_turn')
   }
-  assert.deepEqual(saved,[docs[1].title])
-  assert.equal(calls.filter(c=>c.actual_usd===0).length,1,'the rejected completion is recorded at $0')
-  assert.ok(calls.every(c=>c.status==='settled'),'no rejected or uncertain hold remains')
+  assert.deepEqual(saved,[docs.find(d=>d!==rejectedDoc)!.title])
+  assert.equal(refusalHolds.size,1,'retries of a proven local rejection keep the same reservation')
+  const rejectedCall=calls.find(c=>refusalHolds.has(c.id))
+  assert.deepEqual([rejectedCall?.status,rejectedCall?.actual_usd],['settled',0])
+  assert.ok(calls.every(c=>c.status==='settled'&&c.actual_usd===0),'completed answers used the subscription')
  }finally{globalThis.fetch=real;await db.close()}
 })
