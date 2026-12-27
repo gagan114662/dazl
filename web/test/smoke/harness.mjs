@@ -13,6 +13,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import net from 'node:net'
 import path from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const require = createRequire(path.join(root, 'package.json'))
@@ -50,18 +51,56 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
   const token = randomBytes(32).toString('hex')
   db.prepare('INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)').run(createHash('sha256').update(token).digest('hex'), 'smoke-user', Math.floor(Date.now() / 1000) + 3600)
   db.close()
-  if (opts.prepare) await opts.prepare(DB_PATH)
-  const port = await new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)) }) })
-  const base = `http://127.0.0.1:${port}`
-  const fence = path.join(root, 'test/helpers/net-fence.ts')
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', DB_PATH, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', PUBLIC_BASE_URL: base, NODE_OPTIONS: `--experimental-strip-types --import ${fence}`, ...opts.env }
-  const server = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
-  let log = ''; server.stdout.on('data', d => { log += d }); server.stderr.on('data', d => { log += d })
-  const stop = () => { server.kill('SIGTERM'); rmSync(tmp, { recursive: true, force: true }) }
-  for (let i = 0; ; i++) {
-    try { await fetch(`${base}/sign-in`); break } catch { if (i > 150 || server.exitCode !== null) { stop(); throw new Error(`server did not start\n${log}`) } await new Promise(r => setTimeout(r, 200)) }
+  let server, log = ''
+  const stop = () => { server?.kill('SIGTERM'); rmSync(tmp, { recursive: true, force: true }) }
+  try {
+    if (opts.prepare) await opts.prepare(DB_PATH)
+    const signal = AbortSignal.timeout(30_000)
+    const fence = path.join(root, 'test/helpers/net-fence.ts')
+    for (let attempt = 1; ; attempt++) {
+      const port = await new Promise((resolve, reject) => {
+        const probe = net.createServer()
+        probe.once('error', reject)
+        probe.listen(0, '127.0.0.1', () => {
+          const { port } = probe.address()
+          probe.close(error => error ? reject(error) : resolve(port))
+        })
+      })
+      signal.throwIfAborted()
+      const base = `http://127.0.0.1:${port}`
+      const env = { PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', DB_PATH, SITECRAWL_ENABLED: '0', NEWS_SEARCH_ENABLED: '0', PUBLIC_BASE_URL: base, NODE_OPTIONS: `--experimental-strip-types --import ${fence}`, ...opts.env }
+      server = spawn(process.execPath, [require.resolve('next/dist/bin/next'), 'start', '-p', String(port), '-H', '127.0.0.1'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] })
+      let stdout = '', stderr = '', abort
+      const bound = await new Promise((resolve, reject) => {
+        abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        server.once('error', reject)
+        server.once('close', () => resolve(false))
+        server.stdout.setEncoding('utf8').on('data', text => {
+          log += text
+          if (stdout === null) return
+          stdout += text
+          if (/^✓ Ready in /m.test(stripVTControlCharacters(stdout))) {
+            stdout = null
+            resolve(true)
+          }
+        })
+        server.stderr.setEncoding('utf8').on('data', text => { log += text; stderr += text })
+      }).finally(() => signal.removeEventListener('abort', abort))
+      if (!bound) {
+        if (attempt < 3 && stderr.includes(`Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}\n`)) continue
+        throw new Error('Next exited before binding')
+      }
+      // Next logs readiness once it binds; the HTTP probe still waits for the application handlers.
+      const response = await fetch(`${base}/sign-in`)
+      await response.body?.cancel()
+      if (server.exitCode !== null || server.signalCode !== null) throw new Error('Next exited during startup')
+      return { base, token, dbPath: DB_PATH, stop, log: () => log }
+    }
+  } catch (cause) {
+    stop()
+    throw new Error(`server did not start\n${log}`, { cause })
   }
-  return { base, token, dbPath: DB_PATH, stop, log: () => log }
 }
 
 export async function newContext(browser, { base, token }) {
