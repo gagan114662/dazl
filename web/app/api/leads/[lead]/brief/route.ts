@@ -9,9 +9,10 @@ import { markedCurrentnessHeldDb } from '@/lib/outreach/currentness'
 import { requiredGateHeldForJob } from '@/lib/scan/held-state'
 import { accountBrief, briefCsvRows, BRIEF_CSV_COLUMNS, type BriefFact } from '@/lib/brief/account-brief'
 import { briefDocx } from '@/lib/brief/docx'
+import { briefHtml } from '@/lib/brief/html'
 
-// GET /api/leads/<id>/brief[?format=csv] (#2350): one saved lead's account brief as a private download, a Word document by
-// default. Every statement links the page it came from (lib/brief/account-brief.ts). Nothing is published, shared or
+// GET /api/leads/<id>/brief[?format=csv] (#2350): one saved lead's account brief as a private brief, with a Word document by
+// default and a printable page on request. Every statement links the page it came from (lib/brief/account-brief.ts). Nothing is published, shared or
 // sent: the file goes only to the member who asked, and the audit trail records that it was made.
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 type Row = {
@@ -28,7 +29,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ lead
   if (!user) return refuse(401, 'Not signed in')
   const no = denied(user, 'export'); if (no) return no
   const format = req.nextUrl.searchParams.get('format') ?? 'docx'
-  if (format !== 'docx' && format !== 'csv') return refuse(400, 'format must be docx or csv')
+  if (format !== 'docx' && format !== 'csv' && format !== 'print') return refuse(400, 'format must be docx, csv or print')
   if (!/^[a-f0-9]{24}$/.test(lead)) return refuse(404, 'Not found')
   const db = await getDb()
   // #830: a lead of another workspace is not found, the same as one that does not exist
@@ -55,6 +56,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ lead
   await audit(user, req, { action: 'export.brief', resource: 'lead', id: lead, summary: { format, statements: brief.statements.length, left_out: brief.leftOutNoSource + brief.leftOutUnconfirmed } })
   const name = `dazl-brief-${brief.company.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || lead}`
   const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+  if (format === 'print') return new NextResponse(briefHtml(brief, lead), {
+    headers: { ...headers, 'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'" },
+  })
   if (format === 'csv') return new NextResponse(toCsv(briefCsvRows(brief), BRIEF_CSV_COLUMNS), {
     headers: { ...headers, 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${name}.csv"` },
   })

@@ -99,9 +99,9 @@ test('#2350: page text with markup or characters XML forbids is written as plain
   assert.equal(document.includes('\u0001'), false)
 })
 
-test('#2350: the brief route, on a real store', () => {
+test('#2350 #2347: the brief route, on a real store', () => {
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT
   const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', './test/helpers/net-fence.ts', '--loader', './test/helpers/tenant-route-loader.mjs', '--test', '--test-reporter=tap', './test/helpers/account-brief-route-runtime.mts'],
     { cwd: fileURLToPath(new URL('../', import.meta.url)), env, encoding: 'utf8', timeout: 90000 })
-  assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# pass 3/)
+  assert.equal(result.error, undefined); assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /# pass 4/)
 })

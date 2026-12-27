@@ -73,9 +73,46 @@ test('a saved lead\'s Word brief and CSV state each fact with its page, and none
   assert.deepEqual(fetchCalls, [])
 })
 
-test('a rejected lead gets no brief, in either format', async () => {
+test('#2347: the printable brief matches Word and keeps its workspace access rules', async () => {
+  const { db, saved } = store()
+  const print = await get(saved, '?format=print')
+  assert.equal(print.status, 200)
+  assert.match(print.headers.get('content-type') ?? '', /text\/html/)
+  assert.equal(print.headers.get('cache-control'), 'no-store')
+  assert.match(print.headers.get('content-security-policy') ?? '', /default-src 'none'/)
+  const markup = await print.text()
+  const word = await get(saved)
+  const parts = unzip(Buffer.from(await word.arrayBuffer()))
+  const document = parts.get('word/document.xml')!.toString('utf8')
+  const sources = [...markup.matchAll(/<a class="source" href="([^"]+)"/g)].map(match => match[1])
+  const wordSources = [...document.matchAll(/<w:hyperlink[^>]*>.*?<w:t xml:space="preserve">([^<]*)<\/w:t>/g)].map(match => match[1])
+  assert.deepEqual(sources, wordSources)
+  assert.equal(sources.length, 5)
+  for (const fact of [SIGNAL, 'Named on the source page: Dana Ruiz, Founder &amp; CEO', '2026-03-25']) {
+    assert.ok(markup.includes(fact) && document.includes(fact), fact)
+  }
+  const verified = 'Event date: 2026-03-25, as the source page shows it.'
+  assert.ok(markup.includes(verified) && document.includes(verified))
+  db.prepare('UPDATE leads SET event_date = NULL, event_date_proof = NULL WHERE id = ?').run(saved)
+  const undatedPrint = await get(saved, '?format=print')
+  const undatedWord = await get(saved)
+  assert.equal(undatedPrint.status, 200)
+  assert.equal(undatedWord.status, 200)
+  const undatedDocument = unzip(Buffer.from(await undatedWord.arrayBuffer())).get('word/document.xml')!.toString('utf8')
+  for (const format of [await undatedPrint.text(), undatedDocument]) {
+    assert.match(format, /Event date: not confirmed on the source page\./)
+    assert.ok(format.includes(SIGNAL))
+    assert.doesNotMatch(format, /2026-03-25/)
+  }
+  for (const note of INTERNAL) assert.equal(markup.includes(note), false, note)
+  setUser({ id: 'B', business_name: 'Other fixture' })
+  assert.equal((await get(saved, '?format=print')).status, 404)
+  assert.deepEqual(fetchCalls, [])
+})
+
+test('a rejected lead gets no brief in any format', async () => {
   const { rejected } = store()
-  for (const query of ['', '?format=csv']) {
+  for (const query of ['', '?format=csv', '?format=print']) {
     const res = await get(rejected, query)
     assert.equal(res.status, 409)
     assert.match((await res.json() as { error: string }).error, /rejected/)
@@ -88,7 +125,8 @@ test('a lead waiting for review gives neither its signal, its quote nor its date
   assert.equal(word.status, 200)
   const document = unzip(Buffer.from(await word.arrayBuffer())).get('word/document.xml')!.toString('utf8')
   const csv = await (await get(inReview, '?format=csv')).text()
-  for (const held of [SIGNAL, 'Harbor Point Capital', '2026-03-25']) assert.equal(document.includes(held) || csv.includes(held), false, held)
+  const print = await (await get(inReview, '?format=print')).text()
+  for (const held of [SIGNAL, 'Harbor Point Capital', '2026-03-25']) assert.equal(document.includes(held) || csv.includes(held) || print.includes(held), false, held)
   assert.match(document, /Event date: not confirmed on the source page\./)
   assert.match(document, /This lead is waiting for your review/)
   assert.ok(csv.includes('Website: fieldcrew.example'), 'its sourced company facts still come through')

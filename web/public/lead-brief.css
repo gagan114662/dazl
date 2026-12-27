@@ -1,0 +1,19 @@
+body { margin: 0; background: #faf9f6; color: #252422; font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 42rem; margin: auto; padding: clamp(1rem, 5vw, 3rem); overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+nav a { display: inline-flex; align-items: center; min-height: 44px; }
+h1 { line-height: 1.12; }
+h2 { font-size: 1.2rem; margin: 1.6rem 0 .4rem; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { margin-bottom: .85rem; }
+li p { margin: 0; }
+.source, time { font-size: .85rem; }
+a { color: #24563d; }
+@media print {
+  body { background: white; color: black; }
+  main { padding: 0; max-width: none; }
+  nav, .print-help { display: none; }
+  h2 { break-after: avoid; }
+  li { break-inside: avoid; }
+  a { color: black; }
+}

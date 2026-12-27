@@ -15,6 +15,10 @@ export const BRIEF_SECTIONS: { key: BriefSection; title: string }[] = [
 ]
 // date: the event day proved on the source page; only the lead's own signal and quote carry one
 export interface BriefStatement { section: BriefSection; text: string; source: string; date: string | null }
+export function briefEventDateText(eventDate: string | null): string {
+  return eventDate ? `Event date: ${eventDate}, as the source page shows it.` : 'Event date: not confirmed on the source page.'
+}
+
 export interface AccountBrief {
   company: string
   // the event day, only when it is proved on the source (eventDayVerified) and the lead's proof is confirmed; null says it is not
