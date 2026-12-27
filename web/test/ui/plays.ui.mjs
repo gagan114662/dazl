@@ -98,7 +98,7 @@ async function open({ width, height, watches = WATCHES, monitors = MONITORS, onc
       return json({ ok: true })
     }
     if (p === '/api/watch') return json({ watches: currentWatches, saved_play_interval_s: 604800 })
-    if (p === '/api/usage') return json({ plan: 'free', scan_limit: 50, has_key: true, scheduled_model: 'subscription', preview_now: T + 3600 })
+    if (p === '/api/usage') return json({ plan: 'free', scan_limit: 50, scans_used: 49, has_key: true, scheduled_model: 'subscription', preview_now: T + 3600 })
     // #1042 what's new: the live weekly play found 3 new leads in its last run; nothing after a check at or past it
     const nw = p.match(/^\/api\/plays\/(watch|monitor)\/([0-9a-f]{24})\/new$/)
     if (nw) {
@@ -147,7 +147,7 @@ async function previewChecks() {
     await page.goto(`${base}/app/plays`, { waitUntil: 'domcontentloaded' })
     const watch = page.getByTestId('saved-play').filter({ hasText: WATCHES[1].query })
     const resume = watch.getByTestId('play-toggle')
-    assert.match(await prompt(resume, false), /Manchester hiring[\s\S]*2 Nov 2026, 13:02[\s\S]*Dazl subscription[\s\S]*50 workspace searches/)
+    assert.match(await prompt(resume, false), /Manchester hiring[\s\S]*2 Nov 2026, 13:02[\s\S]*Dazl subscription[\s\S]*1 of 50 workspace searches left this month/)
     assert.deepEqual(writes, [])
     await prompt(resume, true)
     await watch.getByText('2 Nov 2026, 13:02', { exact: true }).waitFor()
@@ -291,7 +291,7 @@ try {
       await cancelled
       assert.match(preview, /Physio clinics in Manchester hiring/)
       assert.match(preview, /2 Nov 2026, 13:02/)
-      assert.match(preview, /50 workspace searches per month/)
+      assert.match(preview, /1 of 50 workspace searches left this month/)
       assert.ok(!writes.some(([, , body]) => body?.action === 'resume'), 'cancelled preview writes nothing')
       page.once('dialog', dialog => dialog.accept())
       await cards.nth(1).getByTestId('play-toggle').click()
