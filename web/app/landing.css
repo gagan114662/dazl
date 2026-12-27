@@ -10,14 +10,12 @@
 .front-nav, .front-nav a, .front-account, .front-brand, .front-start, .front-tools, .front-fact, .front-links,
 .front-stage a, .front-stage button, .front-intro, .front-intro a, .front-examples summary { display: flex; align-items: center; }
 .front-nav { min-height: 86px; gap: 48px; position: relative; z-index: 3; }
-.front-brand { font-size: 41px; font-weight: 780; line-height: 1; letter-spacing: -.09em; }
-.front-brand span { margin-left: 5px; font-size: .59em; color: var(--color-dazl-accent); align-self: flex-start; line-height: 1.1; }
 .front-account { margin-left: auto; gap: 25px; }
 .front-nav a, .front-intro a, .front-stage button, .front-stage a { min-height: 44px; font-weight: 540; }
 .front-nav a { font-size: 15px; letter-spacing: -.025em; }
 .front-landing .front-nav summary { min-height: 44px; min-width: 44px; padding: 8px; border: 0; box-shadow: none; font-size: 0; }
 .front-nav summary::before { content:''; width: 23px; height: 9px; border-block: 2px solid; }
-.front-landing .front-start { display:inline-flex; min-height: 46px; gap: 16px; padding: 0 18px; font-size: 15px; font-weight: 550; background: var(--color-dazl-action); color: white; border-radius: 9px; }
+.front-landing .front-start { display:inline-flex; min-height: 46px; gap: 16px; padding: 0 18px; font-size: 15px; font-weight: 550; background: var(--color-dazl-action); color: white; border-radius: var(--radius-dazl-action); }
 .front-start::after, .front-examples summary::after, .front-intro a::after { content: ''; width: 15px; height: 15px; background: currentColor; clip-path: polygon(0 44%,75% 44%,43% 12%,52% 3%,100% 50%,52% 97%,43% 88%,75% 56%,0 56%); }
 .front-landing .front-start:hover { background: var(--rust); }
 .front-nav a:not(.front-start):hover, .front-links a:hover, .front-intro a:hover { color: var(--rust); text-decoration: underline; text-underline-offset: 4px; }
@@ -80,7 +78,6 @@
 @media (max-width: 767px) {
   .front-wrap { width: min(100% - 32px, 560px); }
   .front-nav { min-height: 68px; gap: 6px; }
-  .front-brand { font-size: 34px; }
   .front-account { gap: 14px; }
   .front-nav a { font-size: 14px; }
   .front-landing .front-start { padding-inline: 14px; min-height: 44px; font-size: 14px; gap: 8px; }
@@ -105,7 +102,6 @@
   .front-wrap { width: calc(100% - 24px); }
   .front-nav { min-height: 60px; }
   .front-account { gap: 9px; }
-  .front-brand { font-size: 30px; }
   .front-hero h1 { margin-block: 18px 13px; }
   .front-stage { padding: 125px 9px 9px; }
   .front-shot { object-position: 16% top; }

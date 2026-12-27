@@ -122,6 +122,15 @@ try {
     await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
     const path = route.split('?')[0]
     try { await page.locator(MARKERS[path]).first().waitFor({ state: 'visible', timeout: 15000 }) } catch { failures.push(`${path}: page content (${MARKERS[path]}) never rendered, so its own controls were not measured`); await c.close(); continue }
+    if (path === '/sign-up') {
+      // #1782 and #1601: a target can be large enough but still sit below the fold on a fresh visit.
+      await page.evaluate(() => document.fonts.ready)
+      const footer = page.getByRole('navigation', { name: 'Footer', exact: true })
+      const box = await footer.boundingBox()
+      const viewport = page.viewportSize()
+      if (!box || box.y < 0 || box.y + box.height > viewport.height + 1) failures.push(`${path}: footer is not fully within the initial ${viewport.height}px viewport (bottom ${Math.round((box?.y ?? 0) + (box?.height ?? 0))}px)`)
+      else console.log(`     footer bottom ${Math.round(box.y + box.height)}px of ${viewport.height}px`)
+    }
     // #1771: <main> is hidden while the phone menu is open, so the page's own controls are measured FIRST with the menu closed,
     // then the nav rows with it open (the shared header is measured in both states).
     let checked = 0, excepted = 0

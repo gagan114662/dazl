@@ -1,11 +1,11 @@
 /* The workspace shares the public site's typography and palette. Keep the
    product controls compact and the type hierarchy distinct from the hero. */
 .app-ui.app-shell {
-  --canvas: #fcfbf7; --panel: #fffefa; --row: #fffefa;
-  --ink: #211d1a; --ink-2: #544f48; --ink-3: #706961;
-  --line: #dedad2; --line-2: #c9c3b9; --soft: #f2efe8;
-  --rust: #b83610; --accent: var(--rust);
-  --pink: var(--rust); --pink-bg: #fae9df;
+  --canvas: var(--color-dazl-canvas); --panel: var(--color-dazl-surface); --row: var(--panel);
+  --ink: var(--color-dazl-ink); --ink-2: var(--color-dazl-muted); --ink-3: var(--color-dazl-muted);
+  --line: var(--color-dazl-line); --line-2: var(--color-dazl-line-strong); --soft: var(--color-dazl-subtle);
+  --rust: var(--color-dazl-accent); --accent: var(--rust);
+  --pink: var(--rust); --pink-bg: var(--color-dazl-wash);
   --lav: var(--ink-2); --lav-bg: var(--soft);
   --mint: #255942; --mint-bg: #e6f1e9;
   --peach: #86400f; --peach-bg: #fff0dd;
@@ -19,14 +19,14 @@
 .app-ui.app-shell .text-sm { font-size: 14px; line-height: 1.5; }
 .app-ui.app-shell h1 {
   font-family: var(--font-dazl-display); font-size: clamp(34px, 3.9vw, 52px);
-  line-height: 1.07; font-weight: 510; letter-spacing: -.048em; text-wrap: balance;
+  line-height: 1.07; font-weight: var(--font-weight-dazl-display); letter-spacing: var(--tracking-dazl-display); text-wrap: balance;
 }
 .app-ui.app-shell :is(h2, h3, h4, h5, h6) { font: 600 16px/1.3 var(--font-dazl-body); letter-spacing: -.026em; }
 .app-ui.app-shell h2 { font-size: 20px; }
 .app-ui.app-shell :is(.card, .row-box) { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); box-shadow: none; }
 .app-ui.app-shell .card .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
 .app-ui.app-shell :is(.btn-primary, .btn-ghost, .btn-accent) {
-  min-height: 42px; font-size: 14px; line-height: 1.35; font-weight: 550; padding: 9px 16px; border-radius: 9px;
+  min-height: 42px; font-size: 14px; line-height: 1.35; font-weight: 550; padding: 9px 16px; border-radius: var(--radius-dazl-action);
   transition: background-color .16s ease, border-color .16s ease;
 }
 .app-ui.app-shell :is(.btn-primary, .btn-accent) { background: var(--ink); border-color: transparent; color: white; }
@@ -40,13 +40,12 @@
 .app-ui.app-shell .field { background: var(--panel); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 12px; font-size: 15px; line-height: 1.45; }
 .app-ui.app-shell .field:focus { border-color: var(--rust); outline: 2px solid var(--pink-bg); outline-offset: 0; }
 
-.app-ui.app-shell .workspace-brand { width: fit-content; color: var(--ink); font-size: 36px; font-weight: 780; letter-spacing: -.09em; line-height: 1; }
-.app-ui.app-shell .workspace-brand span { display: inline-block; margin-left: 5px; vertical-align: top; color: #e44313; font-size: .59em; line-height: 1.1; }
-.app-ui.app-shell > aside { background: #f6f4ed; }
+.app-ui.app-shell .workspace-brand { width: fit-content; color: var(--ink); }
+.app-ui.app-shell > aside { background: var(--canvas); }
 .app-ui.app-shell > aside nav { gap: 5px; }
-.app-ui.app-shell > aside nav a { min-height: 44px; padding: 0 14px; border-radius: 10px; font-size: 15px; font-weight: 510; gap: 12px; }
-.app-ui.app-shell > aside nav a[aria-current="page"] { background: #f7e5da; color: #9f310f; font-weight: 620; }
-.app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: #ece9e0; color: var(--ink); }
+.app-ui.app-shell > aside nav a { min-height: 44px; padding: 0 14px; border-radius: var(--radius-dazl-action); font-size: 15px; font-weight: 510; gap: 12px; }
+.app-ui.app-shell > aside nav a[aria-current="page"] { background: var(--pink-bg); color: var(--rust); font-weight: 620; }
+.app-ui.app-shell > aside nav a:not([aria-current="page"]):hover { background: var(--soft); color: var(--ink); }
 .app-ui.app-shell > aside nav a svg { width: 19px; height: 19px; }
 .app-ui.app-shell > aside form { border-top: 1px solid var(--line); padding-top: 12px; }
 @media (min-width: 768px) {
@@ -54,8 +53,6 @@
   .app-ui.app-shell > aside .workspace-brand { margin-bottom: 40px; }
 }
 @media (max-width: 767px) {
-  .app-ui.app-shell .workspace-brand { font-size: 31px; }
-  .app-ui.app-shell .workspace-brand span { align-self: flex-start; margin-top: 6px; }
   .app-ui.app-shell :is(.field, input, select, textarea) { font-size: 16px; }
   .app-ui.app-shell :is(.btn-primary, .btn-accent, .btn-ghost) { min-height: 44px; }
 }

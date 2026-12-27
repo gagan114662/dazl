@@ -7,85 +7,79 @@ import { PLAN_PRICE_USD_MONTHLY } from '@/lib/plans'
 import { proBuyMoreAnswer, proOfferLines } from '@/lib/billing/pro-offer-copy'
 import { proSearchOffer } from '@/lib/billing/trial-budget'
 import { connection } from 'next/server'
+import { limitedToEarlyAccounts } from '@/lib/scan/waiting-list'
 import { readPublicTrialAllowance } from '../trial-allowance'
 
 export const metadata = {
-  ...publicMeta('/pricing', 'Plans and pricing - dazl', 'Find leads and review the sources for free during beta. See search limits and how pricing will work.'),
+  ...publicMeta('/pricing', 'Plans and pricing - dazl', 'See what’s free during beta, who can search, and what the optional Pro plan adds when available.'),
   alternates: { canonical: SITE_BASE + '/pricing' },
 }
 
 async function PricingAllowance() {
   await connection()
+  if (limitedToEarlyAccounts()) return 'You can create a free account now. New accounts join the waitlist for search access.'
   return readPublicTrialAllowance() || 'Free searches are currently unavailable.'
 }
 
 async function ProOffer({ compact = false }: { compact?: boolean }) {
   await connection()
-  if (!liveBillingAvailable()) return compact ? 'Payments are not available. There is nothing to buy on this page. Check your plan in the app for your remaining allowance.' : null
+  if (!liveBillingAvailable()) return compact ? 'Payments are not available. See your remaining free searches in Settings under Plan.' : null
   const offer = proSearchOffer()
   if (compact) { const answer = proBuyMoreAnswer(offer); return <>{answer.text} <a className="underline" href="/app/billing">{answer.link}</a></> }
   return (
-    <section className="mt-6 rounded-3xl bg-dazl-ink p-8 text-dazl-canvas" aria-label="Optional Pro plan">
-      <h2 className="text-3xl font-semibold">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
-      <div className="mt-3 space-y-2">
-        {proOfferLines(offer).map(line => <p key={line}>{line}</p>)}
-        <p>Renews monthly until canceled. You can stay on Free.</p>
+    <section className="card flex flex-col items-start p-5 sm:p-8" aria-label="Optional Pro plan">
+      <p className="text-sm font-semibold text-dazl-muted">Optional upgrade</p>
+      <h2 className="mt-2 font-dazl-display text-2xl font-bold tracking-dazl-display sm:text-3xl">Pro · US${PLAN_PRICE_USD_MONTHLY.pro} per month</h2>
+      <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-dazl-muted">
+        {proOfferLines(offer).map(line => <li key={line}>{line}</li>)}
+      </ul>
+      <p className="mt-4 text-sm leading-relaxed text-dazl-muted">Renews monthly until canceled. You can stay on Free.</p>
+      <div className="mt-auto pt-5">
+        <a className="btn-ghost pricing-action" href="/app/billing" data-testid="pricing-pro-cta">Review Pro in Dazl <span aria-hidden="true">→</span></a>
       </div>
-      <a className="mt-6 inline-flex min-h-12 items-center gap-3 rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-dazl-canvas" href="/app/billing" data-testid="pricing-pro-cta">Review Pro in Dazl <span aria-hidden="true">→</span></a>
     </section>
   )
 }
 
 const benefits = [
-  ['Find companies', 'Describe who you want to reach and where. Look for changes like a hiring push or a new office.'],
-  ['See why now', 'Read the source behind each lead and see the date when one is available.'],
-  ['Start a conversation', 'Review contact details when available. Edit the email draft and decide whether to send it.'],
+  'Find companies that match who you want to reach.',
+  'Check each lead’s source and see the date when available.',
+  'Review contact details when available. Edit drafts and decide what to send.',
 ]
 
 export default function Pricing() {
   return (
-    <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)]">
-      <nav aria-label="Pricing" className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4 sm:px-10">
-        <Link href="/" className="text-3xl font-semibold tracking-tight">dazl<span aria-hidden="true" className="text-dazl-accent">✳</span></Link>
-        <Link href="/app" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium hover:underline">Open Dazl <span aria-hidden="true">↗</span></Link>
-      </nav>
-      <div className="mx-auto max-w-5xl px-5 pb-16 sm:px-10">
-        <header className="py-9 text-center sm:py-14">
-          <h1 className="text-5xl leading-none sm:text-7xl">Plans and pricing</h1>
-          <p className="mt-4 text-dazl-muted sm:text-lg">Free during beta. No credit card required.</p>
+    <main id="main" className="min-h-screen bg-dazl-canvas text-dazl-ink">
+      <div className="mx-auto max-w-5xl px-4 pb-16 sm:px-8">
+        <nav aria-label="Pricing" className="flex min-h-[68px] items-center justify-between sm:min-h-[86px]">
+          <Link href="/" className="dazl-wordmark inline-flex min-h-11 items-center">dazl<span aria-hidden="true">✳</span></Link>
+          <Link href="/app" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium hover:underline">Open Dazl <span aria-hidden="true">↗</span></Link>
+        </nav>
+        <header className="pb-6 pt-5 sm:pb-9 sm:pt-8">
+          <h1 className="text-4xl leading-none sm:text-6xl">Plans and pricing</h1>
+          <p className="mt-3 text-dazl-muted sm:text-lg">Free during beta. No credit card required.</p>
         </header>
-        <section aria-labelledby="beta-title" className="grid overflow-hidden rounded-3xl border border-dazl-line bg-white md:grid-cols-[5fr_6fr]">
-          <div className="relative isolate flex flex-col items-start overflow-hidden bg-dazl-ink p-7 text-dazl-canvas sm:p-10">
-            <svg aria-hidden="true" viewBox="0 0 200 200" className="absolute -right-16 -top-16 -z-10 w-40 lg:w-48 text-[#ff9866]">
-              {Array.from({ length: 36 }, (_, i) => <path key={i} d="M100 14v45" transform={`rotate(${i * 10} 100 100)`} stroke="currentColor" strokeWidth="2" />)}
-            </svg>
-            <h2 id="beta-title" className="text-sm font-semibold uppercase tracking-widest">Beta access</h2>
-            <p className="mt-6 font-[family-name:var(--font-dazl-display)] text-6xl leading-none md:text-7xl">Free</p>
-            <p className="mb-7 mt-4 text-sm leading-relaxed" data-testid="pricing-allowance">
-              <Suspense fallback="Checking search limits…"><PricingAllowance /></Suspense>
-            </p>
-            <Link href="/app" className="mt-auto flex min-h-12 w-full items-center justify-between rounded-full bg-dazl-canvas px-6 font-medium text-dazl-ink hover:underline">
-              Get started <span aria-hidden="true">→</span>
-            </Link>
-          </div>
-          <div className="p-7 sm:p-10">
-            <h2 className="font-[family-name:var(--font-dazl-display)] text-3xl">What’s included</h2>
-            <ul className="mt-6 space-y-5">
-              {benefits.map(([title, detail]) => (
-                <li key={title} className="flex gap-3">
-                  <span aria-hidden="true" className="font-bold text-dazl-accent">✓</span>
-                  <div><h3 className="font-semibold">{title}</h3><p className="mt-1 text-sm leading-relaxed text-dazl-muted">{detail}</p></div>
-                </li>
-              ))}
+        <div className="grid gap-4 md:grid-cols-[repeat(auto-fit,minmax(19rem,1fr))]">
+          <section aria-labelledby="beta-title" className="card flex flex-col items-start p-5 sm:p-8">
+            <p className="text-sm font-semibold text-dazl-muted">No subscription</p>
+            <h2 id="beta-title" className="mt-2 font-dazl-display text-2xl font-bold tracking-dazl-display sm:text-3xl">Free beta</h2>
+            <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-dazl-muted">
+              {benefits.map(benefit => <li key={benefit}>{benefit}</li>)}
             </ul>
-          </div>
-        </section>
-        <Suspense fallback={null}><ProOffer /></Suspense>
+            <div className="mt-auto pt-5">
+              <p id="pricing-allowance" className="mb-3 text-sm leading-relaxed text-dazl-muted" data-testid="pricing-allowance">
+                <Suspense fallback="Checking search limits…"><PricingAllowance /></Suspense>
+              </p>
+              <Link href="/sign-up" className="btn-primary pricing-action" aria-describedby="pricing-allowance">Create a free account <span aria-hidden="true">→</span></Link>
+            </div>
+          </section>
+          <Suspense fallback={null}><ProOffer /></Suspense>
+        </div>
         <section aria-labelledby="questions" className="mx-auto mt-12 max-w-2xl">
           <h2 id="questions" className="mb-4 font-[family-name:var(--font-dazl-display)] text-3xl">Pricing questions</h2>
           {[
-            ['Will I be charged when beta ends?', <p key="terms">{FREE_BETA_TERMS}</p>],
-            ['Why does a search show a dollar amount?', 'Dazl covers the provider cost shown on free searches. Your search budgets and account limits still apply. If your workspace already uses a separate AI provider, that provider bills you directly.'],
+            ['Will I be charged automatically?', <p key="terms">{FREE_BETA_TERMS}</p>],
+            ['Why does a free search show a cost?', 'Dazl covers the provider cost of free searches. The app can show a recorded cost or a spending limit. Neither is a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately.'],
             ['Can I buy more searches?', <Suspense key="pro" fallback={null}><ProOffer compact /></Suspense>],
           ].map(([question, answer]) => (
             <details key={String(question)} className="group border-t border-dazl-line">
