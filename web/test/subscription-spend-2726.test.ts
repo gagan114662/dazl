@@ -10,6 +10,7 @@ import { DISCOVERY_MODEL_REASON } from '../lib/scan/job-cost.ts'
 import { sqliteDb, type Db } from '../lib/db/client.ts'
 import { reserveScanSpend, runWithScanSpend, scanCapConfig, scanSpendCalls, unitCostUsd } from '../lib/scan/spend-cap.ts'
 import { reapStaleJobs, STALE_RUNNING_S } from '../lib/scan/store.ts'
+import { reapStaleJobs as reapStaleJobsDb } from '../lib/scan/store-db.ts'
 import { bothEngines } from './helpers/engines.ts'
 import { CONTRACT, costing, gatewayEnv, scanOf, withEnv, world } from './helpers/search-budget-world.ts'
 import { publicDns } from './helpers/public-dns.ts'
@@ -89,6 +90,30 @@ for (const kind of ['missing model', 'missing usage', 'zero usage', 'unreadable 
   })
 }
 
+async function assertStaleReceiptStops(db: Db): Promise<void> {
+  const now = Math.floor(Date.now() / 1000)
+  await db.run('UPDATE scan_jobs SET claimed_at = ? WHERE id = ? AND user_id = ?', [now - STALE_RUNNING_S - 60, jobId, tenant])
+  await reapStaleJobsDb(db, now)
+  const job = await db.get<{ status: string; error: string }>('SELECT status, error FROM scan_jobs WHERE id = ? AND user_id = ?', [jobId, tenant])
+  assert.deepEqual([job?.status, job?.error], ['failed', 'accounting_uncertain'])
+}
+
+for (const [failure, response] of [
+  ['lost subscription body', () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('fixture body reset')) } }))],
+  ['uncertain subscription response', () => Response.json({ error: 'accounting_uncertain' }, { status: 502 })],
+] as const) bothEngines(`#2726 a ${failure} stays reserved and blocks stale reclaim`, async ({ db }) => {
+  const ctx = await scan(db)
+  const fetchImpl: typeof fetch = async url => String(url).endsWith('/health') ? Response.json(CONTRACT) : response()
+  await withEnv({ DAZL_MODEL_ACCESS: 'subscription', DAZL_HERMES_SEARCH: '1' }, () => runWithScanSpend(ctx, async () => {
+    await assert.rejects(() => subscriptionProvider.completeDetailed!('', 'Draft a response', fetchImpl, 600),
+      (error: unknown) => error instanceof ProviderError && error.charge === 'uncertain')
+    const [call] = await scanSpendCalls(db, jobId, tenant)
+    assert.deepEqual([call.status, call.reason, call.actual_usd], ['reserved', 'maybe_billed', null])
+    assert.ok(call.reserve_usd > 0)
+  }))
+  await assertStaleReceiptStops(db)
+})
+
 for (const [failure, handover, step, reply, proven] of [
   ['unreadable mixed-plan receipt', true, 'buyer_venues', () => new Response('{broken'), false],
   ['unreadable Codex-only receipt', false, 'buyer_venues', () => new Response('{broken'), false],
@@ -110,9 +135,12 @@ for (const [failure, handover, step, reply, proven] of [
       const calls = await scanSpendCalls(db, jobId, tenant)
       const kept = calls.filter(call => call.status === 'kept')
       if (handover && !proven) {
-        assert.deepEqual(kept.map(call => call.actual_usd), [null])
-        assert.ok(kept[0].reserve_usd > 0)
+        assert.equal(kept.length, 0)
+        const unresolved = calls.filter(call => call.status === 'reserved')
+        assert.deepEqual(unresolved.map(call => [call.actual_usd, call.reason]), [[null, 'maybe_billed']])
+        assert.ok(unresolved[0].reserve_usd > 0)
         assert.equal(search.failure?.message, 'accounting_uncertain')
+        await assertStaleReceiptStops(db)
       } else {
         assert.notEqual(search.failure?.message, 'accounting_uncertain')
         assert.equal(kept.length, 0)

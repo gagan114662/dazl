@@ -55,6 +55,10 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     handover = codex && c.plan_handover === true
     subscription = codex ? handover && (c.subscription_auth === true || c.claude_code === true) : c.subscription_auth === true
   } catch { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_unavailable', 'none') } // nothing was sent
+  const markTransportLoss = async () => {
+    if (codex && !handover) hold?.uncertain()
+    else await hold?.uncertainDurable()
+  }
   let res: Response, busy: string | null = null
   for (let retry = 0; ; retry++) {
     try {
@@ -62,14 +66,14 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
       const budget = Math.max(1, Math.floor(ms))
       const dispatchHeaders = { ...headers, 'X-Dazl-Deadline-Ms': String(Date.now() + budget) }
       res = await fetchImpl(link.url, { method: 'POST', headers: dispatchHeaders, body: JSON.stringify({ prompt, model: SUBSCRIPTION_MODEL, max_tokens: maxTokens, ...(codex ? { transport: handover ? PLANS_TRANSPORT : CODEX_TRANSPORT } : {}) }), signal: AbortSignal.timeout(budget) })
-    } catch { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
+    } catch { await markTransportLoss(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain') }
     busy = await gatewayBusy(res)
     if (!busy || retry >= GATEWAY_BUSY_RETRIES) break
     await gatewayBusyPause(retry)
   }
   if (busy) { await hold?.settle(0); throw new ProviderError('retry', 'subscription_link_busy', 'none') } // no model call was made
   if (!res.ok) {
-    if (res.status >= 500) { hold?.uncertain(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }
+    if (res.status >= 500) { await markTransportLoss(); throw new ProviderError('retry', 'subscription_link_failed', 'uncertain', res.status) }
     const limit = await provenProviderLimit(res)
     await hold?.settle(limit ? 0 : null); hold?.rejected(res.status, limit)
     throw new ProviderError('retry', 'subscription_link_refused', 'rejected', res.status)
@@ -79,9 +83,11 @@ async function linkCompletion(prompt: string, fetchImpl: typeof fetch, maxTokens
     data = await res.json() as Record<string, unknown>
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('subscription_link_unreadable')
   } catch {
-    const settlement = hold?.settle(null)
-    hold?.uncertain()
-    await settlement
+    if (codex && !handover) {
+      const settlement = hold?.settle(null)
+      hold?.uncertain()
+      await settlement
+    } else await markTransportLoss()
     throw new ProviderError('retry', 'subscription_link_unreadable', 'uncertain')
   }
   const u = (data.usage ?? {}) as Record<string, unknown>

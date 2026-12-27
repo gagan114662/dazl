@@ -663,19 +663,14 @@ async function askGateway(prompt: string, signal: AbortSignal | undefined, usage
       // Close dispatch before awaiting the ledger write, including slow PostgreSQL commits.
       const status=(error as {status?:number})?.status
       const lostReceipt = dispatched && !codexOnly && (status === undefined || status >= 500)
-      const settlement = hold?.settle(dispatched && !codexOnly ? null : 0)
-      if (lostReceipt) {
-        uncertainRuns.add(usage)
-        hold?.uncertain()
-      }
-      await settlement
+      if (lostReceipt) return lostSubscriptionReceipt(error)
+      await hold?.settle(dispatched && !codexOnly ? null : 0)
       if (!dispatched && (timedOut || (error as Error)?.message === 'gateway_unavailable')) checkAttempt(usage)
       if(dispatched && codexOnly && !signal?.aborted && (status===undefined || status>=500)){
         console.warn(JSON.stringify({type:'buyer_completion_rejected',stage:responseKind,status:status??null,gateway_error:'flat_plan_failed',retry:false}))
         checkAttempt(usage)
         throw new CompletionRejected(status??502,'flat_plan_failed')
       }
-      if(lostReceipt)throw new Error('accounting_uncertain',{cause:error})
     }
     throw error
   }
