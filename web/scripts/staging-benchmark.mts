@@ -96,6 +96,7 @@ async function artifact(root: string, commit: string, bundle: string, env: NodeJ
   const snapshot = join(root, 'source.tar')
   await exec('git', ['archive', '--output', snapshot, commit, 'web'], { cwd: repo, env })
   await exec('tar', ['-xf', snapshot, '-C', root], { env })
+  await rm(snapshot)
   const cwd = join(root, 'web')
   if ((await readdir(cwd)).some(name => /^\.env(?:$|\.)/.test(name))) throw new Refusal('dotenv_not_allowed')
   await exec('tar', ['-xzf', archive, '-C', cwd], { env })
