@@ -7,6 +7,7 @@ import { PLAN_PRICE_USD_MONTHLY } from '@/lib/plans'
 import { proBuyMoreAnswer, proOfferLines } from '@/lib/billing/pro-offer-copy'
 import { proSearchOffer } from '@/lib/billing/trial-budget'
 import { connection } from 'next/server'
+import { limitedToEarlyAccounts } from '@/lib/scan/waiting-list'
 import { readPublicTrialAllowance } from '../trial-allowance'
 
 export const metadata = {
@@ -16,6 +17,7 @@ export const metadata = {
 
 async function PricingAllowance() {
   await connection()
+  if (limitedToEarlyAccounts()) return 'You can create a free account now. New accounts join the waitlist for search access.'
   return readPublicTrialAllowance() || 'Free searches are currently unavailable.'
 }
 
@@ -61,14 +63,14 @@ export default function Pricing() {
           <section aria-labelledby="beta-title" className="card flex flex-col items-start p-5 sm:p-8">
             <p className="text-sm font-semibold text-dazl-muted">No subscription</p>
             <h2 id="beta-title" className="mt-2 font-dazl-display text-2xl font-bold tracking-dazl-display sm:text-3xl">Free beta</h2>
-            <p className="mt-3 text-sm leading-relaxed text-dazl-muted" data-testid="pricing-allowance">
-              <Suspense fallback="Checking search limits…"><PricingAllowance /></Suspense>
-            </p>
             <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-dazl-muted">
               {benefits.map(benefit => <li key={benefit}>{benefit}</li>)}
             </ul>
             <div className="mt-auto pt-5">
-              <Link href="/sign-up" className="btn-primary pricing-action">Create a free account <span aria-hidden="true">→</span></Link>
+              <p id="pricing-allowance" className="mb-3 text-sm leading-relaxed text-dazl-muted" data-testid="pricing-allowance">
+                <Suspense fallback="Checking search limits…"><PricingAllowance /></Suspense>
+              </p>
+              <Link href="/sign-up" className="btn-primary pricing-action" aria-describedby="pricing-allowance">Create a free account <span aria-hidden="true">→</span></Link>
             </div>
           </section>
           <Suspense fallback={null}><ProOffer /></Suspense>

@@ -3,7 +3,7 @@ import re
 import sys
 from html.parser import HTMLParser
 
-COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit card required. No subscription Free beta {allowance} Find companies that match who you want to reach. Check each lead’s source and see the date when available. Review contact details when available. Edit drafts and decide what to send. Create a free account → {offer}Pricing questions Will I be charged automatically? + {terms} Why does a free search show a cost? + Dazl covers the provider cost of free searches. The app can show a recorded cost or a spending limit. Neither is a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately. Can I buy more searches? + {faq} Still have questions? support@dazl.ai"""
+COPY = """dazl ✳ Open Dazl ↗ Plans and pricing Free during beta. No credit card required. No subscription Free beta Find companies that match who you want to reach. Check each lead’s source and see the date when available. Review contact details when available. Edit drafts and decide what to send. {allowance} Create a free account → {offer}Pricing questions Will I be charged automatically? + {terms} Why does a free search show a cost? + Dazl covers the provider cost of free searches. The app can show a recorded cost or a spending limit. Neither is a charge to you. Search and spending limits still apply. If you use an AI provider already connected to your workspace, that provider bills you separately. Can I buy more searches? + {faq} Still have questions? support@dazl.ai"""
 LEGACY_TERMS = "dazl is free during the beta. We don't charge you anything. We'll give at least 30 days' notice by email before any paid plan starts, and nothing will be charged without you choosing a plan."
 BETA_TERMS = "The beta plan stays free unless you choose to subscribe. We’ll give at least 30 days' notice by email before ending free beta access. Your account will never switch to a paid plan automatically."
 FREE_FAQ = "Payments are not available. See your remaining free searches in Settings under Plan."
@@ -13,7 +13,7 @@ PRO_OFFER = ("Optional upgrade Pro · US$49 per month Import people who comment 
              "Renews monthly until canceled. You can stay on Free. Review Pro in Dazl → ")
 PRO_LINK = "Review the optional Pro plan"
 PRO_FAQ = "No. Pro does not increase your free search allowance. " + PRO_LINK
-ALLOWANCE = re.compile(r"While dazl is in testing, searches are limited to a few early accounts\. New accounts join the waiting list\.|Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
+ALLOWANCE = re.compile(r"You can create a free account now\. New accounts join the waitlist for search access\.|Free searches are currently unavailable\.|With Google: up to \d+ free search(?:es)?\.(?: With email: \d+ free search(?:es)?\.)?|Checking search limits…")
 LINKS = ["/", "/app", "/sign-up", "mailto:support@dazl.ai"]
 STREAM_PLACEHOLDER = re.compile(r"B:[0-9a-f]+")
 
