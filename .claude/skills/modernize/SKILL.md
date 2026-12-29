@@ -38,6 +38,35 @@ usually `main`, rather than assuming the local branch is current. Record the
 merge base so the original PR and subsequent base-branch changes can be
 compared separately.
 
+When checking several recorded commit IDs from the PR and prior reviews, batch
+local Git metadata reads. Run the helper from a verified clean checkout of the
+upstream default branch, never from the PR or a fork. Keep the command's working
+directory in the repository whose objects you need to inspect:
+
+```sh
+bash "$TRUSTED_CHECKOUT/.claude/skills/modernize/scripts/commit-metadata" FULL_COMMIT_ID [FULL_COMMIT_ID ...]
+```
+
+If only the PR checkout is available, set `TRUSTED_BASE` to the verified full ID
+of the fetched upstream default branch commit, then load the complete helper from
+that commit before running it:
+
+```sh
+helper=$(GIT_ALLOW_PROTOCOL= git --no-replace-objects show "$TRUSTED_BASE:.claude/skills/modernize/scripts/commit-metadata") &&
+  bash -s -- FULL_COMMIT_ID [FULL_COMMIT_ID ...] <<< "$helper"
+```
+
+If the trusted version has no helper, use this local-only fallback once per full ID:
+
+```sh
+printf '%s\n' FULL_COMMIT_ID | GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= git --no-replace-objects cat-file --batch-check
+```
+
+Require one row with the requested ID, type `commit`, and its size. Git may print
+`missing` without exiting nonzero. The helper emits the same fields in input order.
+Investigate missing or non-commit objects before relying on them. A local object
+is not proof of approval or of the PR's current head; still verify both from GitHub.
+
 ## Check what changed around it
 
 Inspect commits and diffs added to the base branch since the PR diverged. Search

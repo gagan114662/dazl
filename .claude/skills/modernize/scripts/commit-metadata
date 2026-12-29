@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# == 0 )); then
+  echo 'usage: commit-metadata FULL_COMMIT_ID [FULL_COMMIT_ID ...]' >&2
+  exit 2
+fi
+for oid in "$@"; do
+  if [[ ! $oid =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'commit-metadata: expected full lowercase commit IDs, not refs or abbreviations' >&2
+    exit 2
+  fi
+done
+
+printf -v requests '%s\n' "$@"
+# Older Git may ignore GIT_NO_LAZY_FETCH, so deny every transport as well.
+rows=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= exec git --no-replace-objects cat-file --batch-check <<< "${requests%$'\n'}")
+while read -r oid kind _; do
+  if [[ $kind != commit ]]; then
+    printf 'commit-metadata: %s is not a local commit (%s)\n' "$oid" "$kind" >&2
+    exit 1
+  fi
+done <<< "$rows"
+printf '%s\n' "$rows"
